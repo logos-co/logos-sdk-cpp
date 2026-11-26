@@ -1,0 +1,8 @@
+c1probe_create
+c1probe_destroy
+c1probe_call
+c1probe_free
+c1probe_typed
+c1probe_live_blocks
+c1probe_report_due
+c1probe_exceptions

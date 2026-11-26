@@ -1,0 +1,166 @@
+# C1's checks (stepSDK-plan.md §7.1): per compiler leg, the unit suites, core's oracle vectors, the
+# differential run against the Nim kit's decoder, the layout against the C compiler, and the probe
+# library built as a module library is (tests/run-leg.sh).
+{
+  pkgs,
+  core,
+  lcnGen,
+  src,
+}:
+let
+  inherit (pkgs) lib;
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+
+  # The differential corpus: [IMPL] 100000 inputs from a fixed seed, plus diff_gen's 200 nested ones.
+  corpusCount = 100000;
+  corpusSeed = 20261126;
+
+  # INTERFACE §5.2's C types, as core's lcn-gen writes them.
+  headers = pkgs.runCommand "logos-c-headers" { nativeBuildInputs = [ lcnGen ]; } ''
+    mkdir -p $out/include
+    lcn-gen logos-types --out:$out/include
+    test -s $out/include/logos_types.h
+  '';
+
+  # Core's oracle vectors (`oracle/dcbor.py`'s), one `expect<TAB>hex<TAB>note` line each, and how many
+  # the JSON holds, so a vector the extraction misses fails the leg.
+  oracleVectors = pkgs.runCommand "c1-oracle-vectors" { } ''
+    mkdir -p $out
+    json=${core}/sdk/tests/vectors/cbor/decode.json
+    awk '
+      function val(s) { sub(/^[^:]*: *"/, "", s); sub(/", *$/, "", s); sub(/"$/, "", s); return s }
+      /^ *"hex":/ { h = val($0) }
+      /^ *"expect":/ { e = val($0) }
+      /^ *"note":/ { n = val($0) }
+      /^  },?$/ { if (h != "" || e != "") print e "\t" h "\t" n; h = ""; e = ""; n = "" }
+    ' $json > $out/vectors.tsv
+    grep -c '"hex":' $json > $out/count
+    test "$(wc -l < $out/vectors.tsv)" -eq "$(cat $out/count)"
+  '';
+
+  corpus = pkgs.runCommandCC "c1-diff-corpus" { } ''
+    c++ -std=c++20 -O2 -o diff_gen ${../tests/diff_gen.cpp}
+    mkdir -p $out
+    ./diff_gen ${toString corpusCount} ${toString corpusSeed} > $out/corpus.hex
+  '';
+
+  # The Nim kit's decoder on the corpus: the verdict program compiled inside core's own lcn-gen
+  # derivation, with nothing in core changed (as SDK-0's spike 2 was).
+  nimVerdict = lcnGen.overrideAttrs (old: {
+    pname = "c1-cbor-verdict";
+    postUnpack = (old.postUnpack or "") + ''
+      cp ${../tests/nim/c1_cbor_verdict.nim} $sourceRoot/sdk/src/c1_cbor_verdict.nim
+    '';
+    buildPhase = ''
+      runHook preBuild
+      nim c -d:release --outdir:build/bin sdk/src/c1_cbor_verdict.nim
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm755 build/bin/c1_cbor_verdict $out/bin/c1-cbor-verdict
+    '';
+    meta = (old.meta or { }) // {
+      mainProgram = "c1-cbor-verdict";
+    };
+  });
+  nimVerdicts = pkgs.runCommand "c1-nim-verdicts" { } ''
+    mkdir -p $out
+    ${nimVerdict}/bin/c1-cbor-verdict ${corpus}/corpus.hex $out/verdicts.txt
+  '';
+
+  # The layout as the default C compiler of this system lays it out; every leg must agree with it.
+  layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
+    cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
+    ./probe > $out
+  '';
+
+  leg =
+    {
+      name,
+      stdenv,
+      compiler,
+      std ? "c++20",
+      exceptions ? true,
+    }:
+    stdenv.mkDerivation {
+      name = "c1-${name}";
+      inherit src;
+      dontConfigure = true;
+      buildPhase = ''
+        export CC=cc CXX=c++ STD=${std} EXCEPTIONS=${if exceptions then "1" else "0"} COMPILER=${compiler}
+        export HEADERS=${headers}/include ORACLE_TSV=${oracleVectors}/vectors.tsv
+        export ORACLE_COUNT=$(cat ${oracleVectors}/count) CORPUS=${corpus}/corpus.hex
+        export NIM_VERDICTS=${nimVerdicts}/verdicts.txt LAYOUT_REF=${layoutRef}
+        mkdir work
+        cd work
+        if sh ../tests/run-leg.sh > ../report.txt 2>&1; then
+          cat ../report.txt
+        else
+          cat ../report.txt
+          exit 1
+        fi
+        cd ..
+      '';
+      installPhase = ''
+        mkdir -p $out
+        cp report.txt $out/
+      '';
+    };
+
+  # [IMPL] The compilers of core's nixpkgs (release-25.11). Its oldest are gcc 13 and clang 18, so
+  # those are the C++20 floor the legs hold.
+  linuxLegs = {
+    gcc13-cxx20 = { stdenv = pkgs.gcc13Stdenv; compiler = "gcc"; };
+    gcc14-cxx20 = { stdenv = pkgs.gcc14Stdenv; compiler = "gcc"; };
+    gcc15-cxx20 = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; };
+    gcc15-cxx23 = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; std = "c++23"; };
+    gcc15-noexc = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; exceptions = false; };
+    clang18-cxx20 = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; };
+    clang21-cxx20 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; };
+    clang21-cxx23 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; std = "c++23"; };
+    clang21-noexc = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; exceptions = false; };
+  };
+  darwinLegs = {
+    clang18-cxx20 = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; };
+    clang21-cxx20 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; };
+    clang21-cxx23 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; std = "c++23"; };
+    clang21-noexc = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; exceptions = false; };
+  };
+  legs = lib.mapAttrs (name: a: leg (a // { inherit name; })) (if isDarwin then darwinLegs else linuxLegs);
+
+  report = pkgs.runCommand "c1-report" { } ''
+    {
+      echo "C1 checks, ${pkgs.stdenv.hostPlatform.system}"
+      echo "core headers: ${headers}"
+      echo "oracle vectors: $(cat ${oracleVectors}/count); corpus: $(wc -l < ${corpus}/corpus.hex) inputs (seed ${toString corpusSeed})"
+      ${lib.concatStrings (
+        lib.mapAttrsToList (n: d: ''
+          echo
+          echo "### ${n}"
+          cat ${d}/report.txt
+        '') legs
+      )}
+    } > $out
+  '';
+in
+{
+  packages = legs // {
+    inherit
+      headers
+      oracleVectors
+      corpus
+      nimVerdict
+      nimVerdicts
+      layoutRef
+      report
+      ;
+    default = report;
+  };
+  checks = legs;
+  devShell = pkgs.mkShell {
+    LOGOS_C_HEADERS = "${headers}/include";
+    shellHook = ''
+      echo "logos-sdk-cpp dev shell: core's C headers in \$LOGOS_C_HEADERS"
+    '';
+  };
+}

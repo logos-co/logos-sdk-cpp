@@ -1,0 +1,132 @@
+#!/bin/sh
+# tests/run-leg.sh: one compiler leg of C1's checks (nix/checks.nix runs it in a derivation; it runs
+# as well in the dev shell). Every step prints an "ok" or "FAIL" line; the leg fails on any FAIL.
+#
+# Environment:
+#   CC, CXX          the leg's compilers
+#   STD              the C++ standard (c++20, c++23)
+#   EXCEPTIONS       1, or 0 for -fno-exceptions
+#   COMPILER         gcc or clang (gcc adds -fno-gnu-unique to the probe libraries, G617)
+#   HEADERS          the directory holding core's logos_types.h
+#   ORACLE_TSV       core's oracle vectors as expect<TAB>hex<TAB>note lines
+#   ORACLE_COUNT     how many vectors core's JSON holds
+#   CORPUS           the differential corpus, one hex input per line
+#   NIM_VERDICTS     the Nim kit's verdicts on CORPUS
+#   LAYOUT_REF       the reference layout (the default C compiler's), or empty
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+os=$(uname -s)
+fail=0
+say() { echo "$@"; }
+bad() { echo "FAIL $*"; fail=1; }
+
+cxxflags="-std=$STD -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I$root/include -I$HEADERS -I$root/tests"
+cflags="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I$HEADERS"
+if [ "$EXCEPTIONS" = 0 ]; then cxxflags="$cxxflags -fno-exceptions"; fi
+
+say "== leg: $($CXX --version | head -1), -std=$STD, exceptions $EXCEPTIONS, $os"
+
+# 1. The unit suites.
+if $CXX $cxxflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
+  if ./unit > unit.txt 2> unit.err; then say "ok   $(tail -1 unit.txt)"; else cat unit.txt; bad "unit suites"; fi
+  grep '^     race:' unit.txt || true
+else
+  bad "unit suites do not compile"
+fi
+
+# 2. The oracle's vectors.
+if $CXX $cxxflags -o oracle "$root"/tests/oracle.cpp; then
+  if ./oracle "$ORACLE_TSV" "$ORACLE_COUNT" > oracle.txt; then say "ok   $(tail -1 oracle.txt)"; sed 's/^/     /' oracle.txt | grep -v 'oracle:'; else cat oracle.txt; bad "oracle vectors"; fi
+else
+  bad "oracle does not compile"
+fi
+
+# 3. The differential run against the Nim kit's decoder.
+if $CXX $cxxflags -o diff_verdict "$root"/tests/diff_verdict.cpp; then
+  if ./diff_verdict "$CORPUS" verdicts.txt; then
+    if cmp -s verdicts.txt "$NIM_VERDICTS"; then
+      say "ok   differential: $(wc -l < "$CORPUS" | tr -d ' ') inputs x 3 option sets, verdicts and offsets equal to the Nim kit's"
+      awk '{for (i = 1; i <= 3; i++) { v = $i; sub(/@.*/, "", v); n[i " " v]++ }} END {for (k in n) print k, n[k]}' verdicts.txt | sort | sed 's/^/     /'
+    else
+      bad "differential: verdicts differ from the Nim kit's"
+      paste -d '|' "$CORPUS" verdicts.txt "$NIM_VERDICTS" | awk -F'|' '$2 != $3 {print "     " substr($1, 1, 80) ": c++ " $2 " / nim " $3; if (++n == 20) exit}'
+    fi
+  else
+    bad "differential: a decoded input did not re-encode"
+  fi
+else
+  bad "diff_verdict does not compile"
+fi
+
+# 4. The layout: the C compiler and the C++ compiler agree, and agree with the reference.
+if $CC $cflags -I"$root"/tests/layout -o probe_c "$root"/tests/layout/probe_c.c &&
+   $CXX $cxxflags -I"$root"/tests/layout -o probe_cpp "$root"/tests/layout/probe_cpp.cpp; then
+  ./probe_c > layout_c.txt
+  ./probe_cpp > layout_cpp.txt
+  if diff layout_c.txt layout_cpp.txt > layout.diff; then
+    say "ok   layout: C and C++ agree on $(grep -c '^record' layout_c.txt) records, $(grep -c '^field' layout_c.txt) fields, $(grep -c '^scalar' layout_c.txt) scalars"
+  else
+    cat layout.diff; bad "layout: C and C++ differ"
+  fi
+  if [ -n "${LAYOUT_REF:-}" ]; then
+    if diff "$LAYOUT_REF" layout_c.txt > layout_ref.diff; then say "ok   layout equal to the reference compiler's"; else cat layout_ref.diff; bad "layout differs from the reference"; fi
+  fi
+  if [ "$COMPILER" = clang ]; then
+    if out=$(sh "$root"/tests/layout/complete.sh "$CC" "$HEADERS" layout_c.txt); then say "$out"; else echo "$out"; fail=1; fi
+  fi
+else
+  bad "layout probes do not compile"
+fi
+
+# 5. The probe library, built as a module library is (stepSDK-plan.md §4.4; G617), loaded twice by a
+#    C host.
+exports="$root"/tests/probe/exports.txt
+libflags="$cxxflags -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -I$root/tests/probe"
+if [ "$os" = Darwin ]; then
+  sed 's/^/_/' "$exports" > exports.exp
+  libflags="$libflags -dynamiclib -Wl,-exported_symbols_list,exports.exp"
+  ext=dylib
+else
+  { echo "{ global:"; sed 's/$/;/' "$exports"; echo "local: *; };"; } > exports.map
+  libflags="$libflags -shared -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--version-script=exports.map -Wl,-z,defs"
+  if [ "$COMPILER" = gcc ]; then libflags="$libflags -fno-gnu-unique"; fi
+  ext=so
+fi
+built=1
+for n in a b; do
+  $CXX $libflags -o libc1probe_$n.$ext "$root"/tests/probe/probe.cpp || { bad "probe library $n does not build"; built=0; }
+done
+if [ $built = 1 ]; then
+  sort "$exports" > want.txt
+  for n in a b; do
+    lib=libc1probe_$n.$ext
+    if [ "$os" = Darwin ]; then
+      nm -gU $lib | awk '{print $3}' | sed 's/^_//' | sort > got.txt
+    else
+      nm -D --defined-only $lib | awk '{print $3}' | sort > got.txt
+    fi
+    if diff want.txt got.txt > exports.diff; then say "ok   $lib exports exactly the list ($(wc -l < got.txt | tr -d ' ') symbols)"; else cat exports.diff; bad "$lib exports differ from the list"; fi
+    if [ "$os" != Darwin ]; then
+      u=$(readelf -sW $lib | grep -c ' UNIQUE ' || true)
+      [ "$u" = 0 ] && say "ok   $lib: no STB_GNU_UNIQUE symbol" || bad "$lib has $u UNIQUE symbols"
+      needed=$(readelf -dW $lib | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')
+      case "$needed" in
+        *libstdc++*|*libgcc_s*|*libc++*) bad "$lib needs a shared C++ runtime: $needed" ;;
+        *) say "ok   $lib needs only: $needed" ;;
+      esac
+      if readelf -dW $lib | grep FLAGS | grep -q STATIC_TLS; then bad "$lib has STATIC_TLS"; else say "ok   $lib: no STATIC_TLS"; fi
+    else
+      say "     $lib links: $(otool -L $lib 2>/dev/null | tail -n +2 | awk '{print $1}' | tr '\n' ' ')"
+    fi
+  done
+  if $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -ldl -pthread 2> host.cc.err ||
+     $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -pthread; then
+    if ./host ./libc1probe_a.$ext ./libc1probe_b.$ext > host.txt 2> host.err; then say "ok   $(tail -1 host.txt)"; grep '^     ' host.txt || true; else cat host.txt; bad "probe host"; fi
+  else
+    cat host.cc.err; bad "host does not compile"
+  fi
+fi
+
+if [ $fail = 0 ]; then say "PASSED leg"; else say "FAILED leg"; fi
+exit $fail
