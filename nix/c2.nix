@@ -1,0 +1,235 @@
+# C2's inputs and checks (stepSDK-plan.md §7.1 C2): the renderer, every packaged description
+# described again by core's `lcn-gen describe` from the sources it carries, the goldens rendered
+# again and compared with the committed ones, and the schema differential's corpus and the Nim kit's
+# verdicts on it. The compiler legs (nix/checks.nix, tests/run-leg.sh) compile the goldens and run
+# the differential's C++ side.
+{
+  pkgs,
+  core,
+  lcnGen,
+  src,
+  headers,
+}:
+let
+  inherit (pkgs) lib;
+
+  # [IMPL] The descriptions core packages (sdk/src): their renders are the committed goldens. The
+  # format's own description renders the renderer's description reader (G602).
+  packaged = [
+    "sdk/src/logos_sdk/codegen/logos_common.lcnbd"
+    "sdk/src/logos_sdk/codegen/lcn_NS_description.lcnbd"
+    "sdk/src/logos_sdk/contracts/generated/lcn_NS_storage_fetch.lcnbd"
+    "sdk/src/logos_sdk/kit/logos_runtime_control.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/beacon_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/coverage_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/fetch_fake_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/ledger_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/meter_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/sensor_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/shapes_module.lcnbd"
+    "sdk/src/logos_sdk/testing/generated/tuner_module.lcnbd"
+  ];
+  # The SDK's own test descriptions (sdk/tests): rendered and checked as extra coverage, not goldens.
+  sdkOnly = [
+    "sdk/tests/generated/demo.lcnbd"
+    "sdk/tests/generated/gauge_module.lcnbd"
+    "sdk/tests/generated/idle_module.lcnbd"
+    "sdk/tests/generated/metrics_only_module.lcnbd"
+    "sdk/tests/generated/metrics_provider.lcnbd"
+    "sdk/tests/generated/quiet_module.lcnbd"
+    "sdk/tests/generated/recursive.lcnbd"
+    "sdk/tests/generated/tally_module.lcnbd"
+  ];
+  # Where a packaged render is committed: the system contracts' headers ship with the SDK, the
+  # format's own is the renderer's reader, and the rest are test goldens.
+  shippedHeaders = [
+    "logos_common.hpp"
+    "lcn_NS_storage_fetch.hpp"
+    "logos_runtime_control.hpp"
+  ];
+  copyAll = ps: lib.concatMapStrings (p: "cp ${core}/${p} $out/\n") ps;
+
+  # Every description, flat; the two lists must name every .lcnbd core commits.
+  descriptions = pkgs.runCommand "c2-descriptions" { } ''
+    mkdir -p $out
+    ${copyAll (packaged ++ sdkOnly)}
+    (cd ${core} && find . -name '*.lcnbd' -not -path './build/*' | sed 's|.*/||' | sort) > all.txt
+    ls $out | sort > listed.txt
+    if ! diff all.txt listed.txt; then
+      echo "the lists of descriptions differ from what core commits" >&2
+      exit 1
+    fi
+  '';
+  packagedDescriptions = pkgs.runCommand "c2-packaged-descriptions" { } ''
+    mkdir -p $out
+    ${copyAll packaged}
+  '';
+  sdkOnlyDescriptions = pkgs.runCommand "c2-sdk-only-descriptions" { } ''
+    mkdir -p $out
+    ${copyAll sdkOnly}
+  '';
+
+  # The C header of the format's own description, which the renderer's reader includes: `lcn-gen
+  # describe` on core's description.cddl, which must write the committed description unchanged.
+  readerHeaders = pkgs.runCommand "c2-reader-headers" { nativeBuildInputs = [ lcnGen ]; } ''
+    mkdir -p $out/include o
+    cp ${core}/sdk/src/logos_sdk/codegen/description.cddl .
+    lcn-gen describe --out:o description.cddl
+    cmp o/lcn_NS_description.lcnbd ${core}/sdk/src/logos_sdk/codegen/lcn_NS_description.lcnbd
+    cp o/lcn_NS_description_types.h $out/include/
+  '';
+
+  cxxflags = "-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror";
+  # [IMPL] The SDK's namespace is hidden (G617), so a program whose own types hold SDK values builds
+  # hidden as a module library does; gcc warns otherwise (-Wattributes).
+  toolflags = "${cxxflags} -fvisibility=hidden";
+
+  # The renderer, and the refusal of every other format version.
+  cppGen = pkgs.stdenv.mkDerivation {
+    name = "logos-cpp-gen";
+    inherit src;
+    dontConfigure = true;
+    buildPhase = ''
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -o logos-cpp-gen \
+        tools/logos-cpp-gen/main.cpp
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Itools -o refuse_version \
+        tests/c2/refuse_version.cpp
+    '';
+    doCheck = true;
+    checkPhase = ''
+      for d in ${descriptions}/*.lcnbd; do ./refuse_version $d; done
+    '';
+    installPhase = ''
+      install -Dm755 logos-cpp-gen $out/bin/logos-cpp-gen
+    '';
+    meta.mainProgram = "logos-cpp-gen";
+  };
+
+  # Each description described again from the sources it carries (the arguments `logos-cpp-gen
+  # sources` gives): byte for byte the same, as `lcn-gen describe --check` holds as well; and the C
+  # headers describe writes beside it, which the goldens include.
+  described = pkgs.runCommand "c2-described" { nativeBuildInputs = [ lcnGen cppGen ]; } ''
+    mkdir -p $out/include
+    for d in ${descriptions}/*.lcnbd; do
+      f=$(basename $d)
+      rm -rf s o
+      mkdir s o
+      logos-cpp-gen sources $d --out:s
+      mapfile -t args < s/describe.args
+      (cd s && lcn-gen describe --out:../o "''${args[@]}")
+      if ! cmp o/$f $d; then
+        echo "$f: describe writes another description for the sources it carries" >&2
+        exit 1
+      fi
+      lcn-gen describe --check:$d
+      for h in o/*.h; do
+        n=$(basename $h)
+        if [ -e $out/include/$n ]; then
+          cmp $h $out/include/$n || { echo "$n: two descriptions write it differently" >&2; exit 1; }
+        else
+          cp $h $out/include/$n
+        fi
+      done
+      echo "$f: ''${args[*]}" >> $out/described.txt
+    done
+    cmp $out/include/logos_types.h ${headers}/include/logos_types.h
+  '';
+
+  # The renders: the packaged descriptions' (the goldens), the SDK-only ones' (extra coverage), and
+  # the test stubs of every binding's hooks.
+  renderAll = name: dir: pkgs.runCommand name { nativeBuildInputs = [ cppGen ]; } ''
+    mkdir -p $out
+    for d in ${dir}/*.lcnbd; do logos-cpp-gen render $d --out:$out; done
+  '';
+  rendered = renderAll "c2-rendered" packagedDescriptions;
+  renderedExtra = renderAll "c2-rendered-extra" sdkOnlyDescriptions;
+  stubs = pkgs.runCommand "c2-stubs" { nativeBuildInputs = [ cppGen ]; } ''
+    mkdir -p $out
+    for m in ${rendered}/*_module.cpp ${renderedExtra}/*_module.cpp; do
+      n=$(basename $m _module.cpp)
+      logos-cpp-gen stubs ${descriptions}/$n.lcnbd --out:$out
+    done
+  '';
+
+  # The goldens are the committed files, each exactly as the renderer writes it now.
+  goldens = pkgs.runCommand "c2-goldens" { } ''
+    fail=0
+    for f in ${rendered}/*; do
+      n=$(basename $f)
+      case "$n" in
+        ${lib.concatStringsSep "|" shippedHeaders}) c=${src}/include/logos/sdk/gen/$n ;;
+        lcn_NS_description.hpp) c=${src}/tools/logos-cpp-gen/gen/$n ;;
+        *) c=${src}/tests/goldens/$n ;;
+      esac
+      if [ ! -e $c ]; then
+        echo "$n is not committed" >&2; fail=1
+      elif ! cmp -s $f $c; then
+        echo "$n differs from the committed golden:" >&2
+        diff -u $c $f | head -60 >&2
+        fail=1
+      fi
+    done
+    for c in ${src}/include/logos/sdk/gen/* ${src}/tools/logos-cpp-gen/gen/* ${src}/tests/goldens/*; do
+      [ -e ${rendered}/$(basename $c) ] || { echo "$(basename $c) is committed but not rendered" >&2; fail=1; }
+    done
+    [ $fail = 0 ] || exit 1
+    mkdir -p $out
+    ls ${rendered} > $out/goldens.txt
+  '';
+
+  # The schema differential's corpus, from the committed goldens' tables.
+  schemaCorpus = pkgs.runCommandCC "c2-schema-corpus" { } ''
+    c++ ${cxxflags} -I${src}/include -I${headers}/include -I${described}/include \
+      -I${readerHeaders}/include -I${src}/tests -I${src}/tests/goldens -I${src}/tools/logos-cpp-gen/gen \
+      -I${renderedExtra} -o schema_check ${src}/tests/c2/schema_check.cpp
+    mkdir -p $out
+    ./schema_check gen ${descriptions} $out/corpus.tsv $out/descriptions.txt
+  '';
+
+  # The Nim kit's verdicts on it: the verdict program compiled inside core's own lcn-gen derivation,
+  # with nothing in core changed, as C1's decoder verdicts are.
+  schemaVerdict = lcnGen.overrideAttrs (old: {
+    pname = "c2-schema-verdict";
+    postUnpack = (old.postUnpack or "") + ''
+      cp ${../tests/nim/c2_schema_verdict.nim} $sourceRoot/sdk/src/c2_schema_verdict.nim
+    '';
+    buildPhase = ''
+      runHook preBuild
+      nim c -d:release --outdir:build/bin sdk/src/c2_schema_verdict.nim
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm755 build/bin/c2_schema_verdict $out/bin/c2-schema-verdict
+    '';
+    meta = (old.meta or { }) // {
+      mainProgram = "c2-schema-verdict";
+    };
+  });
+  schemaVerdicts = pkgs.runCommand "c2-schema-verdicts" { } ''
+    mkdir -p $out
+    ${schemaVerdict}/bin/c2-schema-verdict ${schemaCorpus}/descriptions.txt ${schemaCorpus}/corpus.tsv \
+      $out/verdicts.txt > $out/summary.txt
+    cat $out/summary.txt
+  '';
+in
+{
+  inherit
+    descriptions
+    readerHeaders
+    cppGen
+    described
+    rendered
+    renderedExtra
+    stubs
+    goldens
+    schemaCorpus
+    schemaVerdict
+    schemaVerdicts
+    ;
+  # What a leg needs (tests/run-leg.sh's C2_* variables).
+  legEnv = ''
+    export C2_HEADERS=${described}/include C2_READER_HEADERS=${readerHeaders}/include
+    export C2_EXTRA=${renderedExtra} C2_STUBS=${stubs} C2_GOLDENS=${goldens}
+    export C2_CORPUS=${schemaCorpus}/corpus.tsv C2_VERDICTS=${schemaVerdicts}/verdicts.txt
+  '';
+}

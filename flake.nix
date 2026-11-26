@@ -2,9 +2,11 @@
   description = "logos-sdk-cpp: the C++ SDK for Logos Core modules";
 
   inputs = {
-    # Core's C headers, written by core's own lcn-gen, and core's codec vectors and Nim kit decoder for
-    # the differential run. At ce16e2e; re-pinned to logos-sdk-nim after the lift (stepSDK-plan.md §12).
-    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?rev=ce16e2ea3fd00ee6349c8d2b48aaceaf64d52ff2";
+    # Core's C headers, written by core's own lcn-gen, core's codec vectors and Nim kit for the
+    # differential runs, its `lcn-gen describe` and its committed descriptions, the format's own
+    # among them (C2). At SDK-1's 636f1e4 (C1 was at ce16e2e, its ancestor); planning moves the pin.
+    # Re-pinned to logos-sdk-nim after the lift (stepSDK-plan.md §12).
+    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?ref=sdk-1&rev=636f1e41c604bb8eccbea10397f81d8fa937f5c8";
     # [L-1] nixpkgs follows core's.
     nixpkgs.follows = "logos-core-nim/nixpkgs";
   };
@@ -34,6 +36,7 @@
             fileset = lib.fileset.unions [
               ./include
               ./tests
+              ./tools
             ];
           };
         };

@@ -1,6 +1,8 @@
-# C1's checks (stepSDK-plan.md §7.1): per compiler leg, the unit suites, core's oracle vectors, the
-# differential run against the Nim kit's decoder, the layout against the C compiler, and the probe
-# library built as a module library is (tests/run-leg.sh).
+# The C++ SDK's checks (stepSDK-plan.md §7.1). Per compiler leg (tests/run-leg.sh), C1's: the unit
+# suites, core's oracle vectors, the differential run against the Nim kit's decoder, the layout against
+# the C compiler, and the probe library built as a module library is; and C2's: the goldens compiled,
+# the schema differential against the Nim kit's validators, and a module library over each golden with
+# export lists. C2's inputs and its own checks are in nix/c2.nix.
 {
   pkgs,
   core,
@@ -68,6 +70,16 @@ let
     ${nimVerdict}/bin/c1-cbor-verdict ${corpus}/corpus.hex $out/verdicts.txt
   '';
 
+  c2 = import ./c2.nix {
+    inherit
+      pkgs
+      core
+      lcnGen
+      src
+      headers
+      ;
+  };
+
   # The layout as the default C compiler of this system lays it out; every leg must agree with it.
   layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
     cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
@@ -83,7 +95,7 @@ let
       exceptions ? true,
     }:
     stdenv.mkDerivation {
-      name = "c1-${name}";
+      name = "leg-${name}";
       inherit src;
       dontConfigure = true;
       buildPhase = ''
@@ -91,6 +103,7 @@ let
         export HEADERS=${headers}/include ORACLE_TSV=${oracleVectors}/vectors.tsv
         export ORACLE_COUNT=$(cat ${oracleVectors}/count) CORPUS=${corpus}/corpus.hex
         export NIM_VERDICTS=${nimVerdicts}/verdicts.txt LAYOUT_REF=${layoutRef}
+        ${c2.legEnv}
         mkdir work
         cd work
         if sh ../tests/run-leg.sh > ../report.txt 2>&1; then
@@ -108,31 +121,37 @@ let
     };
 
   # [IMPL] The compilers of core's nixpkgs (release-25.11). Its oldest are gcc 13 and clang 18, so
-  # those are the C++20 floor the legs hold.
+  # those are the C++20 floor the legs hold; C2 adds the floor without exceptions (Fable's C2 check §8).
   linuxLegs = {
     gcc13-cxx20 = { stdenv = pkgs.gcc13Stdenv; compiler = "gcc"; };
+    gcc13-noexc = { stdenv = pkgs.gcc13Stdenv; compiler = "gcc"; exceptions = false; };
     gcc14-cxx20 = { stdenv = pkgs.gcc14Stdenv; compiler = "gcc"; };
     gcc15-cxx20 = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; };
     gcc15-cxx23 = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; std = "c++23"; };
     gcc15-noexc = { stdenv = pkgs.gcc15Stdenv; compiler = "gcc"; exceptions = false; };
     clang18-cxx20 = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; };
+    clang18-noexc = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; exceptions = false; };
     clang21-cxx20 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; };
     clang21-cxx23 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; std = "c++23"; };
     clang21-noexc = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; exceptions = false; };
   };
   darwinLegs = {
     clang18-cxx20 = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; };
+    clang18-noexc = { stdenv = pkgs.llvmPackages_18.stdenv; compiler = "clang"; exceptions = false; };
     clang21-cxx20 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; };
     clang21-cxx23 = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; std = "c++23"; };
     clang21-noexc = { stdenv = pkgs.llvmPackages_21.stdenv; compiler = "clang"; exceptions = false; };
   };
   legs = lib.mapAttrs (name: a: leg (a // { inherit name; })) (if isDarwin then darwinLegs else linuxLegs);
 
-  report = pkgs.runCommand "c1-report" { } ''
+  report = pkgs.runCommand "sdk-cpp-report" { } ''
     {
-      echo "C1 checks, ${pkgs.stdenv.hostPlatform.system}"
+      echo "C++ SDK checks, ${pkgs.stdenv.hostPlatform.system}"
       echo "core headers: ${headers}"
       echo "oracle vectors: $(cat ${oracleVectors}/count); corpus: $(wc -l < ${corpus}/corpus.hex) inputs (seed ${toString corpusSeed})"
+      echo "C2: $(wc -l < ${c2.goldens}/goldens.txt) golden files; $(wc -l < ${c2.schemaCorpus}/corpus.tsv) schema values; $(cat ${c2.schemaVerdicts}/summary.txt)"
+      echo "C2 described again:"
+      sed 's/^/  /' ${c2.described}/described.txt
       ${lib.concatStrings (
         lib.mapAttrsToList (n: d: ''
           echo
@@ -145,6 +164,19 @@ let
 in
 {
   packages = legs // {
+    inherit (c2)
+      descriptions
+      readerHeaders
+      cppGen
+      described
+      rendered
+      renderedExtra
+      stubs
+      goldens
+      schemaCorpus
+      schemaVerdict
+      schemaVerdicts
+      ;
     inherit
       headers
       oracleVectors
@@ -156,7 +188,9 @@ in
       ;
     default = report;
   };
-  checks = legs;
+  checks = legs // {
+    inherit (c2) cppGen described goldens;
+  };
   devShell = pkgs.mkShell {
     LOGOS_C_HEADERS = "${headers}/include";
     shellHook = ''

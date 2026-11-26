@@ -1,6 +1,6 @@
 #!/bin/sh
-# tests/run-leg.sh: one compiler leg of C1's checks (nix/checks.nix runs it in a derivation; it runs
-# as well in the dev shell). Every step prints an "ok" or "FAIL" line; the leg fails on any FAIL.
+# tests/run-leg.sh: one compiler leg of C1's and C2's checks (nix/checks.nix runs it in a derivation;
+# it runs as well in the dev shell). Every step prints an "ok" or "FAIL" line; the leg fails on any FAIL.
 #
 # Environment:
 #   CC, CXX          the leg's compilers
@@ -13,6 +13,12 @@
 #   CORPUS           the differential corpus, one hex input per line
 #   NIM_VERDICTS     the Nim kit's verdicts on CORPUS
 #   LAYOUT_REF       the reference layout (the default C compiler's), or empty
+#   C2_HEADERS       C2: the C headers `lcn-gen describe` writes beside the descriptions
+#   C2_READER_HEADERS  C2: the C header of the format's own description (the renderer's reader)
+#   C2_EXTRA         C2: the renders of the SDK-only test descriptions
+#   C2_STUBS         C2: the test stubs of every binding's hooks
+#   C2_CORPUS        C2: the schema differential's corpus; unset, the leg runs C1's checks only
+#   C2_VERDICTS      C2: the Nim kit's schema verdicts on C2_CORPUS
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -126,6 +132,70 @@ if [ $built = 1 ]; then
   else
     cat host.cc.err; bad "host does not compile"
   fi
+fi
+
+# 6. C2, when the leg has its inputs: every render compiles alone, and all of them in two units of
+#    one program; the generated validators and coders against the Nim kit's verdicts; and a module
+#    library over each binding's `<stem>_module.cpp`, its hooks linked to the test stubs, exports
+#    exactly its list.
+if [ -n "${C2_CORPUS:-}" ]; then
+  gen="$root/include/logos/sdk/gen"
+  reader="$root/tools/logos-cpp-gen/gen"
+  c2flags="$cxxflags -I$C2_HEADERS -I$C2_READER_HEADERS -I$root/tests/goldens -I$reader -I$C2_EXTRA -I$root/tests/c2"
+  n=0
+  for h in "$gen"/*.hpp "$reader"/*.hpp "$root"/tests/goldens/*.hpp "$C2_EXTRA"/*.hpp; do
+    b=$(basename "$h")
+    case "$h" in "$gen"/*) echo "#include <logos/sdk/gen/$b>" > alone.cpp ;; *) echo "#include \"$b\"" > alone.cpp ;; esac
+    # -c, not -fsyntax-only: clang refuses the linker flags the Nix wrapper adds to a compile that links nothing
+    if $CXX $c2flags -c -o alone.o alone.cpp 2> alone.err; then n=$((n + 1)); else head -20 alone.err; bad "$b does not compile alone"; fi
+  done
+  say "     $n renders compile alone"
+  if $CXX $c2flags -o link "$root"/tests/c2/link_a.cpp "$root"/tests/c2/link_b.cpp; then
+    if ./link; then say "ok   every render in two units of one program"; else bad "renders in two units: the tables differ"; fi
+  else
+    bad "renders in two units do not link"
+  fi
+  if $CXX $c2flags -o schema_check "$root"/tests/c2/schema_check.cpp; then
+    if ./schema_check check "$C2_CORPUS" "$C2_VERDICTS" > schema.txt 2> schema.err; then
+      say "ok   $(tail -1 schema.txt)"
+    else
+      sed 's/^/     /' schema.err | head -40; tail -1 schema.txt; bad "schema differential"
+    fi
+  else
+    bad "schema_check does not compile"
+  fi
+  m=0
+  for mod in "$root"/tests/goldens/*_module.cpp "$C2_EXTRA"/*_module.cpp; do
+    [ -e "$mod" ] || continue
+    stem=$(basename "$mod" _module.cpp)
+    dir=$(dirname "$mod")
+    sed -n 's/^    \([A-Za-z_][A-Za-z0-9_]*\);$/\1/p' "$dir/$stem.map" | sort > want_$stem.txt
+    grep -v '^#' "$dir/$stem.exp" | sed 's/^_//' | sort > exp_$stem.txt
+    diff want_$stem.txt exp_$stem.txt > /dev/null || bad "$stem: its .map and .exp name different symbols"
+    if [ "$os" = Darwin ]; then
+      mflags="-dynamiclib -Wl,-exported_symbols_list,$dir/$stem.exp"
+    else
+      mflags="-shared -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--version-script=$dir/$stem.map -Wl,-z,defs"
+      if [ "$COMPILER" = gcc ]; then mflags="$mflags -fno-gnu-unique"; fi
+    fi
+    lib=lib_$stem.$ext
+    if $CXX $c2flags -I"$gen" -I"$dir" -fPIC -fvisibility=hidden -fvisibility-inlines-hidden $mflags -o $lib \
+         "$mod" "$C2_STUBS/${stem}_stubs.cpp" 2> lib_$stem.err; then
+      if [ "$os" = Darwin ]; then
+        nm -gU $lib | awk '{print $3}' | sed 's/^_//' | sort > got_$stem.txt
+      else
+        nm -D --defined-only $lib | awk '{print $3}' | sort > got_$stem.txt
+        u=$(readelf -sW $lib | grep -c ' UNIQUE ' || true)
+        [ "$u" = 0 ] || bad "$lib has $u UNIQUE symbols"
+        needed=$(readelf -dW $lib | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')
+        case "$needed" in *libstdc++*|*libgcc_s*|*libc++*) bad "$lib needs a shared C++ runtime: $needed" ;; esac
+      fi
+      if diff want_$stem.txt got_$stem.txt > exports_$stem.diff; then m=$((m + 1)); else cat exports_$stem.diff; bad "$lib exports differ from its list"; fi
+    else
+      head -30 lib_$stem.err; bad "the module library over ${stem}_module.cpp does not build"
+    fi
+  done
+  say "     $m module libraries export exactly their lists, hooks stubbed"
 fi
 
 if [ $fail = 0 ]; then say "PASSED leg"; else say "FAILED leg"; fi
