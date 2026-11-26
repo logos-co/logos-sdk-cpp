@@ -4,7 +4,7 @@
 //
 // The description reads; the same description with `version` 0, 2 or 2^32 is refused before anything
 // else in it is read, and the refusal names both versions.
-#include "logos-cpp-gen/read_hand.hpp"
+#include "logos-cpp-gen/read.hpp"
 
 #include <logos/sdk/cbor.hpp>
 
@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     std::ifstream f(argv[1], std::ios::binary);
     const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     try {
-        (void)lcg::hand::read(bytes);
+        (void)lcg::read(bytes);
     } catch (const std::exception& e) {
         std::cerr << argv[1] << ": does not read: " << e.what() << "\n";
         return 1;
@@ -50,10 +50,10 @@ int main(int argc, char** argv) {
         }
         const std::string want = "format version " + std::to_string(other) + ", and this renderer accepts version 1 only";
         try {
-            (void)lcg::hand::read(cbor::encode(w));
+            (void)lcg::read(cbor::encode(w));
             std::cerr << argv[1] << ": version " << other << " is read\n";
             fail = 1;
-        } catch (const lcg::hand::ReadError& e) {
+        } catch (const lcg::ReadError& e) {
             if (std::string(e.what()).find(want) == std::string::npos) {
                 std::cerr << argv[1] << ": version " << other << " refused as `" << e.what() << "`\n";
                 fail = 1;

@@ -12,7 +12,7 @@
 //       arguments that describe them again (as `lcn-gen describe --check` accepts them)
 //
 // A description of another format version is refused, naming both versions (G601).
-#include "read_hand.hpp"
+#include "read.hpp"
 #include "render.hpp"
 
 #include <cstdio>
@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
     const std::string out = out_arg.substr(6);
     try {
         const std::vector<std::uint8_t> bytes = read_file(input);
-        const lcg::Description d = lcg::hand::read(bytes);
+        const lcg::Description d = lcg::read(bytes);
         if (command == "render") {
             const lcg::Rendered r = lcg::Renderer(d, base_name(input)).run();
             write_file(out + "/" + r.header_name, r.header);
