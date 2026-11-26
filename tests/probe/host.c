@@ -1,0 +1,343 @@
+/* tests/probe/host.c: loads two copies of C1's probe library, built from the same source under two
+ * names, as a host loads two C++ modules into one process, and checks C1's building blocks across
+ * the C ABI:
+ * - statuses and diagnostics: a valid failure passes, an invalid one is MODULE_ERROR without
+ *   diagnostics, the message is cut at 512 bytes, detail is the encoded invalid_params_detail;
+ * - diagnostics live until the next entry on the same thread, are per thread, and per library: the
+ *   second copy's entries never clear the first copy's storage (each module has its own SDK, G617);
+ * - dispatch responses and typed responses' owners are released on threads other than the caller's,
+ *   and an arena that failed leaves no block behind;
+ * - with exceptions on, a throw answers MODULE_ERROR with fixed text, fails the instance, leaves one
+ *   report due, and every later call answers MODULE_ERROR (G611, G612);
+ * - 8 threads x 1000 calls on one instance.
+ * The first copy is loaded RTLD_GLOBAL, the worst case for symbol binding; the second RTLD_LOCAL.
+ *
+ * Usage: host LIB_A LIB_B */
+#include "probe.h"
+
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef c1probe_t* (*create_fn)(void);
+typedef void (*destroy_fn)(c1probe_t*);
+typedef logos_result_t (*call_fn)(c1probe_t*, const char*, const uint8_t*, size_t, uint8_t**, size_t*);
+typedef void (*free_fn)(c1probe_t*, void*);
+typedef logos_result_t (*typed_fn)(c1probe_t*, const char*, size_t, c1probe_outputs_t*, logos_response_owner_t*);
+typedef long (*blocks_fn)(void);
+typedef int (*report_fn)(c1probe_t*);
+typedef int (*exceptions_fn)(void);
+
+typedef struct {
+    const char* name;
+    void* handle;
+    create_fn create;
+    destroy_fn destroy;
+    call_fn call;
+    free_fn free_response;
+    typed_fn typed;
+    blocks_fn live_blocks;
+    report_fn report_due;
+    exceptions_fn exceptions;
+} lib_t;
+
+static int failures = 0;
+static int checks = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        ++checks;                                                            \
+        if (!(cond)) {                                                       \
+            ++failures;                                                      \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);           \
+            fflush(stdout);                                                  \
+        }                                                                    \
+    } while (0)
+
+static void* sym(void* h, const char* name) {
+    void* p = dlsym(h, name);
+    if (p == NULL) {
+        printf("FAIL dlsym %s: %s\n", name, dlerror());
+        exit(1);
+    }
+    return p;
+}
+
+/* dlsym gives an object pointer; ISO C has no conversion to a function pointer, so the bits are
+ * copied (POSIX guarantees they are the same). */
+_Static_assert(sizeof(void*) == sizeof(create_fn), "function and object pointers differ in size");
+#define LOAD(field, name)                       \
+    do {                                        \
+        void* p_ = sym(l.handle, name);         \
+        memcpy(&l.field, &p_, sizeof p_);       \
+    } while (0)
+
+static lib_t load(const char* name, const char* path, int mode) {
+    lib_t l;
+    memset(&l, 0, sizeof l);
+    l.name = name;
+    l.handle = dlopen(path, mode);
+    if (l.handle == NULL) {
+        printf("FAIL dlopen %s: %s\n", path, dlerror());
+        exit(1);
+    }
+    LOAD(create, "c1probe_create");
+    LOAD(destroy, "c1probe_destroy");
+    LOAD(call, "c1probe_call");
+    LOAD(free_response, "c1probe_free");
+    LOAD(typed, "c1probe_typed");
+    LOAD(live_blocks, "c1probe_live_blocks");
+    LOAD(report_due, "c1probe_report_due");
+    LOAD(exceptions, "c1probe_exceptions");
+    return l;
+}
+
+static const uint8_t kEcho[] = {0xa2, 0x61, 0x61, 0x01, 0x61, 0x62, 0x82, 0xf4, 0xf5};
+static const uint8_t kOutOfOrder[] = {0xa2, 0x61, 0x62, 0x01, 0x61, 0x61, 0x01};
+/* {"reason": "non-deterministic-cbor"} */
+static const uint8_t kNonDetDetail[] = {0xa1, 0x66, 'r', 'e', 'a', 's', 'o', 'n', 0x76, 'n', 'o', 'n', '-', 'd', 'e', 't',
+                                        'e',  'r',  'm', 'i', 'n', 'i', 's', 't', 'i',  'c', '-', 'c', 'b', 'o', 'r'};
+
+static logos_result_t call(const lib_t* l, c1probe_t* p, const char* op, const uint8_t* params, size_t len,
+                           uint8_t** out, size_t* out_len) {
+    *out = NULL;
+    *out_len = 0;
+    return l->call(p, op, params, len, out, out_len);
+}
+
+typedef struct {
+    const lib_t* lib;
+    c1probe_t* inst;
+    uint8_t* response;
+    logos_response_owner_t owner;
+    int ok;
+} job_t;
+
+static void* free_on_thread(void* arg) {
+    job_t* j = (job_t*)arg;
+    j->lib->free_response(j->inst, j->response);
+    return NULL;
+}
+
+static void* clear_on_thread(void* arg) {
+    job_t* j = (job_t*)arg;
+    logos_response_owner_clear(&j->owner);
+    return NULL;
+}
+
+/* Another thread's entries do not touch this thread's diagnostics. */
+static void* other_thread_calls(void* arg) {
+    job_t* j = (job_t*)arg;
+    uint8_t* out;
+    size_t out_len;
+    logos_result_t r = call(j->lib, j->inst, "nul", NULL, 0, &out, &out_len);
+    logos_result_t e = call(j->lib, j->inst, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    j->ok = r.code == LOGOS_ERR_MODULE && r.message == NULL && e.code == LOGOS_OK;
+    if (e.code == LOGOS_OK) j->lib->free_response(j->inst, out);
+    return NULL;
+}
+
+static void run_thread(void* (*fn)(void*), job_t* j) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, fn, j) != 0) {
+        printf("FAIL pthread_create\n");
+        exit(1);
+    }
+    pthread_join(t, NULL);
+}
+
+static void statuses(const lib_t* l) {
+    c1probe_t* p = l->create();
+    uint8_t* out;
+    size_t out_len;
+    CHECK(p != NULL);
+
+    logos_result_t r = call(l, p, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    CHECK(r.code == LOGOS_OK && r.message == NULL && r.detail == NULL);
+    CHECK(out != NULL && out_len == sizeof kEcho && memcmp(out, kEcho, sizeof kEcho) == 0);
+    job_t j = {l, p, out, {0, 0}, 0};
+    run_thread(free_on_thread, &j); /* freed on another thread (INTERFACE §2.8) */
+
+    r = call(l, p, "echo", kOutOfOrder, sizeof kOutOfOrder, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_INVALID_PARAMS);
+    CHECK(r.message != NULL && strcmp(r.message, "params: non-deterministic-cbor") == 0);
+    CHECK(r.detail != NULL && r.detail_len == sizeof kNonDetDetail &&
+          memcmp(r.detail, kNonDetDetail, sizeof kNonDetDetail) == 0);
+    CHECK(out == NULL && out_len == 0);
+
+    r = call(l, p, "long", NULL, 0, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_MODULE && r.message != NULL && strlen(r.message) == 512);
+    r = call(l, p, "nul", NULL, 0, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_MODULE && r.message == NULL && r.detail == NULL && r.detail_len == 0);
+    r = call(l, p, "nothing", NULL, 0, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_METHOD_NOT_FOUND && r.message != NULL && strcmp(r.message, "no such op") == 0);
+
+    /* Diagnostics live until the next entry on this thread, which wipes them. */
+    r = call(l, p, "long", NULL, 0, &out, &out_len);
+    const char* kept = r.message;
+    CHECK(kept != NULL && kept[0] == 'L');
+    logos_result_t e = call(l, p, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    CHECK(e.code == LOGOS_OK);
+    CHECK(kept != NULL && kept[0] == '\0');
+    l->free_response(p, out);
+
+    /* Per thread. */
+    r = call(l, p, "long", NULL, 0, &out, &out_len);
+    job_t t = {l, p, NULL, {0, 0}, 0};
+    run_thread(other_thread_calls, &t);
+    CHECK(t.ok);
+    CHECK(r.message != NULL && strlen(r.message) == 512);
+
+    l->destroy(p);
+}
+
+static void typed(const lib_t* l) {
+    c1probe_t* p = l->create();
+    const long before = l->live_blocks();
+    c1probe_outputs_t o;
+    logos_response_owner_t owner = {0, 0};
+    memset(&o, 0, sizeof o);
+    logos_result_t r = l->typed(p, "arena", 3, &o, &owner);
+    CHECK(r.code == LOGOS_OK);
+    CHECK(o.text != NULL && strcmp(o.text, "arena") == 0);
+    CHECK(o.blob_len == 5 && memcmp(o.blob, "arena", 5) == 0);
+    CHECK(o.list_count == 3 && o.list[0] == 3 && o.list[2] == 5);
+    CHECK(owner.release != NULL);
+    CHECK(l->live_blocks() - before == 3);
+    job_t j = {l, p, NULL, owner, 0};
+    run_thread(clear_on_thread, &j); /* cleared on another thread (INTERFACE §2.7.1) */
+    CHECK(j.owner.release == NULL && j.owner.state == NULL);
+    CHECK(l->live_blocks() == before);
+
+    /* Nothing allocated for an empty list: the static storage, not null. */
+    memset(&o, 0, sizeof o);
+    r = l->typed(p, "", 0, &o, &owner);
+    CHECK(r.code == LOGOS_OK && o.list != NULL && o.list_count == 0 && o.blob != NULL && o.blob_len == 0);
+    logos_response_owner_clear(&owner);
+    CHECK(l->live_blocks() == before);
+
+    /* A failed arena leaves nothing behind and the outputs untouched. */
+    memset(&o, 0, sizeof o);
+    r = l->typed(p, "fail", 2, &o, &owner);
+    CHECK(r.code == LOGOS_ERR_MODULE);
+    CHECK(o.text == NULL && owner.release == NULL);
+    CHECK(l->live_blocks() == before);
+    l->destroy(p);
+}
+
+static void separate(const lib_t* a, const lib_t* b) {
+    c1probe_t* pa = a->create();
+    c1probe_t* pb = b->create();
+    uint8_t* out;
+    size_t out_len;
+    /* B's entries clear B's storage only. */
+    logos_result_t ra = call(a, pa, "long", NULL, 0, &out, &out_len);
+    logos_result_t rb = call(b, pb, "nul", NULL, 0, &out, &out_len);
+    CHECK(rb.code == LOGOS_ERR_MODULE && rb.message == NULL);
+    rb = call(b, pb, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    CHECK(rb.code == LOGOS_OK);
+    b->free_response(pb, out);
+    CHECK(ra.message != NULL && strlen(ra.message) == 512);
+    /* And each copy counts its own arenas. */
+    const long a0 = a->live_blocks(), b0 = b->live_blocks();
+    c1probe_outputs_t o;
+    logos_response_owner_t owner = {0, 0};
+    logos_result_t r = a->typed(pa, "x", 1, &o, &owner);
+    CHECK(r.code == LOGOS_OK);
+    CHECK(a->live_blocks() == a0 + 3 && b->live_blocks() == b0);
+    logos_response_owner_clear(&owner);
+    CHECK(a->live_blocks() == a0);
+    a->destroy(pa);
+    b->destroy(pb);
+}
+
+static void policy(const lib_t* l) {
+    if (!l->exceptions()) {
+        printf("     %s: built with -fno-exceptions, no throw to catch\n", l->name);
+        return;
+    }
+    c1probe_t* p = l->create();
+    uint8_t* out;
+    size_t out_len;
+    logos_result_t r = call(l, p, "throw", NULL, 0, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_MODULE);
+    CHECK(r.message != NULL && strcmp(r.message, "panic in `throw`") == 0);
+    CHECK(r.detail == NULL);
+    CHECK(l->report_due(p) == 1);
+    CHECK(l->report_due(p) == 0);
+    r = call(l, p, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    CHECK(r.code == LOGOS_ERR_MODULE);
+    CHECK(r.message != NULL && strcmp(r.message, "the module instance has failed") == 0);
+    CHECK(out == NULL);
+    l->destroy(p);
+    /* Another instance is not failed. */
+    c1probe_t* q = l->create();
+    r = call(l, q, "echo", kEcho, sizeof kEcho, &out, &out_len);
+    CHECK(r.code == LOGOS_OK);
+    l->free_response(q, out);
+    l->destroy(q);
+}
+
+typedef struct {
+    const lib_t* lib;
+    c1probe_t* inst;
+    int bad;
+} stress_t;
+
+static void* stress_thread(void* arg) {
+    stress_t* s = (stress_t*)arg;
+    for (int i = 0; i < 1000; ++i) {
+        uint8_t* out;
+        size_t out_len;
+        if (i % 2 == 0) {
+            logos_result_t r = call(s->lib, s->inst, "echo", kEcho, sizeof kEcho, &out, &out_len);
+            if (r.code != LOGOS_OK || out_len != sizeof kEcho || memcmp(out, kEcho, sizeof kEcho) != 0) ++s->bad;
+            if (r.code == LOGOS_OK) s->lib->free_response(s->inst, out);
+        } else {
+            logos_result_t r = call(s->lib, s->inst, "long", NULL, 0, &out, &out_len);
+            if (r.code != LOGOS_ERR_MODULE || r.message == NULL || strlen(r.message) != 512) ++s->bad;
+        }
+    }
+    return NULL;
+}
+
+static void stress(const lib_t* l) {
+    c1probe_t* p = l->create();
+    pthread_t ts[8];
+    stress_t ss[8];
+    for (int i = 0; i < 8; ++i) {
+        ss[i].lib = l;
+        ss[i].inst = p;
+        ss[i].bad = 0;
+        CHECK(pthread_create(&ts[i], NULL, stress_thread, &ss[i]) == 0);
+    }
+    int bad = 0;
+    for (int i = 0; i < 8; ++i) {
+        pthread_join(ts[i], NULL);
+        bad += ss[i].bad;
+    }
+    CHECK(bad == 0);
+    l->destroy(p);
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: host LIB_A LIB_B\n");
+        return 2;
+    }
+    lib_t a = load("A", argv[1], RTLD_NOW | RTLD_GLOBAL);
+    lib_t b = load("B", argv[2], RTLD_NOW | RTLD_LOCAL);
+    const lib_t* libs[2] = {&a, &b};
+    for (int i = 0; i < 2; ++i) {
+        statuses(libs[i]);
+        typed(libs[i]);
+        policy(libs[i]);
+        stress(libs[i]);
+    }
+    separate(&a, &b);
+    separate(&b, &a);
+    printf("%s host: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

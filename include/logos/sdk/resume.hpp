@@ -1,0 +1,99 @@
+// logos/sdk/resume.hpp: the posted resume (stepSDK-plan.md §4.2; Fable C1).
+//
+// In C++ a wake is a resume. If a completion callback resumed the coroutine in place, the coroutine
+// would run on inside the callback, and when it ended its call's destructor would release from that
+// callback, which IF l.2043 forbids and which deadlocks (release waits for the callback to return).
+// So the completion stores the outcome and **posts** the resume: to the module thread in confined
+// mode, to the instance's service thread in shared mode (§3.3). A coroutine is never resumed inside
+// `complete`.
+//
+// `CompletionCell<T>` is the meeting point of one completion and one awaiting coroutine, of any
+// coroutine type (§4.2: "every coroutine that awaits an SDK call, not only the SDK's own task type"):
+// - `complete(outcome)` is called once, from any thread. It stores the outcome; if a coroutine is
+//   suspended on the cell it posts that coroutine's resume and returns. It never runs the coroutine.
+// - `co_await cell` takes the outcome. If it is already there, the coroutine goes on without
+//   suspending, on its own thread, which is not the completion's. Otherwise it suspends until the
+//   posted resume runs it on the executor.
+// - If the executor refuses the post (it is closed: teardown, G440), the coroutine stays suspended and
+//   `complete` returns false. Its frame is then destroyed by whoever owns it: for the SDK's task type,
+//   destroy's step 4 (§3.3, Fable S9; C4).
+//
+// After `complete` has posted a resume it touches the cell no more: the coroutine may run at once and
+// destroy the cell.
+#ifndef LOGOS_SDK_RESUME_HPP
+#define LOGOS_SDK_RESUME_HPP
+
+#include "config.hpp"
+#include "executor.hpp"
+
+#include <atomic>
+#include <coroutine>
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+LOGOS_SDK_BEGIN
+
+template <class T>
+class CompletionCell {
+public:
+    explicit CompletionCell(Executor& executor) noexcept : executor_(&executor) {}
+    CompletionCell(const CompletionCell&) = delete;
+    CompletionCell& operator=(const CompletionCell&) = delete;
+
+    // Stores the outcome; posts the waiting coroutine's resume, if one waits. Called once. False only
+    // when a resume was due and the executor refused it.
+    bool complete(T outcome) noexcept {
+        LOGOS_SDK_REQUIRE(!completed_.exchange(true, std::memory_order_relaxed), "CompletionCell completed twice");
+        outcome_.emplace(std::move(outcome));
+        const int prev = state_.exchange(kDone, std::memory_order_acq_rel);
+        if (prev != kWaiting) return true;
+        // A coroutine is suspended here and nothing else resumes it, so the cell is still alive.
+        const std::coroutine_handle<> h = waiter_;
+        Executor* ex = executor_;
+        if (ex->post(Closure([h] { h.resume(); }))) return true;  // the cell may be gone from here on
+        refused_.store(true, std::memory_order_release);
+        return false;
+    }
+
+    bool ready() const noexcept { return state_.load(std::memory_order_acquire) == kDone; }
+    bool refused() const noexcept { return refused_.load(std::memory_order_acquire); }
+
+    struct Awaiter {
+        CompletionCell* cell;
+
+        bool await_ready() const noexcept { return cell->ready(); }
+
+        // Suspends unless the outcome arrived in the meantime; then the coroutine goes on here.
+        bool await_suspend(std::coroutine_handle<> h) noexcept {
+            cell->waiter_ = h;
+            int expected = kEmpty;
+            return cell->state_.compare_exchange_strong(expected, kWaiting, std::memory_order_acq_rel,
+                                                        std::memory_order_acquire);
+        }
+
+        T await_resume() noexcept(std::is_nothrow_move_constructible_v<T>) {
+            return std::move(*cell->outcome_);
+        }
+    };
+
+    Awaiter operator co_await() & noexcept {
+        LOGOS_SDK_REQUIRE(!awaited_.exchange(true, std::memory_order_relaxed), "CompletionCell awaited twice");
+        return Awaiter{this};
+    }
+
+private:
+    static constexpr int kEmpty = 0, kWaiting = 1, kDone = 2;
+
+    Executor* executor_;
+    std::atomic<int> state_{kEmpty};
+    std::atomic<bool> completed_{false};
+    std::atomic<bool> awaited_{false};
+    std::atomic<bool> refused_{false};
+    std::coroutine_handle<> waiter_{};
+    std::optional<T> outcome_;
+};
+
+LOGOS_SDK_END
+
+#endif  // LOGOS_SDK_RESUME_HPP

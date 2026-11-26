@@ -1,0 +1,20 @@
+// logos/sdk/sdk.hpp: the whole C++ SDK runtime (C1: the ABI types, the codec, failures, owners and
+// arenas, the wipe, the exception policy's catch, the executor and the posted resume).
+#ifndef LOGOS_SDK_SDK_HPP
+#define LOGOS_SDK_SDK_HPP
+
+#include "abi.hpp"
+#include "arena.hpp"
+#include "cbor.hpp"
+#include "config.hpp"
+#include "executor.hpp"
+#include "expected.hpp"
+#include "failure.hpp"
+#include "guard.hpp"
+#include "owner.hpp"
+#include "payload.hpp"
+#include "resume.hpp"
+#include "utf8.hpp"
+#include "wipe.hpp"
+
+#endif  // LOGOS_SDK_SDK_HPP
