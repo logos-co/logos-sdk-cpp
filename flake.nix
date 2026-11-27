@@ -4,9 +4,9 @@
   inputs = {
     # Core's C headers, written by core's own lcn-gen, core's codec vectors and Nim kit for the
     # differential runs, its `lcn-gen describe` and its committed descriptions, the format's own
-    # among them (C2). At SDK-1's 636f1e4 (C1 was at ce16e2e, its ancestor); planning moves the pin.
+    # among them (C2). At SDK-1's 159ee44 (C1 was at ce16e2e, its ancestor); planning moves the pin.
     # Re-pinned to logos-sdk-nim after the lift (stepSDK-plan.md §12).
-    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?ref=sdk-1&rev=636f1e41c604bb8eccbea10397f81d8fa937f5c8";
+    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?ref=sdk-1&rev=159ee4446c915bfdc34c2f9f39e761c2a8fd6c77";
     # [L-1] nixpkgs follows core's.
     nixpkgs.follows = "logos-core-nim/nixpkgs";
   };

@@ -36,15 +36,15 @@
 
 namespace logos LOGOS_SDK_HIDDEN {
 
-enum class invalid_params_path_segment_kind : std::uint32_t {
-    Arm_0 = 0,
-    Arm_1 = 1,
+enum class invalid_params_path_segment_KIND : std::uint32_t {
+    Tstr = 0,
+    Uint64 = 1,
 };
 enum class invalid_params_reason : std::uint32_t {
-    Arm_0 = 0,
-    Arm_1 = 1,
-    Arm_2 = 2,
-    Arm_3 = 3,
+    Malformed_cbor = 0,
+    Schema_mismatch = 1,
+    Non_deterministic_cbor = 2,
+    Configuration_schema_mismatch = 3,
 };
 struct invalid_params_detail;
 struct invalid_params_path_segment;
@@ -54,7 +54,7 @@ using error_detail = std::vector<std::uint8_t>;
 
 struct invalid_params_path_segment {
     std::variant<std::string, std::uint64_t> arm;
-    invalid_params_path_segment_kind kind() const noexcept { return static_cast<invalid_params_path_segment_kind>(arm.index()); }
+    invalid_params_path_segment_KIND kind() const noexcept { return static_cast<invalid_params_path_segment_KIND>(arm.index()); }
     friend bool operator==(const invalid_params_path_segment&, const invalid_params_path_segment&) = default;
 };
 
@@ -241,6 +241,19 @@ inline constexpr ::logos::sdk::schema::Document document{
 };
 static_assert(document.root == std::array<std::uint8_t, 32>{0xfc, 0x3a, 0x35, 0x58, 0x91, 0x2d, 0x47, 0x4c, 0xdb, 0x37, 0xfb, 0xc4, 0xfe, 0xdd, 0x5b, 0x11, 0xdd, 0x78, 0x5d, 0x69, 0xe9, 0xc0, 0x33, 0xc7, 0xf9, 0xdc, 0x07, 0x7a, 0xc4, 0x90, 0x40, 0xca}, "not the pinned common schema");
 
+// logos.error_code is ::logos::sdk::ErrorCode (logos/sdk/abi.hpp).
+static_assert(LOGOS_OK == 0 && ::logos::sdk::is_allocated(LOGOS_OK) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_OK)) == "OK", "LOGOS_OK is not ErrorCode's");
+static_assert(LOGOS_ERR_METHOD_NOT_FOUND == 1 && ::logos::sdk::is_allocated(LOGOS_ERR_METHOD_NOT_FOUND) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_METHOD_NOT_FOUND)) == "METHOD_NOT_FOUND", "LOGOS_ERR_METHOD_NOT_FOUND is not ErrorCode's");
+static_assert(LOGOS_ERR_INVALID_PARAMS == 2 && ::logos::sdk::is_allocated(LOGOS_ERR_INVALID_PARAMS) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_INVALID_PARAMS)) == "INVALID_PARAMS", "LOGOS_ERR_INVALID_PARAMS is not ErrorCode's");
+static_assert(LOGOS_ERR_MODULE == 3 && ::logos::sdk::is_allocated(LOGOS_ERR_MODULE) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_MODULE)) == "MODULE_ERROR", "LOGOS_ERR_MODULE is not ErrorCode's");
+static_assert(LOGOS_ERR_NOT_AUTHORISED == 4 && ::logos::sdk::is_allocated(LOGOS_ERR_NOT_AUTHORISED) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_NOT_AUTHORISED)) == "NOT_AUTHORISED", "LOGOS_ERR_NOT_AUTHORISED is not ErrorCode's");
+static_assert(LOGOS_ERR_TRANSPORT == 5 && ::logos::sdk::is_allocated(LOGOS_ERR_TRANSPORT) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_TRANSPORT)) == "TRANSPORT_ERROR", "LOGOS_ERR_TRANSPORT is not ErrorCode's");
+static_assert(LOGOS_ERR_TIMEOUT == 6 && ::logos::sdk::is_allocated(LOGOS_ERR_TIMEOUT) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_TIMEOUT)) == "TIMEOUT", "LOGOS_ERR_TIMEOUT is not ErrorCode's");
+static_assert(LOGOS_ERR_VERSION_MISMATCH == 7 && ::logos::sdk::is_allocated(LOGOS_ERR_VERSION_MISMATCH) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_VERSION_MISMATCH)) == "VERSION_MISMATCH", "LOGOS_ERR_VERSION_MISMATCH is not ErrorCode's");
+static_assert(LOGOS_ERR_NOT_READY == 8 && ::logos::sdk::is_allocated(LOGOS_ERR_NOT_READY) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_NOT_READY)) == "NOT_READY", "LOGOS_ERR_NOT_READY is not ErrorCode's");
+static_assert(LOGOS_ERR_CANCELLED == 9 && ::logos::sdk::is_allocated(LOGOS_ERR_CANCELLED) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_ERR_CANCELLED)) == "CANCELLED", "LOGOS_ERR_CANCELLED is not ErrorCode's");
+static_assert(::logos::sdk::kHighestErrorCode - ::logos::sdk::kLowestErrorCode + 1 == 10, "ErrorCode allocates a code logos.error_code does not list");
+
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
 using error_detail = ::logos::sdk::gen::Bstr;
@@ -329,20 +342,20 @@ inline void Codec<::logos::invalid_params_path_segment>::write(EncWork& w, const
 inline void Codec<::logos::invalid_params_reason>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::invalid_params_reason& x) {
     (void)w;
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos::document, 14, v)) {
-        case 0: x = ::logos::invalid_params_reason::Arm_0; break;
-        case 1: x = ::logos::invalid_params_reason::Arm_1; break;
-        case 2: x = ::logos::invalid_params_reason::Arm_2; break;
-        case 3: x = ::logos::invalid_params_reason::Arm_3; break;
+        case 0: x = ::logos::invalid_params_reason::Malformed_cbor; break;
+        case 1: x = ::logos::invalid_params_reason::Schema_mismatch; break;
+        case 2: x = ::logos::invalid_params_reason::Non_deterministic_cbor; break;
+        case 3: x = ::logos::invalid_params_reason::Configuration_schema_mismatch; break;
         default: break;
     }
 }
 
 inline void Codec<::logos::invalid_params_reason>::write(EncWork& w, const ::logos::invalid_params_reason& x) {
     switch (x) {
-        case ::logos::invalid_params_reason::Arm_0: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[20].literal); break;
-        case ::logos::invalid_params_reason::Arm_1: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[21].literal); break;
-        case ::logos::invalid_params_reason::Arm_2: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[22].literal); break;
-        case ::logos::invalid_params_reason::Arm_3: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[23].literal); break;
+        case ::logos::invalid_params_reason::Malformed_cbor: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[20].literal); break;
+        case ::logos::invalid_params_reason::Schema_mismatch: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[21].literal); break;
+        case ::logos::invalid_params_reason::Non_deterministic_cbor: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[22].literal); break;
+        case ::logos::invalid_params_reason::Configuration_schema_mismatch: write_literal(w, ::logos::sdk::gen::doc_logos::nodes[23].literal); break;
         default: break;
     }
 }

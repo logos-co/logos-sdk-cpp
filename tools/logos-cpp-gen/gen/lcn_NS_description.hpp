@@ -23,18 +23,18 @@
 
 // primary document lcn.description
 #ifdef LOGOS_CPP_DOCUMENT_lcn_NS_description_DEFINED
-#if !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0 != 0x0ecfb7007cb8ac58ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1 != 0x244fcec8b985edfaULL || \
-    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2 != 0xf29a42fd7ba53cf8ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3 != 0xeb0af2f77cfd1acfULL
+#if !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0 != 0x4748c1a033c3bae1ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1 != 0xed546ae87a84fe58ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2 != 0xdb046fad47bb3eaeULL || \
+    !defined(LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3) || LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3 != 0xf2b03ac47b0a449cULL
 #error "Conflicting Logos schema document lcn.description"
 #endif
 #else
 #define LOGOS_CPP_DOCUMENT_lcn_NS_description_DEFINED 1
-#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0 0x0ecfb7007cb8ac58ULL
-#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1 0x244fcec8b985edfaULL
-#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2 0xf29a42fd7ba53cf8ULL
-#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3 0xeb0af2f77cfd1acfULL
+#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_0 0x4748c1a033c3bae1ULL
+#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_1 0xed546ae87a84fe58ULL
+#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_2 0xdb046fad47bb3eaeULL
+#define LOGOS_CPP_DOCUMENT_lcn_NS_description_ROOT_3 0xf2b03ac47b0a449cULL
 
 namespace lcn {
 namespace description LOGOS_SDK_HIDDEN {
@@ -48,7 +48,8 @@ enum class Body_declaration_Kind : std::uint32_t {
 enum class C_def_KIND : std::uint32_t {
     Alias = 0,
     Choice = 1,
-    Struct = 2,
+    Enum = 2,
+    Struct = 3,
 };
 enum class C_member_Role : std::uint32_t {
     Array = 0,
@@ -164,6 +165,7 @@ struct Branch;
 struct C_case;
 struct C_constraint;
 struct C_def;
+struct C_def_AR_Enum;
 struct C_def_AR_Alias;
 struct C_def_AR_Struct;
 struct C_def_AR_Choice;
@@ -244,6 +246,7 @@ struct C_def_AR_Alias {
     std::string aliased;
     std::uint32_t doc{};
     std::string key;
+    std::string local_stem;
     std::vector<std::string> needs;
     std::string type_name;
     friend bool operator==(const C_def_AR_Alias&, const C_def_AR_Alias&) = default;
@@ -488,6 +491,16 @@ struct Binding {
     friend bool operator==(const Binding&, const Binding&) = default;
 };
 
+struct C_def_AR_Enum {
+    std::vector<::lcn::description::C_case> cases;
+    std::uint32_t doc{};
+    std::string key;
+    std::string local_stem;
+    std::vector<::lcn::description::Segment> path;
+    std::string type_name;
+    friend bool operator==(const C_def_AR_Enum&, const C_def_AR_Enum&) = default;
+};
+
 struct C_member {
     std::optional<std::uint64_t> array_size;
     bool by_pointer{};
@@ -538,6 +551,7 @@ struct C_def_AR_Choice {
     bool forward{};
     std::string key;
     std::string kind_name;
+    std::string local_stem;
     std::vector<::lcn::description::C_member> members;
     std::vector<::lcn::description::Segment> path;
     std::string tag;
@@ -549,6 +563,7 @@ struct C_def_AR_Struct {
     std::uint32_t doc{};
     bool forward{};
     std::string key;
+    std::string local_stem;
     std::vector<::lcn::description::C_member> members;
     std::vector<::lcn::description::Segment> path;
     std::string tag;
@@ -558,6 +573,7 @@ struct C_def_AR_Struct {
 
 struct C_half {
     std::uint32_t doc{};
+    std::string local_stem;
     std::vector<::lcn::description::C_member> members;
     std::string name;
     friend bool operator==(const C_half&, const C_half&) = default;
@@ -582,7 +598,7 @@ struct Branch {
 };
 
 struct C_def {
-    std::variant<::lcn::description::C_def_AR_Alias, ::lcn::description::C_def_AR_Choice, ::lcn::description::C_def_AR_Struct> arm;
+    std::variant<::lcn::description::C_def_AR_Alias, ::lcn::description::C_def_AR_Choice, ::lcn::description::C_def_AR_Enum, ::lcn::description::C_def_AR_Struct> arm;
     C_def_KIND kind() const noexcept { return static_cast<C_def_KIND>(arm.index()); }
     friend bool operator==(const C_def&, const C_def&) = default;
 };
@@ -665,7 +681,7 @@ struct Description {
 
 namespace logos::sdk::gen::doc_lcn_NS_description {
 
-inline constexpr std::array<::logos::sdk::schema::Node, 353> nodes{{
+inline constexpr std::array<::logos::sdk::schema::Node, 367> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 0, .count = 6, .order = 0},  // 0
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 1
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr},  // 2
@@ -697,330 +713,344 @@ inline constexpr std::array<::logos::sdk::schema::Node, 353> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 18, .count = 2, .order = 22},  // 28
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 29
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 30
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 24, .count = 3, .child = 5},  // 31
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 20, .count = 6, .order = 27},  // 32
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 33
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "alias"}},  // 34
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 35
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 36
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 38},  // 37
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 24, .count = 4, .child = 5},  // 31
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 20, .count = 7, .order = 28},  // 32
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 34},  // 33
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 4},  // 34
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "enum"}},  // 35
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 36
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 37
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 38
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 39
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 26, .count = 8, .order = 33},  // 40
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "struct"}},  // 41
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 42
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 43
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 44
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 46},  // 45
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 46
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 48},  // 47
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 48
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 40},  // 39
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 40
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 41
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 27, .count = 7, .order = 35},  // 42
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 43
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "alias"}},  // 44
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 45
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 46
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 47
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 49},  // 48
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 49
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 50
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 34, .count = 10, .order = 41},  // 51
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 53},  // 52
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 4},  // 53
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice"}},  // 54
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 55
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 56
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 57
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 58
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 34, .count = 9, .order = 42},  // 51
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "struct"}},  // 52
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 53
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 54
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 55
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 56
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 58},  // 57
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 58
     {.kind = ::logos::sdk::schema::NodeKind::List, .child = 60},  // 59
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 60
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 62},  // 61
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 62
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 63
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 64
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 44, .count = 3, .order = 51},  // 65
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 66
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 67
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 68
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 47, .count = 3, .order = 54},  // 69
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 70
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 72},  // 71
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 72
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 73
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 50, .count = 9, .order = 57},  // 74
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 76},  // 75
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 5},  // 76
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 78},  // 77
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 6},  // 78
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 80},  // 79
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 8},  // 80
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 82},  // 81
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 82
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 84},  // 83
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 7},  // 84
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 60
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 61
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 62
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 43, .count = 11, .order = 51},  // 63
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 65},  // 64
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 4},  // 65
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice"}},  // 66
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 67
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 68
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 69
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 70
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 71
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 73},  // 72
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 73
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 75},  // 74
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 75
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 76
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 77
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 54, .count = 3, .order = 62},  // 78
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 79
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 80
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 81
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 57, .count = 4, .order = 65},  // 82
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 83
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 84
     {.kind = ::logos::sdk::schema::NodeKind::List, .child = 86},  // 85
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 86
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 88},  // 87
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 10},  // 88
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 11},  // 86
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 87
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 61, .count = 9, .order = 69},  // 88
     {.kind = ::logos::sdk::schema::NodeKind::List, .child = 90},  // 89
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 33},  // 90
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 91
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 59, .count = 2, .order = 66},  // 92
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 93
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 94
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 61, .count = 11, .order = 68},  // 95
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 96
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 97
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 98
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 99
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 100
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 101
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 103},  // 102
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 103
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 104
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 105
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 79, .count = 8, .child = 10},  // 106
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "len"}},  // 107
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}},  // 108
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "array"}},  // 109
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bytes"}},  // 110
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "count"}},  // 111
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "empty"}},  // 112
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "value"}},  // 113
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "presence"}},  // 114
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 5},  // 90
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 92},  // 91
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 6},  // 92
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 94},  // 93
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 8},  // 94
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 96},  // 95
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 96
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 98},  // 97
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 7},  // 98
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 100},  // 99
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 100
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 102},  // 101
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 10},  // 102
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 104},  // 103
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 33},  // 104
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 105
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 70, .count = 2, .order = 78},  // 106
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 107
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 108
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 72, .count = 11, .order = 80},  // 109
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 110
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 111
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 112
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 113
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 114
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 115
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 72, .count = 9, .order = 87},  // 116
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 117
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 117},  // 116
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 27},  // 117
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 118
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 119
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 120
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 121
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 122
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 124},  // 123
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 13},  // 124
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 125
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 126
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 81, .count = 5, .order = 96},  // 127
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 128
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 119
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 91, .count = 8, .child = 12},  // 120
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "len"}},  // 121
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}},  // 122
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "array"}},  // 123
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bytes"}},  // 124
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "count"}},  // 125
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "empty"}},  // 126
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "value"}},  // 127
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "presence"}},  // 128
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 129
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 130
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 83, .count = 9, .order = 99},  // 130
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 131
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 101, .count = 6, .child = 19},  // 132
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}},  // 133
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request"}},  // 134
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response"}},  // 135
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request-member"}},  // 136
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-owner"}},  // 137
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-member"}},  // 138
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 86, .count = 3, .order = 107},  // 139
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 18},  // 140
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 141
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 142
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 89, .count = 7, .order = 110},  // 143
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 145},  // 144
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 132
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 133
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 134
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 135
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 136
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 138},  // 137
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 13},  // 138
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 139
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 140
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 92, .count = 5, .order = 108},  // 141
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 142
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 143
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 144
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 145
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 146
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 147
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 148
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 149
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 150
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 151
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 117, .count = 2, .child = 26},  // 152
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 153
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 21},  // 154
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 96, .count = 9, .order = 119},  // 155
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 156
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 9},  // 157
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 14},  // 158
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 15},  // 159
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 161},  // 160
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 18},  // 161
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos-binding-description"}},  // 162
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 30},  // 163
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 164
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Uint, .arg = 1u}},  // 165
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 105, .count = 11, .order = 128},  // 166
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 168},  // 167
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 10},  // 168
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 169
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 171},  // 170
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 16},  // 171
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 173},  // 172
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 173
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 174
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 175
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 176
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 139, .count = 4, .child = 29},  // 177
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "extends"}},  // 178
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primary"}},  // 179
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}},  // 180
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}},  // 181
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 143, .count = 4, .child = 34},  // 182
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}},  // 183
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}},  // 184
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}},  // 185
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}},  // 186
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 113, .count = 6, .child = 21},  // 146
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}},  // 147
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request"}},  // 148
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response"}},  // 149
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request-member"}},  // 150
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-owner"}},  // 151
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-member"}},  // 152
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 97, .count = 3, .order = 119},  // 153
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 18},  // 154
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 155
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 156
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 100, .count = 7, .order = 122},  // 157
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 159},  // 158
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 159
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 160
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 161
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 162
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 163
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 164
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 165
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 129, .count = 2, .child = 28},  // 166
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 167
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 21},  // 168
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 107, .count = 9, .order = 131},  // 169
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 170
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 9},  // 171
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 14},  // 172
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 15},  // 173
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 175},  // 174
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 18},  // 175
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos-binding-description"}},  // 176
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 30},  // 177
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 178
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Uint, .arg = 1u}},  // 179
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 116, .count = 11, .order = 140},  // 180
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 182},  // 181
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 10},  // 182
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 183
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 185},  // 184
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 16},  // 185
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 187},  // 186
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 187
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 188
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 116, .count = 3, .order = 147},  // 189
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 189
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 190
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 191
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 192
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 150, .count = 4, .child = 39},  // 193
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 2},  // 194
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 34},  // 195
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 28},  // 196
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 35},  // 197
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 119, .count = 7, .order = 154},  // 198
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "method"}},  // 199
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 200
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 201
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 151, .count = 4, .child = 31},  // 191
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "extends"}},  // 192
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primary"}},  // 193
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}},  // 194
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}},  // 195
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 155, .count = 4, .child = 36},  // 196
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}},  // 197
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}},  // 198
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}},  // 199
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}},  // 200
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 201
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 202
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 203
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 204
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 205
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 161, .count = 8, .child = 47},  // 206
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 126, .count = 2, .order = 169},  // 207
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-reference"}},  // 208
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 209
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 128, .count = 2, .order = 171},  // 210
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 212},  // 211
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 212
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple"}},  // 213
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 130, .count = 2, .order = 173},  // 214
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 215
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}},  // 216
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 132, .count = 2, .order = 175},  // 217
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 20},  // 218
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "literal"}},  // 219
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 134, .count = 3, .order = 177},  // 220
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 222},  // 221
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 222
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice"}},  // 223
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 24},  // 224
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 137, .count = 3, .order = 180},  // 225
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primitive"}},  // 226
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 26},  // 227
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 29},  // 228
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 140, .count = 3, .order = 183},  // 229
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 231},  // 230
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 19},  // 231
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map"}},  // 232
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 234},  // 233
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 234
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 143, .count = 5, .order = 186},  // 235
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 191, .count = 2, .child = 44},  // 236
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 237
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}},  // 238
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "imported-reference"}},  // 239
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 240
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 241
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 242
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 193, .count = 6, .child = 63},  // 243
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 148, .count = 1, .order = 199},  // 244
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "other"}},  // 245
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 149, .count = 1, .order = 200},  // 246
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}},  // 247
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 150, .count = 1, .order = 201},  // 248
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "not-applicable"}},  // 249
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 151, .count = 2, .order = 202},  // 250
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint8},  // 251
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major"}},  // 252
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 153, .count = 2, .order = 204},  // 253
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 254
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "length"}},  // 255
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 155, .count = 2, .order = 206},  // 256
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 257
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "literal"}},  // 258
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 208, .count = 2, .child = 78},  // 259
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 157, .count = 2, .order = 210},  // 260
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 261
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "leaf"}},  // 262
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 159, .count = 4, .order = 212},  // 263
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 265},  // 264
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 3},  // 265
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 266
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "test"}},  // 267
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 216, .count = 4, .child = 73},  // 268
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major type"}},  // 269
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple length"}},  // 270
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "scalar literal"}},  // 271
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map-field literal"}},  // 272
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 220, .count = 4, .child = 81},  // 273
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 163, .count = 2, .order = 224},  // 274
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}},  // 275
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 276
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 165, .count = 2, .order = 226},  // 277
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "nint"}},  // 278
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 279
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 167, .count = 2, .order = 228},  // 280
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 281
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 282
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 169, .count = 2, .order = 230},  // 283
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint"}},  // 284
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 285
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 232, .count = 11, .child = 86},  // 286
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}},  // 287
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bstr"}},  // 288
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int8"}},  // 289
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 290
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int16"}},  // 291
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int32"}},  // 292
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}},  // 293
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint8"}},  // 294
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint16"}},  // 295
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint32"}},  // 296
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}},  // 297
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 243, .count = 4, .child = 98},  // 298
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 171, .count = 1, .order = 247},  // 299
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list-element"}},  // 300
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 172, .count = 2, .order = 248},  // 301
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 302
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "field"}},  // 303
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 174, .count = 2, .order = 250},  // 304
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 305
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice-arm"}},  // 306
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 176, .count = 2, .order = 252},  // 307
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 308
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple-position"}},  // 309
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 178, .count = 2, .order = 254},  // 310
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}},  // 311
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Int64},  // 312
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 180, .count = 2, .order = 256},  // 313
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 314
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 315
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 182, .count = 2, .order = 258},  // 316
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 318},  // 317
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 32},  // 318
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 320},  // 319
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 31},  // 320
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 184, .count = 9, .order = 260},  // 321
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 322
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 323
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 324
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 325
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 326
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 327
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 328
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 329
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 330
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 193, .count = 4, .order = 269},  // 331
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 332
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 333
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 334
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 335
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 197, .count = 2, .order = 273},  // 336
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 275, .count = 8, .child = 105},  // 337
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call"}},  // 338
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "free"}},  // 339
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "init"}},  // 340
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "name"}},  // 341
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "destroy"}},  // 342
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "dispatch"}},  // 343
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call_surface"}},  // 344
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "apply_configuration"}},  // 345
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 346
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 199, .count = 2, .order = 283},  // 347
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 348
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 127, .count = 3, .order = 159},  // 203
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 204
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 205
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 206
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 162, .count = 4, .child = 41},  // 207
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 2},  // 208
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 34},  // 209
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 28},  // 210
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 35},  // 211
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 130, .count = 7, .order = 166},  // 212
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "method"}},  // 213
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 214
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 215
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 216
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 217
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 218
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 219
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 173, .count = 8, .child = 49},  // 220
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 137, .count = 2, .order = 181},  // 221
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-reference"}},  // 222
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 223
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 139, .count = 2, .order = 183},  // 224
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 226},  // 225
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 226
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple"}},  // 227
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 141, .count = 2, .order = 185},  // 228
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 229
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}},  // 230
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 143, .count = 2, .order = 187},  // 231
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 20},  // 232
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "literal"}},  // 233
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 145, .count = 3, .order = 189},  // 234
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 236},  // 235
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 236
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice"}},  // 237
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 24},  // 238
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 148, .count = 3, .order = 192},  // 239
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primitive"}},  // 240
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 26},  // 241
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 29},  // 242
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 151, .count = 3, .order = 195},  // 243
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 245},  // 244
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 19},  // 245
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map"}},  // 246
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 248},  // 247
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 248
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 154, .count = 5, .order = 198},  // 249
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 203, .count = 2, .child = 46},  // 250
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 251
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}},  // 252
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "imported-reference"}},  // 253
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 254
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 255
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 256
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 205, .count = 6, .child = 65},  // 257
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 159, .count = 1, .order = 211},  // 258
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "other"}},  // 259
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 160, .count = 1, .order = 212},  // 260
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}},  // 261
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 161, .count = 1, .order = 213},  // 262
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "not-applicable"}},  // 263
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 162, .count = 2, .order = 214},  // 264
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint8},  // 265
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major"}},  // 266
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 164, .count = 2, .order = 216},  // 267
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 268
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "length"}},  // 269
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 166, .count = 2, .order = 218},  // 270
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 271
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "literal"}},  // 272
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 220, .count = 2, .child = 80},  // 273
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 168, .count = 2, .order = 222},  // 274
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 275
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "leaf"}},  // 276
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 170, .count = 4, .order = 224},  // 277
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 279},  // 278
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 3},  // 279
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 280
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "test"}},  // 281
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 228, .count = 4, .child = 75},  // 282
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major type"}},  // 283
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple length"}},  // 284
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "scalar literal"}},  // 285
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map-field literal"}},  // 286
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 232, .count = 4, .child = 83},  // 287
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 174, .count = 2, .order = 236},  // 288
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}},  // 289
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 290
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 176, .count = 2, .order = 238},  // 291
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "nint"}},  // 292
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 293
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 178, .count = 2, .order = 240},  // 294
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 295
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 296
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 180, .count = 2, .order = 242},  // 297
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint"}},  // 298
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 299
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 244, .count = 11, .child = 88},  // 300
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}},  // 301
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bstr"}},  // 302
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int8"}},  // 303
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 304
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int16"}},  // 305
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int32"}},  // 306
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}},  // 307
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint8"}},  // 308
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint16"}},  // 309
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint32"}},  // 310
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}},  // 311
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 255, .count = 4, .child = 100},  // 312
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 182, .count = 1, .order = 259},  // 313
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list-element"}},  // 314
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 183, .count = 2, .order = 260},  // 315
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 316
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "field"}},  // 317
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 185, .count = 2, .order = 262},  // 318
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 319
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice-arm"}},  // 320
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 187, .count = 2, .order = 264},  // 321
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 322
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple-position"}},  // 323
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 189, .count = 2, .order = 266},  // 324
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}},  // 325
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Int64},  // 326
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 191, .count = 2, .order = 268},  // 327
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 328
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 329
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 193, .count = 2, .order = 270},  // 330
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 332},  // 331
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 32},  // 332
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 334},  // 333
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 31},  // 334
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 195, .count = 9, .order = 272},  // 335
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 336
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 337
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 338
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 339
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 340
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 341
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 342
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 343
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 344
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 204, .count = 4, .order = 281},  // 345
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 346
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 347
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 348
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 349
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 201, .count = 2, .order = 285},  // 350
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}},  // 351
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 352
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 208, .count = 2, .order = 285},  // 350
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 287, .count = 8, .child = 107},  // 351
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call"}},  // 352
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "free"}},  // 353
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "init"}},  // 354
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "name"}},  // 355
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "destroy"}},  // 356
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "dispatch"}},  // 357
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call_surface"}},  // 358
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "apply_configuration"}},  // 359
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 360
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 210, .count = 2, .order = 295},  // 361
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}},  // 362
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr},  // 363
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 212, .count = 2, .order = 297},  // 364
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}},  // 365
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 366
 }};
-inline constexpr std::array<::logos::sdk::schema::Field, 203> fields{{
+inline constexpr std::array<::logos::sdk::schema::Field, 214> fields{{
     {.name = "async_api", .optional = true, .node = 1},
     {.name = "call_surface", .optional = true, .node = 2},
     {.name = "exports", .optional = false, .node = 3},
@@ -1041,191 +1071,202 @@ inline constexpr std::array<::logos::sdk::schema::Field, 203> fields{{
     {.name = "value", .optional = false, .node = 27},
     {.name = "aliased", .optional = false, .node = 29},
     {.name = "name", .optional = false, .node = 30},
-    {.name = "aliased", .optional = false, .node = 33},
-    {.name = "def", .optional = false, .node = 34},
-    {.name = "doc", .optional = false, .node = 35},
-    {.name = "key", .optional = false, .node = 36},
-    {.name = "needs", .optional = false, .node = 37},
-    {.name = "type_name", .optional = false, .node = 39},
-    {.name = "def", .optional = false, .node = 41},
-    {.name = "doc", .optional = false, .node = 42},
-    {.name = "forward", .optional = false, .node = 43},
-    {.name = "key", .optional = false, .node = 44},
-    {.name = "members", .optional = false, .node = 45},
-    {.name = "path", .optional = false, .node = 47},
-    {.name = "tag", .optional = false, .node = 49},
+    {.name = "cases", .optional = false, .node = 33},
+    {.name = "def", .optional = false, .node = 35},
+    {.name = "doc", .optional = false, .node = 36},
+    {.name = "key", .optional = false, .node = 37},
+    {.name = "local_stem", .optional = false, .node = 38},
+    {.name = "path", .optional = false, .node = 39},
+    {.name = "type_name", .optional = false, .node = 41},
+    {.name = "aliased", .optional = false, .node = 43},
+    {.name = "def", .optional = false, .node = 44},
+    {.name = "doc", .optional = false, .node = 45},
+    {.name = "key", .optional = false, .node = 46},
+    {.name = "local_stem", .optional = false, .node = 47},
+    {.name = "needs", .optional = false, .node = 48},
     {.name = "type_name", .optional = false, .node = 50},
-    {.name = "cases", .optional = false, .node = 52},
-    {.name = "def", .optional = false, .node = 54},
-    {.name = "doc", .optional = false, .node = 55},
-    {.name = "forward", .optional = false, .node = 56},
-    {.name = "key", .optional = false, .node = 57},
-    {.name = "kind_name", .optional = false, .node = 58},
-    {.name = "members", .optional = false, .node = 59},
-    {.name = "path", .optional = false, .node = 61},
-    {.name = "tag", .optional = false, .node = 63},
-    {.name = "type_name", .optional = false, .node = 64},
-    {.name = "doc", .optional = false, .node = 66},
-    {.name = "name", .optional = false, .node = 67},
-    {.name = "value", .optional = false, .node = 68},
-    {.name = "doc", .optional = false, .node = 70},
-    {.name = "members", .optional = false, .node = 71},
-    {.name = "name", .optional = false, .node = 73},
-    {.name = "constraints", .optional = false, .node = 75},
-    {.name = "defs", .optional = false, .node = 77},
-    {.name = "halves", .optional = false, .node = 79},
-    {.name = "headers", .optional = false, .node = 81},
-    {.name = "macros", .optional = false, .node = 83},
-    {.name = "methods", .optional = false, .node = 85},
-    {.name = "module_constants", .optional = false, .node = 87},
-    {.name = "module_symbols", .optional = false, .node = 89},
-    {.name = "stem", .optional = false, .node = 91},
-    {.name = "name", .optional = false, .node = 93},
-    {.name = "value", .optional = false, .node = 94},
-    {.name = "array_size", .optional = true, .node = 96},
-    {.name = "by_pointer", .optional = false, .node = 97},
-    {.name = "ctype", .optional = false, .node = 98},
-    {.name = "element", .optional = true, .node = 99},
-    {.name = "list_target", .optional = true, .node = 100},
-    {.name = "name", .optional = false, .node = 101},
-    {.name = "path", .optional = false, .node = 102},
-    {.name = "raw", .optional = false, .node = 104},
-    {.name = "recursive", .optional = false, .node = 105},
-    {.name = "role", .optional = false, .node = 106},
-    {.name = "target", .optional = true, .node = 115},
-    {.name = "bare", .optional = false, .node = 117},
-    {.name = "call", .optional = true, .node = 118},
-    {.name = "component", .optional = false, .node = 119},
-    {.name = "doc", .optional = false, .node = 120},
-    {.name = "fn_typedef", .optional = false, .node = 121},
-    {.name = "name", .optional = false, .node = 122},
-    {.name = "params", .optional = false, .node = 123},
-    {.name = "request", .optional = false, .node = 125},
-    {.name = "response", .optional = false, .node = 126},
-    {.name = "array_size", .optional = true, .node = 128},
-    {.name = "ctype", .optional = false, .node = 129},
-    {.name = "member", .optional = true, .node = 130},
-    {.name = "name", .optional = false, .node = 131},
-    {.name = "role", .optional = false, .node = 132},
-    {.name = "document", .optional = false, .node = 140},
-    {.name = "live", .optional = false, .node = 141},
-    {.name = "root", .optional = false, .node = 142},
-    {.name = "c_context_markers", .optional = false, .node = 144},
-    {.name = "c_mapping_revision", .optional = false, .node = 146},
-    {.name = "commitment_model", .optional = false, .node = 147},
-    {.name = "common_root", .optional = false, .node = 148},
-    {.name = "hash_profile", .optional = false, .node = 149},
-    {.name = "hash_suite", .optional = false, .node = 150},
-    {.name = "spec_revision", .optional = false, .node = 151},
-    {.name = "binding", .optional = true, .node = 156},
-    {.name = "c", .optional = false, .node = 157},
-    {.name = "configuration", .optional = true, .node = 158},
-    {.name = "context", .optional = false, .node = 159},
-    {.name = "documents", .optional = false, .node = 160},
-    {.name = "format", .optional = false, .node = 162},
-    {.name = "surface", .optional = false, .node = 163},
-    {.name = "system", .optional = false, .node = 164},
-    {.name = "version", .optional = false, .node = 165},
-    {.name = "c_constants", .optional = false, .node = 167},
-    {.name = "c_namespace", .optional = false, .node = 169},
-    {.name = "declarations", .optional = false, .node = 170},
-    {.name = "implements", .optional = false, .node = 172},
-    {.name = "model_id", .optional = false, .node = 174},
-    {.name = "module_name", .optional = true, .node = 175},
-    {.name = "namespace", .optional = false, .node = 176},
-    {.name = "place", .optional = false, .node = 177},
-    {.name = "role", .optional = false, .node = 182},
-    {.name = "root", .optional = false, .node = 187},
-    {.name = "source", .optional = false, .node = 188},
-    {.name = "name", .optional = false, .node = 190},
-    {.name = "node", .optional = false, .node = 191},
-    {.name = "optional", .optional = false, .node = 192},
-    {.name = "kind", .optional = false, .node = 199},
-    {.name = "name", .optional = false, .node = 200},
-    {.name = "request", .optional = false, .node = 201},
-    {.name = "response", .optional = false, .node = 202},
-    {.name = "sensitive_request", .optional = false, .node = 203},
-    {.name = "sensitive_response", .optional = false, .node = 204},
-    {.name = "subtree", .optional = false, .node = 205},
-    {.name = "node", .optional = false, .node = 208},
-    {.name = "target", .optional = false, .node = 209},
-    {.name = "items", .optional = false, .node = 211},
-    {.name = "node", .optional = false, .node = 213},
-    {.name = "element", .optional = false, .node = 215},
-    {.name = "node", .optional = false, .node = 216},
-    {.name = "literal", .optional = false, .node = 218},
-    {.name = "node", .optional = false, .node = 219},
-    {.name = "arms", .optional = false, .node = 221},
-    {.name = "node", .optional = false, .node = 223},
-    {.name = "plan", .optional = false, .node = 224},
-    {.name = "node", .optional = false, .node = 226},
-    {.name = "scalar", .optional = false, .node = 227},
-    {.name = "size", .optional = true, .node = 228},
-    {.name = "fields", .optional = false, .node = 230},
-    {.name = "node", .optional = false, .node = 232},
-    {.name = "order", .optional = false, .node = 233},
-    {.name = "document", .optional = false, .node = 236},
-    {.name = "node", .optional = false, .node = 239},
-    {.name = "root", .optional = false, .node = 240},
-    {.name = "subtree", .optional = false, .node = 241},
-    {.name = "target", .optional = false, .node = 242},
-    {.name = "outcome", .optional = false, .node = 245},
-    {.name = "outcome", .optional = false, .node = 247},
-    {.name = "outcome", .optional = false, .node = 249},
-    {.name = "major", .optional = false, .node = 251},
-    {.name = "outcome", .optional = false, .node = 252},
-    {.name = "length", .optional = false, .node = 254},
-    {.name = "outcome", .optional = false, .node = 255},
-    {.name = "literal", .optional = false, .node = 257},
-    {.name = "outcome", .optional = false, .node = 258},
-    {.name = "arm", .optional = false, .node = 261},
-    {.name = "plan", .optional = false, .node = 262},
-    {.name = "branches", .optional = false, .node = 264},
-    {.name = "field", .optional = true, .node = 266},
-    {.name = "plan", .optional = false, .node = 267},
-    {.name = "test", .optional = false, .node = 268},
-    {.name = "cbor", .optional = false, .node = 275},
-    {.name = "value_bool", .optional = false, .node = 276},
-    {.name = "cbor", .optional = false, .node = 278},
-    {.name = "value_negative", .optional = false, .node = 279},
-    {.name = "cbor", .optional = false, .node = 281},
-    {.name = "value_text", .optional = false, .node = 282},
-    {.name = "cbor", .optional = false, .node = 284},
-    {.name = "value_unsigned", .optional = false, .node = 285},
-    {.name = "segment", .optional = false, .node = 300},
-    {.name = "field", .optional = false, .node = 302},
-    {.name = "segment", .optional = false, .node = 303},
-    {.name = "index", .optional = false, .node = 305},
-    {.name = "segment", .optional = false, .node = 306},
-    {.name = "index", .optional = false, .node = 308},
-    {.name = "segment", .optional = false, .node = 309},
-    {.name = "scalar", .optional = false, .node = 311},
-    {.name = "value_signed", .optional = false, .node = 312},
-    {.name = "max", .optional = false, .node = 314},
-    {.name = "min", .optional = false, .node = 315},
-    {.name = "events", .optional = false, .node = 317},
-    {.name = "methods", .optional = false, .node = 319},
-    {.name = "bare", .optional = false, .node = 322},
-    {.name = "contract", .optional = false, .node = 323},
-    {.name = "doc", .optional = false, .node = 324},
-    {.name = "name", .optional = false, .node = 325},
-    {.name = "namespace", .optional = false, .node = 326},
-    {.name = "request", .optional = false, .node = 327},
-    {.name = "response", .optional = false, .node = 328},
-    {.name = "sensitive_request", .optional = false, .node = 329},
-    {.name = "sensitive_response", .optional = false, .node = 330},
-    {.name = "contract", .optional = false, .node = 332},
-    {.name = "doc", .optional = false, .node = 333},
-    {.name = "id", .optional = false, .node = 334},
-    {.name = "namespace", .optional = false, .node = 335},
-    {.name = "kind", .optional = false, .node = 337},
-    {.name = "name", .optional = false, .node = 346},
-    {.name = "scalar", .optional = false, .node = 348},
-    {.name = "value_text", .optional = false, .node = 349},
-    {.name = "scalar", .optional = false, .node = 351},
-    {.name = "value_unsigned", .optional = false, .node = 352},
+    {.name = "def", .optional = false, .node = 52},
+    {.name = "doc", .optional = false, .node = 53},
+    {.name = "forward", .optional = false, .node = 54},
+    {.name = "key", .optional = false, .node = 55},
+    {.name = "local_stem", .optional = false, .node = 56},
+    {.name = "members", .optional = false, .node = 57},
+    {.name = "path", .optional = false, .node = 59},
+    {.name = "tag", .optional = false, .node = 61},
+    {.name = "type_name", .optional = false, .node = 62},
+    {.name = "cases", .optional = false, .node = 64},
+    {.name = "def", .optional = false, .node = 66},
+    {.name = "doc", .optional = false, .node = 67},
+    {.name = "forward", .optional = false, .node = 68},
+    {.name = "key", .optional = false, .node = 69},
+    {.name = "kind_name", .optional = false, .node = 70},
+    {.name = "local_stem", .optional = false, .node = 71},
+    {.name = "members", .optional = false, .node = 72},
+    {.name = "path", .optional = false, .node = 74},
+    {.name = "tag", .optional = false, .node = 76},
+    {.name = "type_name", .optional = false, .node = 77},
+    {.name = "doc", .optional = false, .node = 79},
+    {.name = "name", .optional = false, .node = 80},
+    {.name = "value", .optional = false, .node = 81},
+    {.name = "doc", .optional = false, .node = 83},
+    {.name = "local_stem", .optional = false, .node = 84},
+    {.name = "members", .optional = false, .node = 85},
+    {.name = "name", .optional = false, .node = 87},
+    {.name = "constraints", .optional = false, .node = 89},
+    {.name = "defs", .optional = false, .node = 91},
+    {.name = "halves", .optional = false, .node = 93},
+    {.name = "headers", .optional = false, .node = 95},
+    {.name = "macros", .optional = false, .node = 97},
+    {.name = "methods", .optional = false, .node = 99},
+    {.name = "module_constants", .optional = false, .node = 101},
+    {.name = "module_symbols", .optional = false, .node = 103},
+    {.name = "stem", .optional = false, .node = 105},
+    {.name = "name", .optional = false, .node = 107},
+    {.name = "value", .optional = false, .node = 108},
+    {.name = "array_size", .optional = true, .node = 110},
+    {.name = "by_pointer", .optional = false, .node = 111},
+    {.name = "ctype", .optional = false, .node = 112},
+    {.name = "element", .optional = true, .node = 113},
+    {.name = "list_target", .optional = true, .node = 114},
+    {.name = "name", .optional = false, .node = 115},
+    {.name = "path", .optional = false, .node = 116},
+    {.name = "raw", .optional = false, .node = 118},
+    {.name = "recursive", .optional = false, .node = 119},
+    {.name = "role", .optional = false, .node = 120},
+    {.name = "target", .optional = true, .node = 129},
+    {.name = "bare", .optional = false, .node = 131},
+    {.name = "call", .optional = true, .node = 132},
+    {.name = "component", .optional = false, .node = 133},
+    {.name = "doc", .optional = false, .node = 134},
+    {.name = "fn_typedef", .optional = false, .node = 135},
+    {.name = "name", .optional = false, .node = 136},
+    {.name = "params", .optional = false, .node = 137},
+    {.name = "request", .optional = false, .node = 139},
+    {.name = "response", .optional = false, .node = 140},
+    {.name = "array_size", .optional = true, .node = 142},
+    {.name = "ctype", .optional = false, .node = 143},
+    {.name = "member", .optional = true, .node = 144},
+    {.name = "name", .optional = false, .node = 145},
+    {.name = "role", .optional = false, .node = 146},
+    {.name = "document", .optional = false, .node = 154},
+    {.name = "live", .optional = false, .node = 155},
+    {.name = "root", .optional = false, .node = 156},
+    {.name = "c_context_markers", .optional = false, .node = 158},
+    {.name = "c_mapping_revision", .optional = false, .node = 160},
+    {.name = "commitment_model", .optional = false, .node = 161},
+    {.name = "common_root", .optional = false, .node = 162},
+    {.name = "hash_profile", .optional = false, .node = 163},
+    {.name = "hash_suite", .optional = false, .node = 164},
+    {.name = "spec_revision", .optional = false, .node = 165},
+    {.name = "binding", .optional = true, .node = 170},
+    {.name = "c", .optional = false, .node = 171},
+    {.name = "configuration", .optional = true, .node = 172},
+    {.name = "context", .optional = false, .node = 173},
+    {.name = "documents", .optional = false, .node = 174},
+    {.name = "format", .optional = false, .node = 176},
+    {.name = "surface", .optional = false, .node = 177},
+    {.name = "system", .optional = false, .node = 178},
+    {.name = "version", .optional = false, .node = 179},
+    {.name = "c_constants", .optional = false, .node = 181},
+    {.name = "c_namespace", .optional = false, .node = 183},
+    {.name = "declarations", .optional = false, .node = 184},
+    {.name = "implements", .optional = false, .node = 186},
+    {.name = "model_id", .optional = false, .node = 188},
+    {.name = "module_name", .optional = true, .node = 189},
+    {.name = "namespace", .optional = false, .node = 190},
+    {.name = "place", .optional = false, .node = 191},
+    {.name = "role", .optional = false, .node = 196},
+    {.name = "root", .optional = false, .node = 201},
+    {.name = "source", .optional = false, .node = 202},
+    {.name = "name", .optional = false, .node = 204},
+    {.name = "node", .optional = false, .node = 205},
+    {.name = "optional", .optional = false, .node = 206},
+    {.name = "kind", .optional = false, .node = 213},
+    {.name = "name", .optional = false, .node = 214},
+    {.name = "request", .optional = false, .node = 215},
+    {.name = "response", .optional = false, .node = 216},
+    {.name = "sensitive_request", .optional = false, .node = 217},
+    {.name = "sensitive_response", .optional = false, .node = 218},
+    {.name = "subtree", .optional = false, .node = 219},
+    {.name = "node", .optional = false, .node = 222},
+    {.name = "target", .optional = false, .node = 223},
+    {.name = "items", .optional = false, .node = 225},
+    {.name = "node", .optional = false, .node = 227},
+    {.name = "element", .optional = false, .node = 229},
+    {.name = "node", .optional = false, .node = 230},
+    {.name = "literal", .optional = false, .node = 232},
+    {.name = "node", .optional = false, .node = 233},
+    {.name = "arms", .optional = false, .node = 235},
+    {.name = "node", .optional = false, .node = 237},
+    {.name = "plan", .optional = false, .node = 238},
+    {.name = "node", .optional = false, .node = 240},
+    {.name = "scalar", .optional = false, .node = 241},
+    {.name = "size", .optional = true, .node = 242},
+    {.name = "fields", .optional = false, .node = 244},
+    {.name = "node", .optional = false, .node = 246},
+    {.name = "order", .optional = false, .node = 247},
+    {.name = "document", .optional = false, .node = 250},
+    {.name = "node", .optional = false, .node = 253},
+    {.name = "root", .optional = false, .node = 254},
+    {.name = "subtree", .optional = false, .node = 255},
+    {.name = "target", .optional = false, .node = 256},
+    {.name = "outcome", .optional = false, .node = 259},
+    {.name = "outcome", .optional = false, .node = 261},
+    {.name = "outcome", .optional = false, .node = 263},
+    {.name = "major", .optional = false, .node = 265},
+    {.name = "outcome", .optional = false, .node = 266},
+    {.name = "length", .optional = false, .node = 268},
+    {.name = "outcome", .optional = false, .node = 269},
+    {.name = "literal", .optional = false, .node = 271},
+    {.name = "outcome", .optional = false, .node = 272},
+    {.name = "arm", .optional = false, .node = 275},
+    {.name = "plan", .optional = false, .node = 276},
+    {.name = "branches", .optional = false, .node = 278},
+    {.name = "field", .optional = true, .node = 280},
+    {.name = "plan", .optional = false, .node = 281},
+    {.name = "test", .optional = false, .node = 282},
+    {.name = "cbor", .optional = false, .node = 289},
+    {.name = "value_bool", .optional = false, .node = 290},
+    {.name = "cbor", .optional = false, .node = 292},
+    {.name = "value_negative", .optional = false, .node = 293},
+    {.name = "cbor", .optional = false, .node = 295},
+    {.name = "value_text", .optional = false, .node = 296},
+    {.name = "cbor", .optional = false, .node = 298},
+    {.name = "value_unsigned", .optional = false, .node = 299},
+    {.name = "segment", .optional = false, .node = 314},
+    {.name = "field", .optional = false, .node = 316},
+    {.name = "segment", .optional = false, .node = 317},
+    {.name = "index", .optional = false, .node = 319},
+    {.name = "segment", .optional = false, .node = 320},
+    {.name = "index", .optional = false, .node = 322},
+    {.name = "segment", .optional = false, .node = 323},
+    {.name = "scalar", .optional = false, .node = 325},
+    {.name = "value_signed", .optional = false, .node = 326},
+    {.name = "max", .optional = false, .node = 328},
+    {.name = "min", .optional = false, .node = 329},
+    {.name = "events", .optional = false, .node = 331},
+    {.name = "methods", .optional = false, .node = 333},
+    {.name = "bare", .optional = false, .node = 336},
+    {.name = "contract", .optional = false, .node = 337},
+    {.name = "doc", .optional = false, .node = 338},
+    {.name = "name", .optional = false, .node = 339},
+    {.name = "namespace", .optional = false, .node = 340},
+    {.name = "request", .optional = false, .node = 341},
+    {.name = "response", .optional = false, .node = 342},
+    {.name = "sensitive_request", .optional = false, .node = 343},
+    {.name = "sensitive_response", .optional = false, .node = 344},
+    {.name = "contract", .optional = false, .node = 346},
+    {.name = "doc", .optional = false, .node = 347},
+    {.name = "id", .optional = false, .node = 348},
+    {.name = "namespace", .optional = false, .node = 349},
+    {.name = "kind", .optional = false, .node = 351},
+    {.name = "name", .optional = false, .node = 360},
+    {.name = "scalar", .optional = false, .node = 362},
+    {.name = "value_text", .optional = false, .node = 363},
+    {.name = "scalar", .optional = false, .node = 365},
+    {.name = "value_unsigned", .optional = false, .node = 366},
 }};
-inline constexpr std::array<std::uint32_t, 287> indices{{
+inline constexpr std::array<std::uint32_t, 299> indices{{
     3,
     2,
     4,
@@ -1251,36 +1292,48 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     1,
     0,
     32,
-    40,
+    42,
     51,
+    63,
     1,
     2,
     3,
-    4,
-    0,
     5,
     0,
-    1,
-    3,
     6,
-    5,
-    2,
     4,
-    7,
     1,
     2,
+    3,
+    5,
+    0,
+    6,
     4,
+    0,
+    1,
+    3,
+    7,
+    6,
+    2,
+    5,
     8,
-    7,
+    4,
+    1,
+    2,
+    4,
+    9,
+    8,
     0,
     3,
-    6,
+    7,
     5,
-    9,
+    10,
+    6,
     0,
     1,
     2,
     0,
+    3,
     2,
     1,
     1,
@@ -1305,14 +1358,14 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     0,
     1,
     4,
-    107,
-    108,
-    109,
-    110,
-    111,
-    112,
-    113,
-    114,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
     3,
     0,
     1,
@@ -1327,12 +1380,12 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     1,
     2,
     0,
-    133,
-    134,
-    135,
-    136,
-    137,
-    138,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
     1,
     2,
     0,
@@ -1343,8 +1396,8 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     2,
     0,
     1,
-    153,
-    154,
+    167,
+    168,
     1,
     5,
     7,
@@ -1365,21 +1418,21 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     1,
     5,
     2,
-    178,
-    179,
-    180,
-    181,
-    183,
-    184,
-    185,
-    186,
-    0,
-    1,
-    2,
+    192,
+    193,
     194,
     195,
-    196,
     197,
+    198,
+    199,
+    200,
+    0,
+    1,
+    2,
+    208,
+    209,
+    210,
+    211,
     0,
     1,
     2,
@@ -1387,14 +1440,14 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     3,
     4,
     5,
-    207,
-    210,
-    214,
-    217,
-    220,
-    225,
-    229,
-    235,
+    221,
+    224,
+    228,
+    231,
+    234,
+    239,
+    243,
+    249,
     0,
     1,
     1,
@@ -1417,62 +1470,62 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     4,
     3,
     0,
-    237,
-    238,
-    244,
-    246,
-    248,
-    250,
-    253,
-    256,
-    0,
-    0,
-    0,
-    0,
-    1,
-    0,
-    1,
-    0,
-    1,
+    251,
+    252,
+    258,
     260,
-    263,
+    262,
+    264,
+    267,
+    270,
+    0,
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    274,
+    277,
     0,
     1,
     2,
     3,
     1,
     0,
-    269,
-    270,
-    271,
-    272,
-    274,
-    277,
-    280,
     283,
-    0,
-    1,
-    0,
-    1,
-    0,
-    1,
-    0,
-    1,
-    287,
+    284,
+    285,
+    286,
     288,
-    289,
-    290,
     291,
-    292,
-    293,
     294,
-    295,
-    296,
     297,
-    299,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
+    0,
+    1,
     301,
+    302,
+    303,
     304,
+    305,
+    306,
     307,
+    308,
+    309,
+    310,
+    311,
+    313,
+    315,
+    318,
+    321,
     0,
     0,
     1,
@@ -1501,20 +1554,20 @@ inline constexpr std::array<std::uint32_t, 287> indices{{
     3,
     0,
     1,
-    338,
-    339,
-    340,
-    341,
-    342,
-    343,
-    344,
-    345,
+    352,
+    353,
+    354,
+    355,
+    356,
+    357,
+    358,
+    359,
     0,
     1,
     0,
     1,
 }};
-inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
+inline constexpr std::array<::logos::sdk::schema::Plan, 116> plans{{
     {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 0, .count = 6},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
@@ -1522,10 +1575,12 @@ inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
     {.leaf = true, .arm = 3},
     {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "aliased", .first = 6, .count = 3},
     {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "cases", .first = 9, .count = 3},
-    {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "def", .first = 12, .count = 5},
     {.leaf = true, .arm = 0},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 12, .count = 10},
+    {.leaf = true, .arm = 3},
+    {.leaf = true, .arm = 1},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 17, .count = 10},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
@@ -1534,41 +1589,41 @@ inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
     {.leaf = true, .arm = 5},
     {.leaf = true, .arm = 6},
     {.leaf = true, .arm = 7},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 22, .count = 8},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 27, .count = 8},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
     {.leaf = true, .arm = 4},
     {.leaf = true, .arm = 5},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "body", .first = 30, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "body", .first = 35, .count = 3},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 0},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 33, .count = 6},
-    {.leaf = true, .arm = 0},
-    {.leaf = true, .arm = 1},
-    {.leaf = true, .arm = 2},
-    {.leaf = true, .arm = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 39, .count = 6},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 38, .count = 6},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "scalar", .first = 45, .count = 7},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 44, .count = 6},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::MajorType, .first = 52, .count = 8},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "scalar", .first = 50, .count = 7},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "arms", .first = 60, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "document", .first = 63, .count = 4},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "element", .first = 67, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "fields", .first = 70, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "items", .first = 73, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "literal", .first = 76, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "node", .first = 79, .count = 5},
+    {.leaf = true, .arm = 2},
+    {.leaf = true, .arm = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::MajorType, .first = 57, .count = 8},
+    {.leaf = true, .arm = 0},
+    {.leaf = true, .arm = 1},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "arms", .first = 65, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "document", .first = 68, .count = 4},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "element", .first = 72, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "fields", .first = 75, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "items", .first = 78, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "literal", .first = 81, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "node", .first = 84, .count = 5},
     {.leaf = true, .arm = 5},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 3},
@@ -1578,30 +1633,30 @@ inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
     {.leaf = true, .arm = 7},
     {.leaf = true, .arm = 7},
     {.leaf = true, .arm = 4},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "length", .first = 84, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "literal", .first = 87, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "major", .first = 90, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "outcome", .first = 93, .count = 6},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "length", .first = 89, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "literal", .first = 92, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "major", .first = 95, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "outcome", .first = 98, .count = 6},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
     {.leaf = true, .arm = 5},
     {.leaf = true, .arm = 4},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 99, .count = 6},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 104, .count = 6},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "arm", .first = 105, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "arm", .first = 110, .count = 3},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 0},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "cbor", .first = 108, .count = 7},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "cbor", .first = 113, .count = 7},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 115, .count = 13},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 120, .count = 13},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
@@ -1613,14 +1668,14 @@ inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
     {.leaf = true, .arm = 8},
     {.leaf = true, .arm = 9},
     {.leaf = true, .arm = 10},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "field", .first = 128, .count = 3},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "index", .first = 131, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "field", .first = 133, .count = 3},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "index", .first = 136, .count = 3},
     {.leaf = true, .arm = 0},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "segment", .first = 134, .count = 5},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::FieldLiteral, .field = "segment", .first = 139, .count = 5},
     {.leaf = true, .arm = 2},
     {.leaf = true, .arm = 3},
     {.leaf = true, .arm = 1},
-    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 139, .count = 10},
+    {.leaf = false, .test = ::logos::sdk::schema::Test::ScalarLiteral, .first = 144, .count = 10},
     {.leaf = true, .arm = 0},
     {.leaf = true, .arm = 1},
     {.leaf = true, .arm = 2},
@@ -1630,7 +1685,7 @@ inline constexpr std::array<::logos::sdk::schema::Plan, 114> plans{{
     {.leaf = true, .arm = 6},
     {.leaf = true, .arm = 7},
 }};
-inline constexpr std::array<::logos::sdk::schema::Branch, 149> branches{{
+inline constexpr std::array<::logos::sdk::schema::Branch, 154> branches{{
     {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "type"}, .next = 1},
     {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "event"}, .next = 2},
     {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "method-request"}, .next = 3},
@@ -1638,146 +1693,151 @@ inline constexpr std::array<::logos::sdk::schema::Branch, 149> branches{{
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 6},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 9},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 11},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 7},
     {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 8},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "len"}, .next = 11},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}, .next = 12},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "array"}, .next = 13},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bytes"}, .next = 14},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "count"}, .next = 15},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "empty"}, .next = 16},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "value"}, .next = 17},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "presence"}, .next = 18},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "enum"}, .next = 9},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice"}, .next = 10},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}, .next = 20},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request"}, .next = 21},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response"}, .next = 22},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request-member"}, .next = 23},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-owner"}, .next = 24},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-member"}, .next = 25},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "len"}, .next = 13},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "list"}, .next = 14},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "array"}, .next = 15},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bytes"}, .next = 16},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "count"}, .next = 17},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "empty"}, .next = 18},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "value"}, .next = 19},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "presence"}, .next = 20},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 27},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 28},
-    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "extends"}, .next = 30},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primary"}, .next = 31},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}, .next = 32},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}, .next = 33},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}, .next = 22},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request"}, .next = 23},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response"}, .next = 24},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "request-member"}, .next = 25},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-owner"}, .next = 26},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "response-member"}, .next = 27},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}, .next = 35},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}, .next = 36},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}, .next = 37},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}, .next = 38},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 29},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 30},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "extends"}, .next = 32},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primary"}, .next = 33},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}, .next = 34},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}, .next = 35},
+    {.outcome = ::logos::sdk::schema::Outcome::Other},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}, .next = 37},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "module"}, .next = 38},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "interface"}, .next = 39},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "supporting"}, .next = 40},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 40},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 41},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}, .next = 42},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}, .next = 43},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 42},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 43},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}, .next = 44},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}, .next = 45},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 0, .next = 45},
+    {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 0, .next = 47},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 1},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 2},
-    {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 3, .next = 46},
+    {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 3, .next = 48},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 4},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 5},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 6},
     {.outcome = ::logos::sdk::schema::Outcome::Major, .major = 7},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 48},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 62},
-    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 49},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}, .next = 60},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 61},
-    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 50},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 59},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 64},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 51},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 58},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "common"}, .next = 62},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 63},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 52},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 57},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 61},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 53},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 56},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 60},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 54},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 59},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 55},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 58},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primitive"}, .next = 54},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-reference"}, .next = 55},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "primitive"}, .next = 56},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-reference"}, .next = 57},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
-    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 64},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 72},
-    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 65},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 71},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 66},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 70},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 74},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 67},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 73},
+    {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 68},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 72},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "other"}, .next = 67},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}, .next = 68},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "not-applicable"}, .next = 69},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "other"}, .next = 69},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}, .next = 70},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "not-applicable"}, .next = 71},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major type"}, .next = 74},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple length"}, .next = 75},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "scalar literal"}, .next = 76},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map-field literal"}, .next = 77},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "major type"}, .next = 76},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple length"}, .next = 77},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "scalar literal"}, .next = 78},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "map-field literal"}, .next = 79},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 79},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 80},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 81},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 82},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 82},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "nint"}, .next = 83},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 84},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint"}, .next = 85},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 84},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "nint"}, .next = 85},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 86},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint"}, .next = 87},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 87},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bstr"}, .next = 88},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int8"}, .next = 89},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 90},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int16"}, .next = 91},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int32"}, .next = 92},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}, .next = 93},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint8"}, .next = 94},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint16"}, .next = 95},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint32"}, .next = 96},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}, .next = 97},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bool"}, .next = 89},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "bstr"}, .next = 90},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int8"}, .next = 91},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tstr"}, .next = 92},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int16"}, .next = 93},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int32"}, .next = 94},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "int64"}, .next = 95},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint8"}, .next = 96},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint16"}, .next = 97},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint32"}, .next = 98},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uint64"}, .next = 99},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 99},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 104},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 101},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 106},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 100},
-    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 101},
+    {.outcome = ::logos::sdk::schema::Outcome::Absent, .next = 102},
+    {.outcome = ::logos::sdk::schema::Outcome::Other, .next = 103},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
     {.outcome = ::logos::sdk::schema::Outcome::Absent},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice-arm"}, .next = 102},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple-position"}, .next = 103},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "choice-arm"}, .next = 104},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tuple-position"}, .next = 105},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call"}, .next = 106},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "free"}, .next = 107},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "init"}, .next = 108},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "name"}, .next = 109},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "destroy"}, .next = 110},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "dispatch"}, .next = 111},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call_surface"}, .next = 112},
-    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "apply_configuration"}, .next = 113},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call"}, .next = 108},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "free"}, .next = 109},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "init"}, .next = 110},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "name"}, .next = 111},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "destroy"}, .next = 112},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "dispatch"}, .next = 113},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "call_surface"}, .next = 114},
+    {.outcome = ::logos::sdk::schema::Outcome::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "apply_configuration"}, .next = 115},
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
 }};
@@ -1789,40 +1849,40 @@ inline constexpr std::array<::logos::sdk::schema::Decl, 36> decls{{
     {.name = "lcn.description.c_case", .body = 23},
     {.name = "lcn.description.c_constraint", .body = 28},
     {.name = "lcn.description.c_def", .body = 31},
-    {.name = "lcn.description.c_doc_macro", .body = 65},
-    {.name = "lcn.description.c_half", .body = 69},
-    {.name = "lcn.description.c_layout", .body = 74},
-    {.name = "lcn.description.c_macro", .body = 92},
-    {.name = "lcn.description.c_member", .body = 95},
-    {.name = "lcn.description.c_method", .body = 116},
-    {.name = "lcn.description.c_param", .body = 127},
-    {.name = "lcn.description.configuration", .body = 139},
-    {.name = "lcn.description.context", .body = 143},
-    {.name = "lcn.description.declaration", .body = 152},
-    {.name = "lcn.description.description", .body = 155},
-    {.name = "lcn.description.document", .body = 166},
-    {.name = "lcn.description.field", .body = 189},
-    {.name = "lcn.description.literal", .body = 193},
-    {.name = "lcn.description.method_declaration", .body = 198},
-    {.name = "lcn.description.node", .body = 206},
-    {.name = "lcn.description.outcome", .body = 243},
-    {.name = "lcn.description.plan", .body = 259},
-    {.name = "lcn.description.plan_literal", .body = 273},
-    {.name = "lcn.description.scalar", .body = 286},
-    {.name = "lcn.description.segment", .body = 298},
-    {.name = "lcn.description.signed_literal", .body = 310},
-    {.name = "lcn.description.size", .body = 313},
-    {.name = "lcn.description.surface", .body = 316},
-    {.name = "lcn.description.surface_call", .body = 321},
-    {.name = "lcn.description.surface_emit", .body = 331},
-    {.name = "lcn.description.symbol", .body = 336},
-    {.name = "lcn.description.text_literal", .body = 347},
-    {.name = "lcn.description.unsigned_literal", .body = 350},
+    {.name = "lcn.description.c_doc_macro", .body = 78},
+    {.name = "lcn.description.c_half", .body = 82},
+    {.name = "lcn.description.c_layout", .body = 88},
+    {.name = "lcn.description.c_macro", .body = 106},
+    {.name = "lcn.description.c_member", .body = 109},
+    {.name = "lcn.description.c_method", .body = 130},
+    {.name = "lcn.description.c_param", .body = 141},
+    {.name = "lcn.description.configuration", .body = 153},
+    {.name = "lcn.description.context", .body = 157},
+    {.name = "lcn.description.declaration", .body = 166},
+    {.name = "lcn.description.description", .body = 169},
+    {.name = "lcn.description.document", .body = 180},
+    {.name = "lcn.description.field", .body = 203},
+    {.name = "lcn.description.literal", .body = 207},
+    {.name = "lcn.description.method_declaration", .body = 212},
+    {.name = "lcn.description.node", .body = 220},
+    {.name = "lcn.description.outcome", .body = 257},
+    {.name = "lcn.description.plan", .body = 273},
+    {.name = "lcn.description.plan_literal", .body = 287},
+    {.name = "lcn.description.scalar", .body = 300},
+    {.name = "lcn.description.segment", .body = 312},
+    {.name = "lcn.description.signed_literal", .body = 324},
+    {.name = "lcn.description.size", .body = 327},
+    {.name = "lcn.description.surface", .body = 330},
+    {.name = "lcn.description.surface_call", .body = 335},
+    {.name = "lcn.description.surface_emit", .body = 345},
+    {.name = "lcn.description.symbol", .body = 350},
+    {.name = "lcn.description.text_literal", .body = 361},
+    {.name = "lcn.description.unsigned_literal", .body = 364},
 }};
 inline constexpr std::array<const ::logos::sdk::schema::Document*, 0> imports{};
 inline constexpr ::logos::sdk::schema::Document document{
     .name_space = "lcn.description",
-    .root = {0x0e, 0xcf, 0xb7, 0x00, 0x7c, 0xb8, 0xac, 0x58, 0x24, 0x4f, 0xce, 0xc8, 0xb9, 0x85, 0xed, 0xfa, 0xf2, 0x9a, 0x42, 0xfd, 0x7b, 0xa5, 0x3c, 0xf8, 0xeb, 0x0a, 0xf2, 0xf7, 0x7c, 0xfd, 0x1a, 0xcf},
+    .root = {0x47, 0x48, 0xc1, 0xa0, 0x33, 0xc3, 0xba, 0xe1, 0xed, 0x54, 0x6a, 0xe8, 0x7a, 0x84, 0xfe, 0x58, 0xdb, 0x04, 0x6f, 0xad, 0x47, 0xbb, 0x3e, 0xae, 0xf2, 0xb0, 0x3a, 0xc4, 0x7b, 0x0a, 0x44, 0x9c},
     .nodes = nodes,
     .fields = fields,
     .indices = indices,
@@ -1983,9 +2043,17 @@ struct Codec<::lcn::description::C_def> {
 };
 
 template <>
-struct Codec<::lcn::description::C_def_AR_Alias> {
+struct Codec<::lcn::description::C_def_AR_Enum> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 32}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Enum& x);
+    static void write(EncWork& w, const ::lcn::description::C_def_AR_Enum& x);
+};
+
+template <>
+struct Codec<::lcn::description::C_def_AR_Alias> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 42}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Alias& x);
     static void write(EncWork& w, const ::lcn::description::C_def_AR_Alias& x);
 };
@@ -1993,7 +2061,7 @@ struct Codec<::lcn::description::C_def_AR_Alias> {
 template <>
 struct Codec<::lcn::description::C_def_AR_Struct> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 40}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 51}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Struct& x);
     static void write(EncWork& w, const ::lcn::description::C_def_AR_Struct& x);
 };
@@ -2001,7 +2069,7 @@ struct Codec<::lcn::description::C_def_AR_Struct> {
 template <>
 struct Codec<::lcn::description::C_def_AR_Choice> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 51}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 63}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Choice& x);
     static void write(EncWork& w, const ::lcn::description::C_def_AR_Choice& x);
 };
@@ -2009,7 +2077,7 @@ struct Codec<::lcn::description::C_def_AR_Choice> {
 template <>
 struct Codec<::lcn::description::C_doc_macro> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 65}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 78}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_doc_macro& x);
     static void write(EncWork& w, const ::lcn::description::C_doc_macro& x);
 };
@@ -2017,7 +2085,7 @@ struct Codec<::lcn::description::C_doc_macro> {
 template <>
 struct Codec<::lcn::description::C_half> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 69}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 82}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_half& x);
     static void write(EncWork& w, const ::lcn::description::C_half& x);
 };
@@ -2025,7 +2093,7 @@ struct Codec<::lcn::description::C_half> {
 template <>
 struct Codec<::lcn::description::C_layout> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 74}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 88}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_layout& x);
     static void write(EncWork& w, const ::lcn::description::C_layout& x);
 };
@@ -2033,7 +2101,7 @@ struct Codec<::lcn::description::C_layout> {
 template <>
 struct Codec<::lcn::description::C_macro> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 92}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 106}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_macro& x);
     static void write(EncWork& w, const ::lcn::description::C_macro& x);
 };
@@ -2041,7 +2109,7 @@ struct Codec<::lcn::description::C_macro> {
 template <>
 struct Codec<::lcn::description::C_member> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 95}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 109}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_member& x);
     static void write(EncWork& w, const ::lcn::description::C_member& x);
 };
@@ -2049,7 +2117,7 @@ struct Codec<::lcn::description::C_member> {
 template <>
 struct Codec<::lcn::description::C_member_Role> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 106}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 120}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_member_Role& x);
     static void write(EncWork& w, const ::lcn::description::C_member_Role& x);
 };
@@ -2057,7 +2125,7 @@ struct Codec<::lcn::description::C_member_Role> {
 template <>
 struct Codec<::lcn::description::C_method> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 116}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 130}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_method& x);
     static void write(EncWork& w, const ::lcn::description::C_method& x);
 };
@@ -2065,7 +2133,7 @@ struct Codec<::lcn::description::C_method> {
 template <>
 struct Codec<::lcn::description::C_param> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 127}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 141}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_param& x);
     static void write(EncWork& w, const ::lcn::description::C_param& x);
 };
@@ -2073,7 +2141,7 @@ struct Codec<::lcn::description::C_param> {
 template <>
 struct Codec<::lcn::description::C_param_Role> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 132}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 146}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_param_Role& x);
     static void write(EncWork& w, const ::lcn::description::C_param_Role& x);
 };
@@ -2081,7 +2149,7 @@ struct Codec<::lcn::description::C_param_Role> {
 template <>
 struct Codec<::lcn::description::Configuration> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 139}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 153}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Configuration& x);
     static void write(EncWork& w, const ::lcn::description::Configuration& x);
 };
@@ -2089,7 +2157,7 @@ struct Codec<::lcn::description::Configuration> {
 template <>
 struct Codec<::lcn::description::Context> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 143}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 157}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Context& x);
     static void write(EncWork& w, const ::lcn::description::Context& x);
 };
@@ -2097,7 +2165,7 @@ struct Codec<::lcn::description::Context> {
 template <>
 struct Codec<::lcn::description::Declaration> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 152}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 166}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Declaration& x);
     static void write(EncWork& w, const ::lcn::description::Declaration& x);
 };
@@ -2105,7 +2173,7 @@ struct Codec<::lcn::description::Declaration> {
 template <>
 struct Codec<::lcn::description::Description> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 155}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 169}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Description& x);
     static void write(EncWork& w, const ::lcn::description::Description& x);
 };
@@ -2113,7 +2181,7 @@ struct Codec<::lcn::description::Description> {
 template <>
 struct Codec<::lcn::description::Document> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 166}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 180}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Document& x);
     static void write(EncWork& w, const ::lcn::description::Document& x);
 };
@@ -2121,7 +2189,7 @@ struct Codec<::lcn::description::Document> {
 template <>
 struct Codec<::lcn::description::Document_Place> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 177}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 191}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Document_Place& x);
     static void write(EncWork& w, const ::lcn::description::Document_Place& x);
 };
@@ -2129,7 +2197,7 @@ struct Codec<::lcn::description::Document_Place> {
 template <>
 struct Codec<::lcn::description::Document_Role> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 182}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 196}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Document_Role& x);
     static void write(EncWork& w, const ::lcn::description::Document_Role& x);
 };
@@ -2137,7 +2205,7 @@ struct Codec<::lcn::description::Document_Role> {
 template <>
 struct Codec<::lcn::description::Field> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 189}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 203}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Field& x);
     static void write(EncWork& w, const ::lcn::description::Field& x);
 };
@@ -2145,7 +2213,7 @@ struct Codec<::lcn::description::Field> {
 template <>
 struct Codec<::lcn::description::Literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 193}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 207}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Literal& x);
     static void write(EncWork& w, const ::lcn::description::Literal& x);
 };
@@ -2153,7 +2221,7 @@ struct Codec<::lcn::description::Literal> {
 template <>
 struct Codec<::lcn::description::Method_declaration> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 198}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 212}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Method_declaration& x);
     static void write(EncWork& w, const ::lcn::description::Method_declaration& x);
 };
@@ -2161,7 +2229,7 @@ struct Codec<::lcn::description::Method_declaration> {
 template <>
 struct Codec<::lcn::description::Node> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 206}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 220}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node& x);
     static void write(EncWork& w, const ::lcn::description::Node& x);
 };
@@ -2169,7 +2237,7 @@ struct Codec<::lcn::description::Node> {
 template <>
 struct Codec<::lcn::description::Node_AR_Local_reference> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 207}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 221}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Local_reference& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Local_reference& x);
 };
@@ -2177,7 +2245,7 @@ struct Codec<::lcn::description::Node_AR_Local_reference> {
 template <>
 struct Codec<::lcn::description::Node_AR_Tuple> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 210}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 224}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Tuple& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Tuple& x);
 };
@@ -2185,7 +2253,7 @@ struct Codec<::lcn::description::Node_AR_Tuple> {
 template <>
 struct Codec<::lcn::description::Node_AR_List> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 214}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 228}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_List& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_List& x);
 };
@@ -2193,7 +2261,7 @@ struct Codec<::lcn::description::Node_AR_List> {
 template <>
 struct Codec<::lcn::description::Node_AR_Literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 217}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 231}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Literal& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Literal& x);
 };
@@ -2201,7 +2269,7 @@ struct Codec<::lcn::description::Node_AR_Literal> {
 template <>
 struct Codec<::lcn::description::Node_AR_Choice> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 220}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 234}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Choice& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Choice& x);
 };
@@ -2209,7 +2277,7 @@ struct Codec<::lcn::description::Node_AR_Choice> {
 template <>
 struct Codec<::lcn::description::Node_AR_Primitive> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 225}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 239}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Primitive& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Primitive& x);
 };
@@ -2217,7 +2285,7 @@ struct Codec<::lcn::description::Node_AR_Primitive> {
 template <>
 struct Codec<::lcn::description::Node_AR_Map> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 229}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 243}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Map& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Map& x);
 };
@@ -2225,7 +2293,7 @@ struct Codec<::lcn::description::Node_AR_Map> {
 template <>
 struct Codec<::lcn::description::Node_AR_Imported_reference> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 235}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 249}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Imported_reference& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Imported_reference& x);
 };
@@ -2233,7 +2301,7 @@ struct Codec<::lcn::description::Node_AR_Imported_reference> {
 template <>
 struct Codec<::lcn::description::Node_AR_Imported_reference_Document> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 236}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 250}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Imported_reference_Document& x);
     static void write(EncWork& w, const ::lcn::description::Node_AR_Imported_reference_Document& x);
 };
@@ -2241,7 +2309,7 @@ struct Codec<::lcn::description::Node_AR_Imported_reference_Document> {
 template <>
 struct Codec<::lcn::description::Outcome> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 243}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 257}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome& x);
     static void write(EncWork& w, const ::lcn::description::Outcome& x);
 };
@@ -2249,7 +2317,7 @@ struct Codec<::lcn::description::Outcome> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Other> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 244}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 258}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Other& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Other& x);
 };
@@ -2257,7 +2325,7 @@ struct Codec<::lcn::description::Outcome_AR_Other> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Absent> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 246}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 260}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Absent& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Absent& x);
 };
@@ -2265,7 +2333,7 @@ struct Codec<::lcn::description::Outcome_AR_Absent> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Not_applicable> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 248}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 262}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Not_applicable& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Not_applicable& x);
 };
@@ -2273,7 +2341,7 @@ struct Codec<::lcn::description::Outcome_AR_Not_applicable> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Major> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 250}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 264}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Major& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Major& x);
 };
@@ -2281,7 +2349,7 @@ struct Codec<::lcn::description::Outcome_AR_Major> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Length> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 253}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 267}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Length& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Length& x);
 };
@@ -2289,7 +2357,7 @@ struct Codec<::lcn::description::Outcome_AR_Length> {
 template <>
 struct Codec<::lcn::description::Outcome_AR_Literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 256}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 270}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Literal& x);
     static void write(EncWork& w, const ::lcn::description::Outcome_AR_Literal& x);
 };
@@ -2297,7 +2365,7 @@ struct Codec<::lcn::description::Outcome_AR_Literal> {
 template <>
 struct Codec<::lcn::description::Plan> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 259}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 273}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan& x);
     static void write(EncWork& w, const ::lcn::description::Plan& x);
 };
@@ -2305,7 +2373,7 @@ struct Codec<::lcn::description::Plan> {
 template <>
 struct Codec<::lcn::description::Plan_AR_Leaf> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 260}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 274}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_AR_Leaf& x);
     static void write(EncWork& w, const ::lcn::description::Plan_AR_Leaf& x);
 };
@@ -2313,7 +2381,7 @@ struct Codec<::lcn::description::Plan_AR_Leaf> {
 template <>
 struct Codec<::lcn::description::Plan_AR_Test> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 263}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 277}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_AR_Test& x);
     static void write(EncWork& w, const ::lcn::description::Plan_AR_Test& x);
 };
@@ -2321,7 +2389,7 @@ struct Codec<::lcn::description::Plan_AR_Test> {
 template <>
 struct Codec<::lcn::description::Plan_AR_Test_Test> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 268}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 282}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_AR_Test_Test& x);
     static void write(EncWork& w, const ::lcn::description::Plan_AR_Test_Test& x);
 };
@@ -2329,7 +2397,7 @@ struct Codec<::lcn::description::Plan_AR_Test_Test> {
 template <>
 struct Codec<::lcn::description::Plan_literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 273}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 287}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal& x);
     static void write(EncWork& w, const ::lcn::description::Plan_literal& x);
 };
@@ -2337,7 +2405,7 @@ struct Codec<::lcn::description::Plan_literal> {
 template <>
 struct Codec<::lcn::description::Plan_literal_AR_Bool> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 274}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 288}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Bool& x);
     static void write(EncWork& w, const ::lcn::description::Plan_literal_AR_Bool& x);
 };
@@ -2345,7 +2413,7 @@ struct Codec<::lcn::description::Plan_literal_AR_Bool> {
 template <>
 struct Codec<::lcn::description::Plan_literal_AR_Nint> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 277}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 291}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Nint& x);
     static void write(EncWork& w, const ::lcn::description::Plan_literal_AR_Nint& x);
 };
@@ -2353,7 +2421,7 @@ struct Codec<::lcn::description::Plan_literal_AR_Nint> {
 template <>
 struct Codec<::lcn::description::Plan_literal_AR_Tstr> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 280}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 294}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Tstr& x);
     static void write(EncWork& w, const ::lcn::description::Plan_literal_AR_Tstr& x);
 };
@@ -2361,7 +2429,7 @@ struct Codec<::lcn::description::Plan_literal_AR_Tstr> {
 template <>
 struct Codec<::lcn::description::Plan_literal_AR_Uint> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 283}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 297}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Uint& x);
     static void write(EncWork& w, const ::lcn::description::Plan_literal_AR_Uint& x);
 };
@@ -2369,7 +2437,7 @@ struct Codec<::lcn::description::Plan_literal_AR_Uint> {
 template <>
 struct Codec<::lcn::description::Scalar> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 286}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 300}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Scalar& x);
     static void write(EncWork& w, const ::lcn::description::Scalar& x);
 };
@@ -2377,7 +2445,7 @@ struct Codec<::lcn::description::Scalar> {
 template <>
 struct Codec<::lcn::description::Segment> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 298}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 312}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment& x);
     static void write(EncWork& w, const ::lcn::description::Segment& x);
 };
@@ -2385,7 +2453,7 @@ struct Codec<::lcn::description::Segment> {
 template <>
 struct Codec<::lcn::description::Segment_AR_List_element> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 299}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 313}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment_AR_List_element& x);
     static void write(EncWork& w, const ::lcn::description::Segment_AR_List_element& x);
 };
@@ -2393,7 +2461,7 @@ struct Codec<::lcn::description::Segment_AR_List_element> {
 template <>
 struct Codec<::lcn::description::Segment_AR_Field> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 301}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 315}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment_AR_Field& x);
     static void write(EncWork& w, const ::lcn::description::Segment_AR_Field& x);
 };
@@ -2401,7 +2469,7 @@ struct Codec<::lcn::description::Segment_AR_Field> {
 template <>
 struct Codec<::lcn::description::Segment_AR_Choice_arm> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 304}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 318}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment_AR_Choice_arm& x);
     static void write(EncWork& w, const ::lcn::description::Segment_AR_Choice_arm& x);
 };
@@ -2409,7 +2477,7 @@ struct Codec<::lcn::description::Segment_AR_Choice_arm> {
 template <>
 struct Codec<::lcn::description::Segment_AR_Tuple_position> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 307}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 321}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment_AR_Tuple_position& x);
     static void write(EncWork& w, const ::lcn::description::Segment_AR_Tuple_position& x);
 };
@@ -2417,7 +2485,7 @@ struct Codec<::lcn::description::Segment_AR_Tuple_position> {
 template <>
 struct Codec<::lcn::description::Signed_literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 310}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 324}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Signed_literal& x);
     static void write(EncWork& w, const ::lcn::description::Signed_literal& x);
 };
@@ -2425,7 +2493,7 @@ struct Codec<::lcn::description::Signed_literal> {
 template <>
 struct Codec<::lcn::description::Size> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 313}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 327}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Size& x);
     static void write(EncWork& w, const ::lcn::description::Size& x);
 };
@@ -2433,7 +2501,7 @@ struct Codec<::lcn::description::Size> {
 template <>
 struct Codec<::lcn::description::Surface> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 316}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 330}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Surface& x);
     static void write(EncWork& w, const ::lcn::description::Surface& x);
 };
@@ -2441,7 +2509,7 @@ struct Codec<::lcn::description::Surface> {
 template <>
 struct Codec<::lcn::description::Surface_call> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 321}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 335}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Surface_call& x);
     static void write(EncWork& w, const ::lcn::description::Surface_call& x);
 };
@@ -2449,7 +2517,7 @@ struct Codec<::lcn::description::Surface_call> {
 template <>
 struct Codec<::lcn::description::Surface_emit> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 331}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 345}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Surface_emit& x);
     static void write(EncWork& w, const ::lcn::description::Surface_emit& x);
 };
@@ -2457,7 +2525,7 @@ struct Codec<::lcn::description::Surface_emit> {
 template <>
 struct Codec<::lcn::description::Symbol> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 336}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 350}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Symbol& x);
     static void write(EncWork& w, const ::lcn::description::Symbol& x);
 };
@@ -2465,7 +2533,7 @@ struct Codec<::lcn::description::Symbol> {
 template <>
 struct Codec<::lcn::description::Symbol_Kind> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 337}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 351}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Symbol_Kind& x);
     static void write(EncWork& w, const ::lcn::description::Symbol_Kind& x);
 };
@@ -2473,7 +2541,7 @@ struct Codec<::lcn::description::Symbol_Kind> {
 template <>
 struct Codec<::lcn::description::Text_literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 347}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 361}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Text_literal& x);
     static void write(EncWork& w, const ::lcn::description::Text_literal& x);
 };
@@ -2481,7 +2549,7 @@ struct Codec<::lcn::description::Text_literal> {
 template <>
 struct Codec<::lcn::description::Unsigned_literal> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 350}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_description::document, 364}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Unsigned_literal& x);
     static void write(EncWork& w, const ::lcn::description::Unsigned_literal& x);
 };
@@ -2599,9 +2667,10 @@ inline void Codec<::lcn::description::C_constraint>::write(EncWork& w, const ::l
 
 inline void Codec<::lcn::description::C_def>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 5, v)) {
-        case 0: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Alias>::read(w, v, x.arm.emplace<0>()); break;
-        case 1: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Struct>::read(w, v, x.arm.emplace<2>()); break;
-        case 2: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Choice>::read(w, v, x.arm.emplace<1>()); break;
+        case 0: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Enum>::read(w, v, x.arm.emplace<2>()); break;
+        case 1: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Alias>::read(w, v, x.arm.emplace<0>()); break;
+        case 2: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Struct>::read(w, v, x.arm.emplace<3>()); break;
+        case 3: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Choice>::read(w, v, x.arm.emplace<1>()); break;
         default: break;
     }
 }
@@ -2610,34 +2679,59 @@ inline void Codec<::lcn::description::C_def>::write(EncWork& w, const ::lcn::des
     switch (x.arm.index()) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Alias>::write(w, std::get<0>(x.arm)); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Choice>::write(w, std::get<1>(x.arm)); break;
-        case 2: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Struct>::write(w, std::get<2>(x.arm)); break;
+        case 2: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Enum>::write(w, std::get<2>(x.arm)); break;
+        case 3: ::logos::sdk::gen::Ref<::lcn::description::C_def_AR_Struct>::write(w, std::get<3>(x.arm)); break;
         default: break;
     }
+}
+
+inline void Codec<::lcn::description::C_def_AR_Enum>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Enum& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_case>>>(w, *field(v, "cases"), x.cases);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "doc"), x.doc);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "local_stem"), x.local_stem);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Segment>>>(w, *field(v, "path"), x.path);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "type_name"), x.type_name);
+}
+
+inline void Codec<::lcn::description::C_def_AR_Enum>::write(EncWork& w, const ::lcn::description::C_def_AR_Enum& x) {
+    std::uint64_t n = 7;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "local_stem", x.local_stem);
+    write_field<::logos::sdk::gen::Tstr>(w, "type_name", x.type_name);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_case>>>(w, "cases", x.cases);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Segment>>>(w, "path", x.path);
+    write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "doc", x.doc);
+    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[35].literal);
 }
 
 inline void Codec<::lcn::description::C_def_AR_Alias>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Alias& x) {
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "aliased"), x.aliased);
     read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "doc"), x.doc);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "local_stem"), x.local_stem);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, *field(v, "needs"), x.needs);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "type_name"), x.type_name);
 }
 
 inline void Codec<::lcn::description::C_def_AR_Alias>::write(EncWork& w, const ::lcn::description::C_def_AR_Alias& x) {
-    std::uint64_t n = 6;
+    std::uint64_t n = 7;
     w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "local_stem", x.local_stem);
     write_field<::logos::sdk::gen::Tstr>(w, "type_name", x.type_name);
     write_field<::logos::sdk::gen::Tstr>(w, "aliased", x.aliased);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, "needs", x.needs);
     write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "doc", x.doc);
-    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[34].literal);
+    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[44].literal);
 }
 
 inline void Codec<::lcn::description::C_def_AR_Struct>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Struct& x) {
     read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "doc"), x.doc);
     read_member<::logos::sdk::gen::Bool>(w, *field(v, "forward"), x.forward);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "local_stem"), x.local_stem);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, *field(v, "members"), x.members);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Segment>>>(w, *field(v, "path"), x.path);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "tag"), x.tag);
@@ -2645,8 +2739,9 @@ inline void Codec<::lcn::description::C_def_AR_Struct>::read(DecWork& w, const :
 }
 
 inline void Codec<::lcn::description::C_def_AR_Struct>::write(EncWork& w, const ::lcn::description::C_def_AR_Struct& x) {
-    std::uint64_t n = 8;
+    std::uint64_t n = 9;
     w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "local_stem", x.local_stem);
     write_field<::logos::sdk::gen::Tstr>(w, "type_name", x.type_name);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, "members", x.members);
     write_field<::logos::sdk::gen::Bool>(w, "forward", x.forward);
@@ -2654,7 +2749,7 @@ inline void Codec<::lcn::description::C_def_AR_Struct>::write(EncWork& w, const 
     write_field<::logos::sdk::gen::Tstr>(w, "tag", x.tag);
     write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "doc", x.doc);
-    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[41].literal);
+    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[52].literal);
 }
 
 inline void Codec<::lcn::description::C_def_AR_Choice>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_def_AR_Choice& x) {
@@ -2663,6 +2758,7 @@ inline void Codec<::lcn::description::C_def_AR_Choice>::read(DecWork& w, const :
     read_member<::logos::sdk::gen::Bool>(w, *field(v, "forward"), x.forward);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "kind_name"), x.kind_name);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "local_stem"), x.local_stem);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, *field(v, "members"), x.members);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Segment>>>(w, *field(v, "path"), x.path);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "tag"), x.tag);
@@ -2670,8 +2766,9 @@ inline void Codec<::lcn::description::C_def_AR_Choice>::read(DecWork& w, const :
 }
 
 inline void Codec<::lcn::description::C_def_AR_Choice>::write(EncWork& w, const ::lcn::description::C_def_AR_Choice& x) {
-    std::uint64_t n = 10;
+    std::uint64_t n = 11;
     w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "local_stem", x.local_stem);
     write_field<::logos::sdk::gen::Tstr>(w, "type_name", x.type_name);
     write_field<::logos::sdk::gen::Tstr>(w, "kind_name", x.kind_name);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, "members", x.members);
@@ -2681,7 +2778,7 @@ inline void Codec<::lcn::description::C_def_AR_Choice>::write(EncWork& w, const 
     write_field<::logos::sdk::gen::Tstr>(w, "tag", x.tag);
     write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "doc", x.doc);
-    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[54].literal);
+    write_literal_field(w, "def", ::logos::sdk::gen::doc_lcn_NS_description::nodes[66].literal);
 }
 
 inline void Codec<::lcn::description::C_doc_macro>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_doc_macro& x) {
@@ -2700,13 +2797,15 @@ inline void Codec<::lcn::description::C_doc_macro>::write(EncWork& w, const ::lc
 
 inline void Codec<::lcn::description::C_half>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_half& x) {
     read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "doc"), x.doc);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "local_stem"), x.local_stem);
     read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, *field(v, "members"), x.members);
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "name"), x.name);
 }
 
 inline void Codec<::lcn::description::C_half>::write(EncWork& w, const ::lcn::description::C_half& x) {
-    std::uint64_t n = 3;
+    std::uint64_t n = 4;
     w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "local_stem", x.local_stem);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::C_member>>>(w, "members", x.members);
     write_field<::logos::sdk::gen::Tstr>(w, "name", x.name);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "doc", x.doc);
@@ -2786,7 +2885,7 @@ inline void Codec<::lcn::description::C_member>::write(EncWork& w, const ::lcn::
 
 inline void Codec<::lcn::description::C_member_Role>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_member_Role& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 10, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 12, v)) {
         case 0: x = ::lcn::description::C_member_Role::Len; break;
         case 1: x = ::lcn::description::C_member_Role::List; break;
         case 2: x = ::lcn::description::C_member_Role::Array; break;
@@ -2801,14 +2900,14 @@ inline void Codec<::lcn::description::C_member_Role>::read(DecWork& w, const ::l
 
 inline void Codec<::lcn::description::C_member_Role>::write(EncWork& w, const ::lcn::description::C_member_Role& x) {
     switch (x) {
-        case ::lcn::description::C_member_Role::Array: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[109].literal); break;
-        case ::lcn::description::C_member_Role::Bytes: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[110].literal); break;
-        case ::lcn::description::C_member_Role::Count: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[111].literal); break;
-        case ::lcn::description::C_member_Role::Empty: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[112].literal); break;
-        case ::lcn::description::C_member_Role::Len: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[107].literal); break;
-        case ::lcn::description::C_member_Role::List: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[108].literal); break;
-        case ::lcn::description::C_member_Role::Presence: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[114].literal); break;
-        case ::lcn::description::C_member_Role::Value: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[113].literal); break;
+        case ::lcn::description::C_member_Role::Array: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[123].literal); break;
+        case ::lcn::description::C_member_Role::Bytes: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[124].literal); break;
+        case ::lcn::description::C_member_Role::Count: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[125].literal); break;
+        case ::lcn::description::C_member_Role::Empty: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[126].literal); break;
+        case ::lcn::description::C_member_Role::Len: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[121].literal); break;
+        case ::lcn::description::C_member_Role::List: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[122].literal); break;
+        case ::lcn::description::C_member_Role::Presence: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[128].literal); break;
+        case ::lcn::description::C_member_Role::Value: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[127].literal); break;
         default: break;
     }
 }
@@ -2862,7 +2961,7 @@ inline void Codec<::lcn::description::C_param>::write(EncWork& w, const ::lcn::d
 
 inline void Codec<::lcn::description::C_param_Role>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::C_param_Role& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 19, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 21, v)) {
         case 0: x = ::lcn::description::C_param_Role::Module; break;
         case 1: x = ::lcn::description::C_param_Role::Request; break;
         case 2: x = ::lcn::description::C_param_Role::Response; break;
@@ -2875,12 +2974,12 @@ inline void Codec<::lcn::description::C_param_Role>::read(DecWork& w, const ::lo
 
 inline void Codec<::lcn::description::C_param_Role>::write(EncWork& w, const ::lcn::description::C_param_Role& x) {
     switch (x) {
-        case ::lcn::description::C_param_Role::Module: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[133].literal); break;
-        case ::lcn::description::C_param_Role::Request: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[134].literal); break;
-        case ::lcn::description::C_param_Role::Request_member: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[136].literal); break;
-        case ::lcn::description::C_param_Role::Response: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[135].literal); break;
-        case ::lcn::description::C_param_Role::Response_member: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[138].literal); break;
-        case ::lcn::description::C_param_Role::Response_owner: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[137].literal); break;
+        case ::lcn::description::C_param_Role::Module: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[147].literal); break;
+        case ::lcn::description::C_param_Role::Request: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[148].literal); break;
+        case ::lcn::description::C_param_Role::Request_member: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[150].literal); break;
+        case ::lcn::description::C_param_Role::Response: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[149].literal); break;
+        case ::lcn::description::C_param_Role::Response_member: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[152].literal); break;
+        case ::lcn::description::C_param_Role::Response_owner: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[151].literal); break;
         default: break;
     }
 }
@@ -2922,7 +3021,7 @@ inline void Codec<::lcn::description::Context>::write(EncWork& w, const ::lcn::d
 }
 
 inline void Codec<::lcn::description::Declaration>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Declaration& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 26, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 28, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Body_declaration>::read(w, v, x.arm.emplace<0>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Method_declaration>::read(w, v, x.arm.emplace<1>()); break;
         default: break;
@@ -2954,12 +3053,12 @@ inline void Codec<::lcn::description::Description>::write(EncWork& w, const ::lc
     w.w.map(n);
     if (x.configuration) write_field<::logos::sdk::gen::Ref<::lcn::description::Configuration>>(w, "configuration", *x.configuration);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Document>>>(w, "documents", x.documents);
-    write_literal_field(w, "version", ::logos::sdk::gen::doc_lcn_NS_description::nodes[165].literal);
+    write_literal_field(w, "version", ::logos::sdk::gen::doc_lcn_NS_description::nodes[179].literal);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Surface>>(w, "surface", x.surface);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Context>>(w, "context", x.context);
     if (x.binding) write_field<::logos::sdk::gen::Ref<::lcn::description::Binding>>(w, "binding", *x.binding);
     write_field<::logos::sdk::gen::Bool>(w, "system", x.system);
-    write_literal_field(w, "format", ::logos::sdk::gen::doc_lcn_NS_description::nodes[162].literal);
+    write_literal_field(w, "format", ::logos::sdk::gen::doc_lcn_NS_description::nodes[176].literal);
     write_field<::logos::sdk::gen::Ref<::lcn::description::C_layout>>(w, "c", x.c);
 }
 
@@ -2996,7 +3095,7 @@ inline void Codec<::lcn::description::Document>::write(EncWork& w, const ::lcn::
 
 inline void Codec<::lcn::description::Document_Place>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Document_Place& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 29, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 31, v)) {
         case 0: x = ::lcn::description::Document_Place::Extends; break;
         case 1: x = ::lcn::description::Document_Place::Primary; break;
         case 2: x = ::lcn::description::Document_Place::Interface; break;
@@ -3007,17 +3106,17 @@ inline void Codec<::lcn::description::Document_Place>::read(DecWork& w, const ::
 
 inline void Codec<::lcn::description::Document_Place>::write(EncWork& w, const ::lcn::description::Document_Place& x) {
     switch (x) {
-        case ::lcn::description::Document_Place::Extends: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[178].literal); break;
-        case ::lcn::description::Document_Place::Interface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[180].literal); break;
-        case ::lcn::description::Document_Place::Primary: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[179].literal); break;
-        case ::lcn::description::Document_Place::Supporting: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[181].literal); break;
+        case ::lcn::description::Document_Place::Extends: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[192].literal); break;
+        case ::lcn::description::Document_Place::Interface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[194].literal); break;
+        case ::lcn::description::Document_Place::Primary: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[193].literal); break;
+        case ::lcn::description::Document_Place::Supporting: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[195].literal); break;
         default: break;
     }
 }
 
 inline void Codec<::lcn::description::Document_Role>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Document_Role& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 34, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 36, v)) {
         case 0: x = ::lcn::description::Document_Role::Common; break;
         case 1: x = ::lcn::description::Document_Role::Module; break;
         case 2: x = ::lcn::description::Document_Role::Interface; break;
@@ -3028,10 +3127,10 @@ inline void Codec<::lcn::description::Document_Role>::read(DecWork& w, const ::l
 
 inline void Codec<::lcn::description::Document_Role>::write(EncWork& w, const ::lcn::description::Document_Role& x) {
     switch (x) {
-        case ::lcn::description::Document_Role::Common: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[183].literal); break;
-        case ::lcn::description::Document_Role::Interface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[185].literal); break;
-        case ::lcn::description::Document_Role::Module: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[184].literal); break;
-        case ::lcn::description::Document_Role::Supporting: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[186].literal); break;
+        case ::lcn::description::Document_Role::Common: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[197].literal); break;
+        case ::lcn::description::Document_Role::Interface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[199].literal); break;
+        case ::lcn::description::Document_Role::Module: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[198].literal); break;
+        case ::lcn::description::Document_Role::Supporting: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[200].literal); break;
         default: break;
     }
 }
@@ -3051,7 +3150,7 @@ inline void Codec<::lcn::description::Field>::write(EncWork& w, const ::lcn::des
 }
 
 inline void Codec<::lcn::description::Literal>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Literal& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 39, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 41, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Bool_literal>::read(w, v, x.arm.emplace<0>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Text_literal>::read(w, v, x.arm.emplace<2>()); break;
         case 2: ::logos::sdk::gen::Ref<::lcn::description::Signed_literal>::read(w, v, x.arm.emplace<1>()); break;
@@ -3088,11 +3187,11 @@ inline void Codec<::lcn::description::Method_declaration>::write(EncWork& w, con
     write_field<::logos::sdk::gen::BstrN<32>>(w, "subtree", x.subtree);
     write_field<::logos::sdk::gen::Tstr>(w, "request", x.request);
     write_field<::logos::sdk::gen::Tstr>(w, "name", x.name);
-    write_literal_field(w, "kind", ::logos::sdk::gen::doc_lcn_NS_description::nodes[199].literal);
+    write_literal_field(w, "kind", ::logos::sdk::gen::doc_lcn_NS_description::nodes[213].literal);
 }
 
 inline void Codec<::lcn::description::Node>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 47, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 49, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Node_AR_Local_reference>::read(w, v, x.arm.emplace<4>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Node_AR_Tuple>::read(w, v, x.arm.emplace<7>()); break;
         case 2: ::logos::sdk::gen::Boxed<::logos::sdk::gen::Ref<::lcn::description::Node_AR_List>>::read(w, v, x.arm.emplace<2>()); break;
@@ -3127,7 +3226,7 @@ inline void Codec<::lcn::description::Node_AR_Local_reference>::write(EncWork& w
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Tstr>(w, "target", x.target);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[208].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[222].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Tuple>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Tuple& x) {
@@ -3138,7 +3237,7 @@ inline void Codec<::lcn::description::Node_AR_Tuple>::write(EncWork& w, const ::
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Node>>>(w, "items", x.items);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[213].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[227].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_List>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_List& x) {
@@ -3149,7 +3248,7 @@ inline void Codec<::lcn::description::Node_AR_List>::write(EncWork& w, const ::l
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Boxed<::logos::sdk::gen::Ref<::lcn::description::Node>>>(w, "element", x.element);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[216].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[230].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Literal>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Literal& x) {
@@ -3160,7 +3259,7 @@ inline void Codec<::lcn::description::Node_AR_Literal>::write(EncWork& w, const 
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Literal>>(w, "literal", x.literal);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[219].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[233].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Choice>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Choice& x) {
@@ -3172,7 +3271,7 @@ inline void Codec<::lcn::description::Node_AR_Choice>::write(EncWork& w, const :
     std::uint64_t n = 3;
     w.w.map(n);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Plan>>(w, "plan", x.plan);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[223].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[237].literal);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Node>>>(w, "arms", x.arms);
 }
 
@@ -3187,7 +3286,7 @@ inline void Codec<::lcn::description::Node_AR_Primitive>::write(EncWork& w, cons
     w.w.map(n);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Scalar>>(w, "scalar", x.scalar);
     if (x.size) write_field<::logos::sdk::gen::Ref<::lcn::description::Size>>(w, "size", *x.size);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[226].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[240].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Map>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Map& x) {
@@ -3200,7 +3299,7 @@ inline void Codec<::lcn::description::Node_AR_Map>::write(EncWork& w, const ::lc
     w.w.map(n);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Field>>>(w, "fields", x.fields);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Uint<std::uint32_t>>>(w, "order", x.order);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[232].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[246].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Imported_reference>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Imported_reference& x) {
@@ -3217,11 +3316,11 @@ inline void Codec<::lcn::description::Node_AR_Imported_reference>::write(EncWork
     write_field<::logos::sdk::gen::BstrN<32>>(w, "subtree", x.subtree);
     write_field<::logos::sdk::gen::Tstr>(w, "target", x.target);
     write_field<::logos::sdk::gen::BstrN<32>>(w, "root", x.root);
-    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[239].literal);
+    write_literal_field(w, "node", ::logos::sdk::gen::doc_lcn_NS_description::nodes[253].literal);
 }
 
 inline void Codec<::lcn::description::Node_AR_Imported_reference_Document>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Node_AR_Imported_reference_Document& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 44, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 46, v)) {
         case 0: ::logos::sdk::gen::Uint<std::uint32_t>::read(w, v, x.arm.emplace<1>()); break;
         case 1: x.arm.emplace<0>(); break;
         default: break;
@@ -3230,14 +3329,14 @@ inline void Codec<::lcn::description::Node_AR_Imported_reference_Document>::read
 
 inline void Codec<::lcn::description::Node_AR_Imported_reference_Document>::write(EncWork& w, const ::lcn::description::Node_AR_Imported_reference_Document& x) {
     switch (x.arm.index()) {
-        case 0: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[238].literal); break;
+        case 0: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[252].literal); break;
         case 1: ::logos::sdk::gen::Uint<std::uint32_t>::write(w, std::get<1>(x.arm)); break;
         default: break;
     }
 }
 
 inline void Codec<::lcn::description::Outcome>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 63, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 65, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Outcome_AR_Other>::read(w, v, x.arm.emplace<5>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Outcome_AR_Absent>::read(w, v, x.arm.emplace<0>()); break;
         case 2: ::logos::sdk::gen::Ref<::lcn::description::Outcome_AR_Not_applicable>::read(w, v, x.arm.emplace<4>()); break;
@@ -3270,7 +3369,7 @@ inline void Codec<::lcn::description::Outcome_AR_Other>::write(EncWork& w, const
     (void)x;
     std::uint64_t n = 1;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[245].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[259].literal);
 }
 
 inline void Codec<::lcn::description::Outcome_AR_Absent>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Absent& x) {
@@ -3283,7 +3382,7 @@ inline void Codec<::lcn::description::Outcome_AR_Absent>::write(EncWork& w, cons
     (void)x;
     std::uint64_t n = 1;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[247].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[261].literal);
 }
 
 inline void Codec<::lcn::description::Outcome_AR_Not_applicable>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Not_applicable& x) {
@@ -3296,7 +3395,7 @@ inline void Codec<::lcn::description::Outcome_AR_Not_applicable>::write(EncWork&
     (void)x;
     std::uint64_t n = 1;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[249].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[263].literal);
 }
 
 inline void Codec<::lcn::description::Outcome_AR_Major>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Outcome_AR_Major& x) {
@@ -3306,7 +3405,7 @@ inline void Codec<::lcn::description::Outcome_AR_Major>::read(DecWork& w, const 
 inline void Codec<::lcn::description::Outcome_AR_Major>::write(EncWork& w, const ::lcn::description::Outcome_AR_Major& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[252].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[266].literal);
     write_field<::logos::sdk::gen::Uint<std::uint8_t>>(w, "major", x.major);
 }
 
@@ -3317,7 +3416,7 @@ inline void Codec<::lcn::description::Outcome_AR_Length>::read(DecWork& w, const
 inline void Codec<::lcn::description::Outcome_AR_Length>::write(EncWork& w, const ::lcn::description::Outcome_AR_Length& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[255].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[269].literal);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "length", x.length);
 }
 
@@ -3328,12 +3427,12 @@ inline void Codec<::lcn::description::Outcome_AR_Literal>::read(DecWork& w, cons
 inline void Codec<::lcn::description::Outcome_AR_Literal>::write(EncWork& w, const ::lcn::description::Outcome_AR_Literal& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[258].literal);
+    write_literal_field(w, "outcome", ::logos::sdk::gen::doc_lcn_NS_description::nodes[272].literal);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Plan_literal>>(w, "literal", x.literal);
 }
 
 inline void Codec<::lcn::description::Plan>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 78, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 80, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Plan_AR_Leaf>::read(w, v, x.arm.emplace<0>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Plan_AR_Test>::read(w, v, x.arm.emplace<1>()); break;
         default: break;
@@ -3355,7 +3454,7 @@ inline void Codec<::lcn::description::Plan_AR_Leaf>::read(DecWork& w, const ::lo
 inline void Codec<::lcn::description::Plan_AR_Leaf>::write(EncWork& w, const ::lcn::description::Plan_AR_Leaf& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "plan", ::logos::sdk::gen::doc_lcn_NS_description::nodes[262].literal);
+    write_literal_field(w, "plan", ::logos::sdk::gen::doc_lcn_NS_description::nodes[276].literal);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "arm", x.arm);
 }
 
@@ -3372,12 +3471,12 @@ inline void Codec<::lcn::description::Plan_AR_Test>::write(EncWork& w, const ::l
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::lcn::description::Branch>>>(w, "branches", x.branches);
     if (x.field) write_field<::logos::sdk::gen::Tstr>(w, "field", *x.field);
     write_field<::logos::sdk::gen::Ref<::lcn::description::Plan_AR_Test_Test>>(w, "test", x.test);
-    write_literal_field(w, "plan", ::logos::sdk::gen::doc_lcn_NS_description::nodes[267].literal);
+    write_literal_field(w, "plan", ::logos::sdk::gen::doc_lcn_NS_description::nodes[281].literal);
 }
 
 inline void Codec<::lcn::description::Plan_AR_Test_Test>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_AR_Test_Test& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 73, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 75, v)) {
         case 0: x = ::lcn::description::Plan_AR_Test_Test::Arm_0; break;
         case 1: x = ::lcn::description::Plan_AR_Test_Test::Arm_1; break;
         case 2: x = ::lcn::description::Plan_AR_Test_Test::Arm_2; break;
@@ -3388,16 +3487,16 @@ inline void Codec<::lcn::description::Plan_AR_Test_Test>::read(DecWork& w, const
 
 inline void Codec<::lcn::description::Plan_AR_Test_Test>::write(EncWork& w, const ::lcn::description::Plan_AR_Test_Test& x) {
     switch (x) {
-        case ::lcn::description::Plan_AR_Test_Test::Arm_0: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[269].literal); break;
-        case ::lcn::description::Plan_AR_Test_Test::Arm_1: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[270].literal); break;
-        case ::lcn::description::Plan_AR_Test_Test::Arm_2: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[271].literal); break;
-        case ::lcn::description::Plan_AR_Test_Test::Arm_3: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[272].literal); break;
+        case ::lcn::description::Plan_AR_Test_Test::Arm_0: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[283].literal); break;
+        case ::lcn::description::Plan_AR_Test_Test::Arm_1: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[284].literal); break;
+        case ::lcn::description::Plan_AR_Test_Test::Arm_2: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[285].literal); break;
+        case ::lcn::description::Plan_AR_Test_Test::Arm_3: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[286].literal); break;
         default: break;
     }
 }
 
 inline void Codec<::lcn::description::Plan_literal>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 81, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 83, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Plan_literal_AR_Bool>::read(w, v, x.arm.emplace<0>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Plan_literal_AR_Nint>::read(w, v, x.arm.emplace<1>()); break;
         case 2: ::logos::sdk::gen::Ref<::lcn::description::Plan_literal_AR_Tstr>::read(w, v, x.arm.emplace<2>()); break;
@@ -3424,7 +3523,7 @@ inline void Codec<::lcn::description::Plan_literal_AR_Bool>::write(EncWork& w, c
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Bool>(w, "value_bool", x.value_bool);
-    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[275].literal);
+    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[289].literal);
 }
 
 inline void Codec<::lcn::description::Plan_literal_AR_Nint>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Nint& x) {
@@ -3435,7 +3534,7 @@ inline void Codec<::lcn::description::Plan_literal_AR_Nint>::write(EncWork& w, c
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value_negative", x.value_negative);
-    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[278].literal);
+    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[292].literal);
 }
 
 inline void Codec<::lcn::description::Plan_literal_AR_Tstr>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Tstr& x) {
@@ -3446,7 +3545,7 @@ inline void Codec<::lcn::description::Plan_literal_AR_Tstr>::write(EncWork& w, c
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Tstr>(w, "value_text", x.value_text);
-    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[281].literal);
+    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[295].literal);
 }
 
 inline void Codec<::lcn::description::Plan_literal_AR_Uint>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Plan_literal_AR_Uint& x) {
@@ -3457,12 +3556,12 @@ inline void Codec<::lcn::description::Plan_literal_AR_Uint>::write(EncWork& w, c
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value_unsigned", x.value_unsigned);
-    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[284].literal);
+    write_literal_field(w, "cbor", ::logos::sdk::gen::doc_lcn_NS_description::nodes[298].literal);
 }
 
 inline void Codec<::lcn::description::Scalar>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Scalar& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 86, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 88, v)) {
         case 0: x = ::lcn::description::Scalar::Bool; break;
         case 1: x = ::lcn::description::Scalar::Bstr; break;
         case 2: x = ::lcn::description::Scalar::Int8; break;
@@ -3480,23 +3579,23 @@ inline void Codec<::lcn::description::Scalar>::read(DecWork& w, const ::logos::s
 
 inline void Codec<::lcn::description::Scalar>::write(EncWork& w, const ::lcn::description::Scalar& x) {
     switch (x) {
-        case ::lcn::description::Scalar::Bool: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[287].literal); break;
-        case ::lcn::description::Scalar::Bstr: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[288].literal); break;
-        case ::lcn::description::Scalar::Int16: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[291].literal); break;
-        case ::lcn::description::Scalar::Int32: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[292].literal); break;
-        case ::lcn::description::Scalar::Int64: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[293].literal); break;
-        case ::lcn::description::Scalar::Int8: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[289].literal); break;
-        case ::lcn::description::Scalar::Tstr: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[290].literal); break;
-        case ::lcn::description::Scalar::Uint16: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[295].literal); break;
-        case ::lcn::description::Scalar::Uint32: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[296].literal); break;
-        case ::lcn::description::Scalar::Uint64: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[297].literal); break;
-        case ::lcn::description::Scalar::Uint8: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[294].literal); break;
+        case ::lcn::description::Scalar::Bool: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[301].literal); break;
+        case ::lcn::description::Scalar::Bstr: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[302].literal); break;
+        case ::lcn::description::Scalar::Int16: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[305].literal); break;
+        case ::lcn::description::Scalar::Int32: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[306].literal); break;
+        case ::lcn::description::Scalar::Int64: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[307].literal); break;
+        case ::lcn::description::Scalar::Int8: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[303].literal); break;
+        case ::lcn::description::Scalar::Tstr: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[304].literal); break;
+        case ::lcn::description::Scalar::Uint16: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[309].literal); break;
+        case ::lcn::description::Scalar::Uint32: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[310].literal); break;
+        case ::lcn::description::Scalar::Uint64: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[311].literal); break;
+        case ::lcn::description::Scalar::Uint8: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[308].literal); break;
         default: break;
     }
 }
 
 inline void Codec<::lcn::description::Segment>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment& x) {
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 98, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 100, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::description::Segment_AR_List_element>::read(w, v, x.arm.emplace<2>()); break;
         case 1: ::logos::sdk::gen::Ref<::lcn::description::Segment_AR_Field>::read(w, v, x.arm.emplace<1>()); break;
         case 2: ::logos::sdk::gen::Ref<::lcn::description::Segment_AR_Choice_arm>::read(w, v, x.arm.emplace<0>()); break;
@@ -3525,7 +3624,7 @@ inline void Codec<::lcn::description::Segment_AR_List_element>::write(EncWork& w
     (void)x;
     std::uint64_t n = 1;
     w.w.map(n);
-    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[300].literal);
+    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[314].literal);
 }
 
 inline void Codec<::lcn::description::Segment_AR_Field>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Segment_AR_Field& x) {
@@ -3535,7 +3634,7 @@ inline void Codec<::lcn::description::Segment_AR_Field>::read(DecWork& w, const 
 inline void Codec<::lcn::description::Segment_AR_Field>::write(EncWork& w, const ::lcn::description::Segment_AR_Field& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[303].literal);
+    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[317].literal);
     write_field<::logos::sdk::gen::Tstr>(w, "field", x.field);
 }
 
@@ -3546,7 +3645,7 @@ inline void Codec<::lcn::description::Segment_AR_Choice_arm>::read(DecWork& w, c
 inline void Codec<::lcn::description::Segment_AR_Choice_arm>::write(EncWork& w, const ::lcn::description::Segment_AR_Choice_arm& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[306].literal);
+    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[320].literal);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "index", x.index);
 }
 
@@ -3557,7 +3656,7 @@ inline void Codec<::lcn::description::Segment_AR_Tuple_position>::read(DecWork& 
 inline void Codec<::lcn::description::Segment_AR_Tuple_position>::write(EncWork& w, const ::lcn::description::Segment_AR_Tuple_position& x) {
     std::uint64_t n = 2;
     w.w.map(n);
-    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[309].literal);
+    write_literal_field(w, "segment", ::logos::sdk::gen::doc_lcn_NS_description::nodes[323].literal);
     write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "index", x.index);
 }
 
@@ -3569,7 +3668,7 @@ inline void Codec<::lcn::description::Signed_literal>::write(EncWork& w, const :
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Int<std::int64_t>>(w, "value_signed", x.value_signed);
-    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[311].literal);
+    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[325].literal);
 }
 
 inline void Codec<::lcn::description::Size>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Size& x) {
@@ -3652,7 +3751,7 @@ inline void Codec<::lcn::description::Symbol>::write(EncWork& w, const ::lcn::de
 
 inline void Codec<::lcn::description::Symbol_Kind>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Symbol_Kind& x) {
     (void)w;
-    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 105, v)) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_description::document, 107, v)) {
         case 0: x = ::lcn::description::Symbol_Kind::Call; break;
         case 1: x = ::lcn::description::Symbol_Kind::Free; break;
         case 2: x = ::lcn::description::Symbol_Kind::Init; break;
@@ -3667,14 +3766,14 @@ inline void Codec<::lcn::description::Symbol_Kind>::read(DecWork& w, const ::log
 
 inline void Codec<::lcn::description::Symbol_Kind>::write(EncWork& w, const ::lcn::description::Symbol_Kind& x) {
     switch (x) {
-        case ::lcn::description::Symbol_Kind::Apply_configuration: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[345].literal); break;
-        case ::lcn::description::Symbol_Kind::Call: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[338].literal); break;
-        case ::lcn::description::Symbol_Kind::Call_surface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[344].literal); break;
-        case ::lcn::description::Symbol_Kind::Destroy: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[342].literal); break;
-        case ::lcn::description::Symbol_Kind::Dispatch: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[343].literal); break;
-        case ::lcn::description::Symbol_Kind::Free: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[339].literal); break;
-        case ::lcn::description::Symbol_Kind::Init: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[340].literal); break;
-        case ::lcn::description::Symbol_Kind::Name: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[341].literal); break;
+        case ::lcn::description::Symbol_Kind::Apply_configuration: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[359].literal); break;
+        case ::lcn::description::Symbol_Kind::Call: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[352].literal); break;
+        case ::lcn::description::Symbol_Kind::Call_surface: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[358].literal); break;
+        case ::lcn::description::Symbol_Kind::Destroy: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[356].literal); break;
+        case ::lcn::description::Symbol_Kind::Dispatch: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[357].literal); break;
+        case ::lcn::description::Symbol_Kind::Free: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[353].literal); break;
+        case ::lcn::description::Symbol_Kind::Init: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[354].literal); break;
+        case ::lcn::description::Symbol_Kind::Name: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_description::nodes[355].literal); break;
         default: break;
     }
 }
@@ -3687,7 +3786,7 @@ inline void Codec<::lcn::description::Text_literal>::write(EncWork& w, const ::l
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Tstr>(w, "value_text", x.value_text);
-    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[348].literal);
+    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[362].literal);
 }
 
 inline void Codec<::lcn::description::Unsigned_literal>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::description::Unsigned_literal& x) {
@@ -3698,7 +3797,7 @@ inline void Codec<::lcn::description::Unsigned_literal>::write(EncWork& w, const
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value_unsigned", x.value_unsigned);
-    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[351].literal);
+    write_literal_field(w, "scalar", ::logos::sdk::gen::doc_lcn_NS_description::nodes[365].literal);
 }
 
 }  // namespace logos::sdk::gen

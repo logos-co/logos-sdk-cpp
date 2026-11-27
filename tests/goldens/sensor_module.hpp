@@ -103,6 +103,18 @@ namespace logos::sdk::gen {
 
 namespace metrics_provider LOGOS_SDK_HIDDEN {
 
+struct Snapshot_request;
+struct Snapshot_response;
+
+struct Snapshot_request {
+    friend bool operator==(const Snapshot_request&, const Snapshot_request&) = default;
+};
+
+struct Snapshot_response {
+    std::uint64_t count{};
+    friend bool operator==(const Snapshot_response&, const Snapshot_response&) = default;
+};
+
 }  // namespace metrics_provider
 
 namespace logos::sdk::gen::doc_metrics_provider {
@@ -140,17 +152,59 @@ inline constexpr ::logos::sdk::schema::Document document{
 
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
+using Snapshot_request = ::logos::sdk::gen::Ref<::metrics_provider::Snapshot_request>;
+using Snapshot_response = ::logos::sdk::gen::Ref<::metrics_provider::Snapshot_response>;
 }  // namespace coder
 
 // Each declaration this document renders, with its coder and its index in `decls`.
 template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
+    f.template operator()<coder::Snapshot_request>(1u);
+    f.template operator()<coder::Snapshot_response>(2u);
 }
 
 }  // namespace logos::sdk::gen::doc_metrics_provider
 
 namespace logos::sdk::gen {
+
+template <>
+struct Codec<::metrics_provider::Snapshot_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_metrics_provider::document, 0}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::metrics_provider::Snapshot_request& x);
+    static void write(EncWork& w, const ::metrics_provider::Snapshot_request& x);
+};
+
+template <>
+struct Codec<::metrics_provider::Snapshot_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_metrics_provider::document, 1}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::metrics_provider::Snapshot_response& x);
+    static void write(EncWork& w, const ::metrics_provider::Snapshot_response& x);
+};
+
+inline void Codec<::metrics_provider::Snapshot_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::metrics_provider::Snapshot_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::metrics_provider::Snapshot_request>::write(EncWork& w, const ::metrics_provider::Snapshot_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::metrics_provider::Snapshot_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::metrics_provider::Snapshot_response& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "count"), x.count);
+}
+
+inline void Codec<::metrics_provider::Snapshot_response>::write(EncWork& w, const ::metrics_provider::Snapshot_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "count", x.count);
+}
 
 }  // namespace logos::sdk::gen
 #endif  // LOGOS_CPP_DOCUMENT_metrics_provider_DEFINED
@@ -173,11 +227,22 @@ namespace logos::sdk::gen {
 namespace sensor {
 namespace control LOGOS_SDK_HIDDEN {
 
+struct Configure_request;
+struct Configure_response;
 struct Settings;
 
 struct Settings {
     ::metrics_types::Counter limit{};
     friend bool operator==(const Settings&, const Settings&) = default;
+};
+
+struct Configure_request {
+    ::sensor::control::Settings settings;
+    friend bool operator==(const Configure_request&, const Configure_request&) = default;
+};
+
+struct Configure_response {
+    friend bool operator==(const Configure_response&, const Configure_response&) = default;
 };
 
 }  // namespace control
@@ -229,6 +294,8 @@ static_assert(::logos::sdk::gen::doc_metrics_types::document.root == std::array<
 
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
+using Configure_request = ::logos::sdk::gen::Ref<::sensor::control::Configure_request>;
+using Configure_response = ::logos::sdk::gen::Ref<::sensor::control::Configure_response>;
 using Settings = ::logos::sdk::gen::Ref<::sensor::control::Settings>;
 }  // namespace coder
 
@@ -236,6 +303,8 @@ using Settings = ::logos::sdk::gen::Ref<::sensor::control::Settings>;
 template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
+    f.template operator()<coder::Configure_request>(1u);
+    f.template operator()<coder::Configure_response>(2u);
     f.template operator()<coder::Settings>(3u);
 }
 
@@ -244,12 +313,50 @@ void for_each_declaration(F&& f) {
 namespace logos::sdk::gen {
 
 template <>
+struct Codec<::sensor::control::Configure_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_sensor_NS_control::document, 0}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Configure_request& x);
+    static void write(EncWork& w, const ::sensor::control::Configure_request& x);
+};
+
+template <>
+struct Codec<::sensor::control::Configure_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_sensor_NS_control::document, 2}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Configure_response& x);
+    static void write(EncWork& w, const ::sensor::control::Configure_response& x);
+};
+
+template <>
 struct Codec<::sensor::control::Settings> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_sensor_NS_control::document, 3}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Settings& x);
     static void write(EncWork& w, const ::sensor::control::Settings& x);
 };
+
+inline void Codec<::sensor::control::Configure_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Configure_request& x) {
+    read_member<::logos::sdk::gen::Ref<::sensor::control::Settings>>(w, *field(v, "settings"), x.settings);
+}
+
+inline void Codec<::sensor::control::Configure_request>::write(EncWork& w, const ::sensor::control::Configure_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::sensor::control::Settings>>(w, "settings", x.settings);
+}
+
+inline void Codec<::sensor::control::Configure_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Configure_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::sensor::control::Configure_response>::write(EncWork& w, const ::sensor::control::Configure_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
 
 inline void Codec<::sensor::control::Settings>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::sensor::control::Settings& x) {
     read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "limit"), x.limit);

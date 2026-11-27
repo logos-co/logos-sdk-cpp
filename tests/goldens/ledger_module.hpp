@@ -38,12 +38,69 @@
 
 namespace ledger LOGOS_SDK_HIDDEN {
 
+struct Post_request;
+struct Post_response;
 struct Posted_event;
+struct Probe_request;
+struct Probe_response;
+struct Seal_request;
+struct Seal_response;
+struct Wait_request;
+struct Wait_response;
 
 struct Posted_event {
     std::string key;
     std::uint64_t total{};
     friend bool operator==(const Posted_event&, const Posted_event&) = default;
+};
+
+struct Post_request {
+    std::uint64_t amount{};
+    std::string key;
+    friend bool operator==(const Post_request&, const Post_request&) = default;
+};
+
+struct Post_response {
+    std::uint64_t thread{};
+    std::uint64_t total{};
+    friend bool operator==(const Post_response&, const Post_response&) = default;
+};
+
+struct Probe_request {
+    std::uint32_t channel{};
+    std::uint64_t value{};
+    friend bool operator==(const Probe_request&, const Probe_request&) = default;
+};
+
+struct Probe_response {
+    std::string note;
+    std::uint64_t thread{};
+    std::uint64_t value{};
+    friend bool operator==(const Probe_response&, const Probe_response&) = default;
+};
+
+struct Seal_request {
+    std::vector<std::uint8_t> secret;
+    friend bool operator==(const Seal_request&, const Seal_request&) = default;
+};
+
+struct Seal_response {
+    std::vector<std::uint8_t> sealed;
+    friend bool operator==(const Seal_response&, const Seal_response&) = default;
+};
+
+struct Wait_request {
+    std::uint32_t channel{};
+    std::uint32_t millis{};
+    std::uint64_t value{};
+    friend bool operator==(const Wait_request&, const Wait_request&) = default;
+};
+
+struct Wait_response {
+    std::string note;
+    std::uint64_t thread{};
+    std::uint64_t value{};
+    friend bool operator==(const Wait_response&, const Wait_response&) = default;
 };
 
 }  // namespace ledger
@@ -154,19 +211,51 @@ inline constexpr ::logos::sdk::schema::Document document{
 
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
+using Post_request = ::logos::sdk::gen::Ref<::ledger::Post_request>;
+using Post_response = ::logos::sdk::gen::Ref<::ledger::Post_response>;
 using Posted_event = ::logos::sdk::gen::Ref<::ledger::Posted_event>;
+using Probe_request = ::logos::sdk::gen::Ref<::ledger::Probe_request>;
+using Probe_response = ::logos::sdk::gen::Ref<::ledger::Probe_response>;
+using Seal_request = ::logos::sdk::gen::Ref<::ledger::Seal_request>;
+using Seal_response = ::logos::sdk::gen::Ref<::ledger::Seal_response>;
+using Wait_request = ::logos::sdk::gen::Ref<::ledger::Wait_request>;
+using Wait_response = ::logos::sdk::gen::Ref<::ledger::Wait_response>;
 }  // namespace coder
 
 // Each declaration this document renders, with its coder and its index in `decls`.
 template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
+    f.template operator()<coder::Post_request>(1u);
+    f.template operator()<coder::Post_response>(2u);
     f.template operator()<coder::Posted_event>(3u);
+    f.template operator()<coder::Probe_request>(5u);
+    f.template operator()<coder::Probe_response>(6u);
+    f.template operator()<coder::Seal_request>(8u);
+    f.template operator()<coder::Seal_response>(9u);
+    f.template operator()<coder::Wait_request>(11u);
+    f.template operator()<coder::Wait_response>(12u);
 }
 
 }  // namespace logos::sdk::gen::doc_ledger
 
 namespace logos::sdk::gen {
+
+template <>
+struct Codec<::ledger::Post_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 0}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Post_request& x);
+    static void write(EncWork& w, const ::ledger::Post_request& x);
+};
+
+template <>
+struct Codec<::ledger::Post_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 3}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Post_response& x);
+    static void write(EncWork& w, const ::ledger::Post_response& x);
+};
 
 template <>
 struct Codec<::ledger::Posted_event> {
@@ -175,6 +264,78 @@ struct Codec<::ledger::Posted_event> {
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Posted_event& x);
     static void write(EncWork& w, const ::ledger::Posted_event& x);
 };
+
+template <>
+struct Codec<::ledger::Probe_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 9}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Probe_request& x);
+    static void write(EncWork& w, const ::ledger::Probe_request& x);
+};
+
+template <>
+struct Codec<::ledger::Probe_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 12}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Probe_response& x);
+    static void write(EncWork& w, const ::ledger::Probe_response& x);
+};
+
+template <>
+struct Codec<::ledger::Seal_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 16}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Seal_request& x);
+    static void write(EncWork& w, const ::ledger::Seal_request& x);
+};
+
+template <>
+struct Codec<::ledger::Seal_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 18}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Seal_response& x);
+    static void write(EncWork& w, const ::ledger::Seal_response& x);
+};
+
+template <>
+struct Codec<::ledger::Wait_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 20}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Wait_request& x);
+    static void write(EncWork& w, const ::ledger::Wait_request& x);
+};
+
+template <>
+struct Codec<::ledger::Wait_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_ledger::document, 24}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Wait_response& x);
+    static void write(EncWork& w, const ::ledger::Wait_response& x);
+};
+
+inline void Codec<::ledger::Post_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Post_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "amount"), x.amount);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
+}
+
+inline void Codec<::ledger::Post_request>::write(EncWork& w, const ::ledger::Post_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "amount", x.amount);
+    write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
+}
+
+inline void Codec<::ledger::Post_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Post_response& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "thread"), x.thread);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "total"), x.total);
+}
+
+inline void Codec<::ledger::Post_response>::write(EncWork& w, const ::ledger::Post_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "thread", x.thread);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "total", x.total);
+}
 
 inline void Codec<::ledger::Posted_event>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Posted_event& x) {
     read_member<::logos::sdk::gen::Tstr>(w, *field(v, "key"), x.key);
@@ -186,6 +347,80 @@ inline void Codec<::ledger::Posted_event>::write(EncWork& w, const ::ledger::Pos
     w.w.map(n);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "total", x.total);
     write_field<::logos::sdk::gen::Tstr>(w, "key", x.key);
+}
+
+inline void Codec<::ledger::Probe_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Probe_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "channel"), x.channel);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "value"), x.value);
+}
+
+inline void Codec<::ledger::Probe_request>::write(EncWork& w, const ::ledger::Probe_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "channel", x.channel);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value", x.value);
+}
+
+inline void Codec<::ledger::Probe_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Probe_response& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "note"), x.note);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "thread"), x.thread);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "value"), x.value);
+}
+
+inline void Codec<::ledger::Probe_response>::write(EncWork& w, const ::ledger::Probe_response& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "thread", x.thread);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value", x.value);
+    write_field<::logos::sdk::gen::Tstr>(w, "note", x.note);
+}
+
+inline void Codec<::ledger::Seal_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Seal_request& x) {
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "secret"), x.secret);
+}
+
+inline void Codec<::ledger::Seal_request>::write(EncWork& w, const ::ledger::Seal_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Bstr>(w, "secret", x.secret);
+}
+
+inline void Codec<::ledger::Seal_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Seal_response& x) {
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "sealed"), x.sealed);
+}
+
+inline void Codec<::ledger::Seal_response>::write(EncWork& w, const ::ledger::Seal_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Bstr>(w, "sealed", x.sealed);
+}
+
+inline void Codec<::ledger::Wait_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Wait_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "channel"), x.channel);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "millis"), x.millis);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "value"), x.value);
+}
+
+inline void Codec<::ledger::Wait_request>::write(EncWork& w, const ::ledger::Wait_request& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "channel", x.channel);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "millis", x.millis);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value", x.value);
+}
+
+inline void Codec<::ledger::Wait_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::ledger::Wait_response& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "note"), x.note);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "thread"), x.thread);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "value"), x.value);
+}
+
+inline void Codec<::ledger::Wait_response>::write(EncWork& w, const ::ledger::Wait_response& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "thread", x.thread);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value", x.value);
+    write_field<::logos::sdk::gen::Tstr>(w, "note", x.note);
 }
 
 }  // namespace logos::sdk::gen

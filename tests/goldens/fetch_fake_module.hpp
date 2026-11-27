@@ -61,9 +61,13 @@ enum class Stat_object_response_KIND : std::uint32_t {
 };
 struct Failure;
 struct Fetch_readiness_changed_event;
+struct Fetch_readiness_request;
+struct Fetch_readiness_response;
+struct Read_object_request;
 struct Read_object_response;
 struct Read_object_response_AR_Map_data;
 struct Read_object_response_AR_Map_failure;
+struct Stat_object_request;
 struct Stat_object_response;
 struct Stat_object_response_AR_Map_size;
 struct Stat_object_response_AR_Map_failure;
@@ -111,6 +115,27 @@ struct Stat_object_response {
     std::variant<::lcn::storage_fetch::Stat_object_response_AR_Map_failure, ::lcn::storage_fetch::Stat_object_response_AR_Map_size> arm;
     Stat_object_response_KIND kind() const noexcept { return static_cast<Stat_object_response_KIND>(arm.index()); }
     friend bool operator==(const Stat_object_response&, const Stat_object_response&) = default;
+};
+
+struct Fetch_readiness_request {
+    friend bool operator==(const Fetch_readiness_request&, const Fetch_readiness_request&) = default;
+};
+
+struct Fetch_readiness_response {
+    ::lcn::storage_fetch::Readiness readiness{};
+    friend bool operator==(const Fetch_readiness_response&, const Fetch_readiness_response&) = default;
+};
+
+struct Read_object_request {
+    std::uint32_t length{};
+    ::lcn::storage_fetch::Locator object;
+    std::uint64_t offset{};
+    friend bool operator==(const Read_object_request&, const Read_object_request&) = default;
+};
+
+struct Stat_object_request {
+    ::lcn::storage_fetch::Locator object;
+    friend bool operator==(const Stat_object_request&, const Stat_object_request&) = default;
 };
 
 }  // namespace storage_fetch
@@ -264,9 +289,13 @@ inline constexpr ::logos::sdk::schema::Document document{
 namespace coder {
 using Failure = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Failure>;
 using Fetch_readiness_changed_event = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Fetch_readiness_changed_event>;
+using Fetch_readiness_request = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Fetch_readiness_request>;
+using Fetch_readiness_response = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Fetch_readiness_response>;
 using Locator = ::logos::sdk::gen::Bstr;
+using Read_object_request = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Read_object_request>;
 using Read_object_response = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Read_object_response>;
 using Readiness = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Readiness>;
+using Stat_object_request = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Stat_object_request>;
 using Stat_object_response = ::logos::sdk::gen::Ref<::lcn::storage_fetch::Stat_object_response>;
 }  // namespace coder
 
@@ -276,9 +305,13 @@ void for_each_declaration(F&& f) {
     (void)f;
     f.template operator()<coder::Failure>(0u);
     f.template operator()<coder::Fetch_readiness_changed_event>(2u);
+    f.template operator()<coder::Fetch_readiness_request>(3u);
+    f.template operator()<coder::Fetch_readiness_response>(4u);
     f.template operator()<coder::Locator>(5u);
+    f.template operator()<coder::Read_object_request>(7u);
     f.template operator()<coder::Read_object_response>(8u);
     f.template operator()<coder::Readiness>(9u);
+    f.template operator()<coder::Stat_object_request>(11u);
     f.template operator()<coder::Stat_object_response>(12u);
 }
 
@@ -311,6 +344,30 @@ struct Codec<::lcn::storage_fetch::Fetch_readiness_changed_event> {
 };
 
 template <>
+struct Codec<::lcn::storage_fetch::Fetch_readiness_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 10}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Fetch_readiness_request& x);
+    static void write(EncWork& w, const ::lcn::storage_fetch::Fetch_readiness_request& x);
+};
+
+template <>
+struct Codec<::lcn::storage_fetch::Fetch_readiness_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 11}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Fetch_readiness_response& x);
+    static void write(EncWork& w, const ::lcn::storage_fetch::Fetch_readiness_response& x);
+};
+
+template <>
+struct Codec<::lcn::storage_fetch::Read_object_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 14}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Read_object_request& x);
+    static void write(EncWork& w, const ::lcn::storage_fetch::Read_object_request& x);
+};
+
+template <>
 struct Codec<::lcn::storage_fetch::Read_object_response> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 18}; }
@@ -340,6 +397,14 @@ struct Codec<::lcn::storage_fetch::Readiness> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 23}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Readiness& x);
     static void write(EncWork& w, const ::lcn::storage_fetch::Readiness& x);
+};
+
+template <>
+struct Codec<::lcn::storage_fetch::Stat_object_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 27}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Stat_object_request& x);
+    static void write(EncWork& w, const ::lcn::storage_fetch::Stat_object_request& x);
 };
 
 template <>
@@ -412,6 +477,42 @@ inline void Codec<::lcn::storage_fetch::Fetch_readiness_changed_event>::write(En
     write_field<::logos::sdk::gen::Ref<::lcn::storage_fetch::Readiness>>(w, "readiness", x.readiness);
 }
 
+inline void Codec<::lcn::storage_fetch::Fetch_readiness_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Fetch_readiness_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::lcn::storage_fetch::Fetch_readiness_request>::write(EncWork& w, const ::lcn::storage_fetch::Fetch_readiness_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::lcn::storage_fetch::Fetch_readiness_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Fetch_readiness_response& x) {
+    read_member<::logos::sdk::gen::Ref<::lcn::storage_fetch::Readiness>>(w, *field(v, "readiness"), x.readiness);
+}
+
+inline void Codec<::lcn::storage_fetch::Fetch_readiness_response>::write(EncWork& w, const ::lcn::storage_fetch::Fetch_readiness_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::lcn::storage_fetch::Readiness>>(w, "readiness", x.readiness);
+}
+
+inline void Codec<::lcn::storage_fetch::Read_object_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Read_object_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "length"), x.length);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "object"), x.object);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "offset"), x.offset);
+}
+
+inline void Codec<::lcn::storage_fetch::Read_object_request>::write(EncWork& w, const ::lcn::storage_fetch::Read_object_request& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "offset", x.offset);
+    write_field<::logos::sdk::gen::Bstr>(w, "object", x.object);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "length", x.length);
+}
+
 inline void Codec<::lcn::storage_fetch::Read_object_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Read_object_response& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 6, v)) {
         case 0: ::logos::sdk::gen::Ref<::lcn::storage_fetch::Read_object_response_AR_Map_data>::read(w, v, x.arm.emplace<0>()); break;
@@ -465,6 +566,16 @@ inline void Codec<::lcn::storage_fetch::Readiness>::write(EncWork& w, const ::lc
         case ::lcn::storage_fetch::Readiness::Starting: write_literal(w, ::logos::sdk::gen::doc_lcn_NS_storage_fetch::nodes[26].literal); break;
         default: break;
     }
+}
+
+inline void Codec<::lcn::storage_fetch::Stat_object_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Stat_object_request& x) {
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "object"), x.object);
+}
+
+inline void Codec<::lcn::storage_fetch::Stat_object_request>::write(EncWork& w, const ::lcn::storage_fetch::Stat_object_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Bstr>(w, "object", x.object);
 }
 
 inline void Codec<::lcn::storage_fetch::Stat_object_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::lcn::storage_fetch::Stat_object_response& x) {
@@ -522,6 +633,37 @@ inline void Codec<::lcn::storage_fetch::Stat_object_response_AR_Map_failure>::wr
 #define LOGOS_CPP_DOCUMENT_fetch_fake_ROOT_3 0x2a307526a80d7845ULL
 
 namespace fetch_fake LOGOS_SDK_HIDDEN {
+
+enum class Set_readiness_request_Readiness : std::uint32_t {
+    Offline = 0,
+    Ready = 1,
+    Starting = 2,
+};
+struct Set_fault_request;
+struct Set_fault_response;
+struct Set_readiness_request;
+struct Set_readiness_response;
+
+struct Set_fault_request {
+    std::uint32_t delay_ms{};
+    std::vector<std::uint8_t> object;
+    std::uint32_t unavailable{};
+    friend bool operator==(const Set_fault_request&, const Set_fault_request&) = default;
+};
+
+struct Set_fault_response {
+    friend bool operator==(const Set_fault_response&, const Set_fault_response&) = default;
+};
+
+struct Set_readiness_request {
+    std::vector<std::vector<std::uint8_t>> held;
+    ::fetch_fake::Set_readiness_request_Readiness readiness{};
+    friend bool operator==(const Set_readiness_request&, const Set_readiness_request&) = default;
+};
+
+struct Set_readiness_response {
+    friend bool operator==(const Set_readiness_response&, const Set_readiness_response&) = default;
+};
 
 }  // namespace fetch_fake
 
@@ -595,17 +737,134 @@ inline constexpr ::logos::sdk::schema::Document document{
 
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
+using Set_fault_request = ::logos::sdk::gen::Ref<::fetch_fake::Set_fault_request>;
+using Set_fault_response = ::logos::sdk::gen::Ref<::fetch_fake::Set_fault_response>;
+using Set_readiness_request = ::logos::sdk::gen::Ref<::fetch_fake::Set_readiness_request>;
+using Set_readiness_response = ::logos::sdk::gen::Ref<::fetch_fake::Set_readiness_response>;
 }  // namespace coder
 
 // Each declaration this document renders, with its coder and its index in `decls`.
 template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
+    f.template operator()<coder::Set_fault_request>(1u);
+    f.template operator()<coder::Set_fault_response>(2u);
+    f.template operator()<coder::Set_readiness_request>(4u);
+    f.template operator()<coder::Set_readiness_response>(5u);
 }
 
 }  // namespace logos::sdk::gen::doc_fetch_fake
 
 namespace logos::sdk::gen {
+
+template <>
+struct Codec<::fetch_fake::Set_fault_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_fetch_fake::document, 0}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_fault_request& x);
+    static void write(EncWork& w, const ::fetch_fake::Set_fault_request& x);
+};
+
+template <>
+struct Codec<::fetch_fake::Set_fault_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_fetch_fake::document, 4}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_fault_response& x);
+    static void write(EncWork& w, const ::fetch_fake::Set_fault_response& x);
+};
+
+template <>
+struct Codec<::fetch_fake::Set_readiness_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_fetch_fake::document, 5}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_request& x);
+    static void write(EncWork& w, const ::fetch_fake::Set_readiness_request& x);
+};
+
+template <>
+struct Codec<::fetch_fake::Set_readiness_request_Readiness> {
+    static constexpr bool scalar = true;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_fetch_fake::document, 8}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_request_Readiness& x);
+    static void write(EncWork& w, const ::fetch_fake::Set_readiness_request_Readiness& x);
+};
+
+template <>
+struct Codec<::fetch_fake::Set_readiness_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_fetch_fake::document, 12}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_response& x);
+    static void write(EncWork& w, const ::fetch_fake::Set_readiness_response& x);
+};
+
+inline void Codec<::fetch_fake::Set_fault_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_fault_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "delay_ms"), x.delay_ms);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "object"), x.object);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "unavailable"), x.unavailable);
+}
+
+inline void Codec<::fetch_fake::Set_fault_request>::write(EncWork& w, const ::fetch_fake::Set_fault_request& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "unavailable", x.unavailable);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "delay_ms", x.delay_ms);
+    write_field<::logos::sdk::gen::Bstr>(w, "object", x.object);
+}
+
+inline void Codec<::fetch_fake::Set_fault_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_fault_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::fetch_fake::Set_fault_response>::write(EncWork& w, const ::fetch_fake::Set_fault_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::fetch_fake::Set_readiness_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_request& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Bstr>>(w, *field(v, "held"), x.held);
+    read_member<::logos::sdk::gen::Ref<::fetch_fake::Set_readiness_request_Readiness>>(w, *field(v, "readiness"), x.readiness);
+}
+
+inline void Codec<::fetch_fake::Set_readiness_request>::write(EncWork& w, const ::fetch_fake::Set_readiness_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::fetch_fake::Set_readiness_request_Readiness>>(w, "readiness", x.readiness);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Bstr>>(w, "held", x.held);
+}
+
+inline void Codec<::fetch_fake::Set_readiness_request_Readiness>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_request_Readiness& x) {
+    (void)w;
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_fetch_fake::document, 0, v)) {
+        case 0: x = ::fetch_fake::Set_readiness_request_Readiness::Ready; break;
+        case 1: x = ::fetch_fake::Set_readiness_request_Readiness::Offline; break;
+        case 2: x = ::fetch_fake::Set_readiness_request_Readiness::Starting; break;
+        default: break;
+    }
+}
+
+inline void Codec<::fetch_fake::Set_readiness_request_Readiness>::write(EncWork& w, const ::fetch_fake::Set_readiness_request_Readiness& x) {
+    switch (x) {
+        case ::fetch_fake::Set_readiness_request_Readiness::Offline: write_literal(w, ::logos::sdk::gen::doc_fetch_fake::nodes[10].literal); break;
+        case ::fetch_fake::Set_readiness_request_Readiness::Ready: write_literal(w, ::logos::sdk::gen::doc_fetch_fake::nodes[9].literal); break;
+        case ::fetch_fake::Set_readiness_request_Readiness::Starting: write_literal(w, ::logos::sdk::gen::doc_fetch_fake::nodes[11].literal); break;
+        default: break;
+    }
+}
+
+inline void Codec<::fetch_fake::Set_readiness_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::fetch_fake::Set_readiness_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::fetch_fake::Set_readiness_response>::write(EncWork& w, const ::fetch_fake::Set_readiness_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
 
 }  // namespace logos::sdk::gen
 #endif  // LOGOS_CPP_DOCUMENT_fetch_fake_DEFINED

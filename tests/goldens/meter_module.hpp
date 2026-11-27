@@ -39,6 +39,8 @@
 namespace meter LOGOS_SDK_HIDDEN {
 
 struct Changed_event;
+struct Read_request;
+struct Read_response;
 struct Reading;
 
 struct Changed_event {
@@ -50,6 +52,17 @@ struct Reading {
     std::optional<std::string> label;
     std::uint64_t value{};
     friend bool operator==(const Reading&, const Reading&) = default;
+};
+
+struct Read_request {
+    std::uint32_t channel{};
+    friend bool operator==(const Read_request&, const Read_request&) = default;
+};
+
+struct Read_response {
+    std::string label;
+    ::meter::Reading reading;
+    friend bool operator==(const Read_response&, const Read_response&) = default;
 };
 
 }  // namespace meter
@@ -109,6 +122,8 @@ inline constexpr ::logos::sdk::schema::Document document{
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
 using Changed_event = ::logos::sdk::gen::Ref<::meter::Changed_event>;
+using Read_request = ::logos::sdk::gen::Ref<::meter::Read_request>;
+using Read_response = ::logos::sdk::gen::Ref<::meter::Read_response>;
 using Reading = ::logos::sdk::gen::Ref<::meter::Reading>;
 }  // namespace coder
 
@@ -117,6 +132,8 @@ template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
     f.template operator()<coder::Changed_event>(0u);
+    f.template operator()<coder::Read_request>(2u);
+    f.template operator()<coder::Read_response>(3u);
     f.template operator()<coder::Reading>(4u);
 }
 
@@ -130,6 +147,22 @@ struct Codec<::meter::Changed_event> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_meter::document, 0}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Changed_event& x);
     static void write(EncWork& w, const ::meter::Changed_event& x);
+};
+
+template <>
+struct Codec<::meter::Read_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_meter::document, 2}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Read_request& x);
+    static void write(EncWork& w, const ::meter::Read_request& x);
+};
+
+template <>
+struct Codec<::meter::Read_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_meter::document, 4}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Read_response& x);
+    static void write(EncWork& w, const ::meter::Read_response& x);
 };
 
 template <>
@@ -148,6 +181,28 @@ inline void Codec<::meter::Changed_event>::write(EncWork& w, const ::meter::Chan
     std::uint64_t n = 1;
     w.w.map(n);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "value", x.value);
+}
+
+inline void Codec<::meter::Read_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Read_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "channel"), x.channel);
+}
+
+inline void Codec<::meter::Read_request>::write(EncWork& w, const ::meter::Read_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "channel", x.channel);
+}
+
+inline void Codec<::meter::Read_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Read_response& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "label"), x.label);
+    read_member<::logos::sdk::gen::Ref<::meter::Reading>>(w, *field(v, "reading"), x.reading);
+}
+
+inline void Codec<::meter::Read_response>::write(EncWork& w, const ::meter::Read_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::meter::Reading>>(w, "reading", x.reading);
+    write_field<::logos::sdk::gen::Tstr>(w, "label", x.label);
 }
 
 inline void Codec<::meter::Reading>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::meter::Reading& x) {

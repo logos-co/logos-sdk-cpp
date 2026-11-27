@@ -166,23 +166,25 @@ struct Case {
 };
 
 struct CDef {
-    std::string def;  // "alias", "struct", "choice"
+    std::string def;  // "alias", "struct", "choice", "enum"
     std::string key;
     std::uint32_t doc = 0;
     std::string type_name;
+    std::string local_stem;           // INTERFACE §2.1's stem after `<c_namespace>_` (F8)
     std::string aliased;              // alias
     std::vector<std::string> needs;   // alias
-    std::vector<Segment> path;        // struct, choice
+    std::vector<Segment> path;        // struct, choice, enum
     std::string tag;
     bool forward = false;
     std::vector<Member> members;
     std::string kind_name;            // choice
-    std::vector<Case> cases;
+    std::vector<Case> cases;          // choice, enum
 };
 
 struct Half {
     std::string name;
     std::uint32_t doc = 0;
+    std::string local_stem;  // its capitalized local declaration name (F8)
     std::vector<Member> members;
 };
 

@@ -789,6 +789,11 @@ enum class Get_execution_permissions_response_KIND : std::uint32_t {
     Available = 0,
     Unavailable = 1,
 };
+enum class Get_execution_summary_response_Realization : std::uint32_t {
+    Absent = 0,
+    Current = 1,
+    Unknown = 2,
+};
 enum class Inventory_collection : std::uint32_t {
     Modules = 0,
     Provider_exports = 1,
@@ -864,14 +869,22 @@ enum class Update_permission_settings_response_KIND : std::uint32_t {
     Map_error = 0,
     Map_state_target = 1,
 };
+struct Apply_configuration_request;
 struct Apply_configuration_response;
 struct Apply_configuration_response_AR_Map_error;
 struct Apply_configuration_response_AR_Map_applied_value_revision_state_revision_target;
+struct Close_route_request;
+struct Close_route_response;
 struct Configuration_state_changed_event;
+struct Create_module_request;
 struct Create_module_response;
 struct Create_module_response_AR_Map_error;
 struct Create_module_response_AR_Map_instance_module;
+struct Describe_provider_request;
+struct Describe_provider_response;
 struct Error;
+struct Establish_route_request;
+struct Establish_route_response;
 struct Execution_selection;
 struct Execution_selection_Implementation;
 struct Execution_selection_Implementation_AR_Direct_static;
@@ -882,13 +895,36 @@ struct Execution_selection_Package;
 struct Execution_selection_Signer;
 struct Execution_state;
 struct Execution_state_changed_event;
+struct Get_configuration_request;
+struct Get_configuration_response;
+struct Get_configuration_schema_request;
+struct Get_configuration_schema_response;
+struct Get_configuration_summary_request;
+struct Get_configuration_summary_response;
+struct Get_execution_permissions_request;
 struct Get_execution_permissions_response;
 struct Get_execution_permissions_response_AR_Unavailable;
 struct Get_execution_permissions_response_AR_Available;
+struct Get_execution_summary_request;
+struct Get_execution_summary_response;
+struct Get_permission_settings_request;
+struct Get_permission_settings_response;
+struct Get_readiness_request;
+struct Get_readiness_response;
+struct Get_self_request;
+struct Get_self_response;
 struct Inventory_changed_event;
 struct Invocation_descriptor;
 struct Invocation_descriptor_AR0;
 struct Invocation_descriptor_AR1;
+struct List_modules_request;
+struct List_modules_response;
+struct List_provider_exports_request;
+struct List_provider_exports_response;
+struct List_remote_listeners_request;
+struct List_remote_listeners_response;
+struct List_routes_request;
+struct List_routes_response;
 struct Module_record;
 struct Module_state_changed_event;
 struct Permission_setting;
@@ -896,12 +932,18 @@ struct Permission_settings_changed_event;
 struct Permission_settings_state;
 struct Provider_export_record;
 struct Quic_runtime_address;
+struct Recover_module_request;
 struct Recover_module_response;
 struct Recover_module_response_AR_Map_error;
 struct Recover_module_response_AR_Map_instance_module_state;
 struct Remote_listener_address;
 struct Remote_listener_record;
 struct Remote_provider_target;
+struct Renew_route_request;
+struct Renew_route_response;
+struct Report_failure_request;
+struct Report_failure_response;
+struct Retire_module_request;
 struct Retire_module_response;
 struct Retire_module_response_AR_Map;
 struct Retire_module_response_AR_Map_error;
@@ -912,9 +954,17 @@ struct Route_record;
 struct Route_state_changed_event;
 struct Runtime_address;
 struct Runtime_endpoint;
+struct Set_provider_export_request;
+struct Set_provider_export_response;
+struct Set_remote_listener_request;
+struct Set_remote_listener_response;
+struct Shutdown_runtime_request;
+struct Shutdown_runtime_response;
+struct Start_module_request;
 struct Start_module_response;
 struct Start_module_response_AR_Map_error;
 struct Start_module_response_AR_Map_module_state;
+struct Stop_module_request;
 struct Stop_module_response;
 struct Stop_module_response_AR_Map_error;
 struct Stop_module_response_AR_Map_module_state;
@@ -926,6 +976,7 @@ struct Update_configuration_request_AR_Stage;
 struct Update_configuration_response;
 struct Update_configuration_response_AR_Map_error;
 struct Update_configuration_response_AR_Map_state_revision_target;
+struct Update_permission_settings_request;
 struct Update_permission_settings_response;
 struct Update_permission_settings_response_AR_Map_error;
 struct Update_permission_settings_response_AR_Map_state_target;
@@ -1363,6 +1414,286 @@ struct Route_record {
     ::logos::runtime_control::Route_state state{};
     ::logos::runtime::Module_provider_address target_provider;
     friend bool operator==(const Route_record&, const Route_record&) = default;
+};
+
+struct Apply_configuration_request {
+    std::uint64_t expected_state_revision{};
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Apply_configuration_request&, const Apply_configuration_request&) = default;
+};
+
+struct Close_route_request {
+    std::optional<::logos::runtime_control::Reason> reason;
+    ::logos::runtime::Route_id route;
+    friend bool operator==(const Close_route_request&, const Close_route_request&) = default;
+};
+
+struct Close_route_response {
+    ::logos::runtime::Route_id route;
+    ::logos::runtime_control::Route_state state{};
+    friend bool operator==(const Close_route_response&, const Close_route_response&) = default;
+};
+
+struct Create_module_request {
+    ::logos::runtime::Module_name module;
+    std::string request_key;
+    friend bool operator==(const Create_module_request&, const Create_module_request&) = default;
+};
+
+struct Describe_provider_request {
+    ::logos::runtime::Module_provider_address provider;
+    friend bool operator==(const Describe_provider_request&, const Describe_provider_request&) = default;
+};
+
+struct Describe_provider_response {
+    ::logos::runtime::Module_provider_address provider;
+    std::vector<std::uint8_t> surface;
+    friend bool operator==(const Describe_provider_response&, const Describe_provider_response&) = default;
+};
+
+struct Establish_route_request {
+    ::logos::runtime_control::Route_access access;
+    ::logos::runtime_control::Provider_requirement_cardinality cardinality{};
+    ::logos::schema_commitment contract{};
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    std::string request_key;
+    friend bool operator==(const Establish_route_request&, const Establish_route_request&) = default;
+};
+
+struct Establish_route_response {
+    std::vector<::logos::runtime_control::Route_continuation> continuations;
+    bool partial{};
+    std::vector<::logos::runtime_control::Route_record> routes;
+    friend bool operator==(const Establish_route_response&, const Establish_route_response&) = default;
+};
+
+struct Get_configuration_request {
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_request&, const Get_configuration_request&) = default;
+};
+
+struct Get_configuration_response {
+    ::logos::module_configuration::Configuration_state state;
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_response&, const Get_configuration_response&) = default;
+};
+
+struct Get_configuration_schema_request {
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_schema_request&, const Get_configuration_schema_request&) = default;
+};
+
+struct Get_configuration_schema_response {
+    ::logos::module_configuration::Schema_binding schema;
+    std::uint64_t state_revision{};
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_schema_response&, const Get_configuration_schema_response&) = default;
+};
+
+struct Get_configuration_summary_request {
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_summary_request&, const Get_configuration_summary_request&) = default;
+};
+
+struct Get_configuration_summary_response {
+    ::logos::module_configuration::Configuration_state_summary state;
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_configuration_summary_response&, const Get_configuration_summary_response&) = default;
+};
+
+struct Get_execution_permissions_request {
+    friend bool operator==(const Get_execution_permissions_request&, const Get_execution_permissions_request&) = default;
+};
+
+struct Get_execution_summary_request {
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_execution_summary_request&, const Get_execution_summary_request&) = default;
+};
+
+struct Get_execution_summary_response {
+    ::logos::runtime_control::Execution_state execution;
+    std::optional<::logos::runtime_control::Failure_code> failure;
+    ::logos::runtime_control::Get_execution_summary_response_Realization realization{};
+    std::optional<::logos::runtime_control::Execution_selection> selection;
+    ::logos::runtime_control::State state{};
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_execution_summary_response&, const Get_execution_summary_response&) = default;
+};
+
+struct Get_permission_settings_request {
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_permission_settings_request&, const Get_permission_settings_request&) = default;
+};
+
+struct Get_permission_settings_response {
+    ::logos::runtime_control::Permission_settings_state state;
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Get_permission_settings_response&, const Get_permission_settings_response&) = default;
+};
+
+struct Get_readiness_request {
+    std::optional<::logos::runtime::Module_instance_id> instance;
+    ::logos::runtime::Module_name module;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    friend bool operator==(const Get_readiness_request&, const Get_readiness_request&) = default;
+};
+
+struct Get_readiness_response {
+    std::optional<::logos::runtime_control::Execution_state> execution;
+    std::optional<::logos::runtime_control::Failure_code> failure;
+    std::optional<::logos::runtime::Module_instance_id> instance;
+    ::logos::runtime::Module_name module;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    std::optional<::logos::runtime_control::Reason> reason;
+    ::logos::runtime_control::State state{};
+    friend bool operator==(const Get_readiness_response&, const Get_readiness_response&) = default;
+};
+
+struct Get_self_request {
+    friend bool operator==(const Get_self_request&, const Get_self_request&) = default;
+};
+
+struct Get_self_response {
+    ::logos::runtime::Module_instance_address consumer;
+    friend bool operator==(const Get_self_response&, const Get_self_response&) = default;
+};
+
+struct List_modules_request {
+    std::optional<::logos::runtime_control::Cursor> cursor;
+    std::optional<::logos::runtime::Module_instance_id> instance;
+    std::optional<std::uint16_t> limit;
+    std::optional<::logos::runtime::Module_name> module;
+    friend bool operator==(const List_modules_request&, const List_modules_request&) = default;
+};
+
+struct List_modules_response {
+    std::vector<::logos::runtime_control::Module_record> modules;
+    std::optional<::logos::runtime_control::Cursor> next_cursor;
+    friend bool operator==(const List_modules_response&, const List_modules_response&) = default;
+};
+
+struct List_provider_exports_request {
+    std::optional<::logos::runtime_control::Cursor> cursor;
+    std::optional<std::uint16_t> limit;
+    std::optional<::logos::runtime_control::Remote_listener_address> listener;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    friend bool operator==(const List_provider_exports_request&, const List_provider_exports_request&) = default;
+};
+
+struct List_provider_exports_response {
+    std::vector<::logos::runtime_control::Provider_export_record> exports;
+    std::optional<::logos::runtime_control::Cursor> next_cursor;
+    friend bool operator==(const List_provider_exports_response&, const List_provider_exports_response&) = default;
+};
+
+struct List_remote_listeners_request {
+    std::optional<::logos::runtime_control::Cursor> cursor;
+    std::optional<std::uint16_t> limit;
+    friend bool operator==(const List_remote_listeners_request&, const List_remote_listeners_request&) = default;
+};
+
+struct List_remote_listeners_response {
+    std::vector<::logos::runtime_control::Remote_listener_record> listeners;
+    std::optional<::logos::runtime_control::Cursor> next_cursor;
+    friend bool operator==(const List_remote_listeners_response&, const List_remote_listeners_response&) = default;
+};
+
+struct List_routes_request {
+    std::optional<::logos::runtime_control::Cursor> cursor;
+    std::optional<std::uint16_t> limit;
+    std::optional<::logos::runtime::Module_name> module;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    friend bool operator==(const List_routes_request&, const List_routes_request&) = default;
+};
+
+struct List_routes_response {
+    std::optional<::logos::runtime_control::Cursor> next_cursor;
+    std::vector<::logos::runtime_control::Route_record> routes;
+    friend bool operator==(const List_routes_response&, const List_routes_response&) = default;
+};
+
+struct Recover_module_request {
+    std::uint64_t expected_execution_revision{};
+    ::logos::runtime::Module_instance_id instance;
+    ::logos::runtime::Module_name module;
+    friend bool operator==(const Recover_module_request&, const Recover_module_request&) = default;
+};
+
+struct Renew_route_request {
+    std::string request_key;
+    ::logos::runtime::Route_id route;
+    friend bool operator==(const Renew_route_request&, const Renew_route_request&) = default;
+};
+
+struct Renew_route_response {
+    ::logos::runtime_control::Route_record route;
+    friend bool operator==(const Renew_route_response&, const Renew_route_response&) = default;
+};
+
+struct Report_failure_request {
+    std::optional<::logos::runtime_control::Reason> reason;
+    friend bool operator==(const Report_failure_request&, const Report_failure_request&) = default;
+};
+
+struct Report_failure_response {
+    friend bool operator==(const Report_failure_response&, const Report_failure_response&) = default;
+};
+
+struct Retire_module_request {
+    std::uint64_t expected_execution_revision{};
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Retire_module_request&, const Retire_module_request&) = default;
+};
+
+struct Set_provider_export_request {
+    ::logos::runtime_control::Provider_export_record export_;
+    friend bool operator==(const Set_provider_export_request&, const Set_provider_export_request&) = default;
+};
+
+struct Set_provider_export_response {
+    ::logos::runtime_control::Provider_export_record export_;
+    friend bool operator==(const Set_provider_export_response&, const Set_provider_export_response&) = default;
+};
+
+struct Set_remote_listener_request {
+    ::logos::runtime_control::Remote_listener_record listener;
+    friend bool operator==(const Set_remote_listener_request&, const Set_remote_listener_request&) = default;
+};
+
+struct Set_remote_listener_response {
+    ::logos::runtime_control::Remote_listener_record listener;
+    friend bool operator==(const Set_remote_listener_response&, const Set_remote_listener_response&) = default;
+};
+
+struct Shutdown_runtime_request {
+    friend bool operator==(const Shutdown_runtime_request&, const Shutdown_runtime_request&) = default;
+};
+
+struct Shutdown_runtime_response {
+    friend bool operator==(const Shutdown_runtime_response&, const Shutdown_runtime_response&) = default;
+};
+
+struct Start_module_request {
+    std::optional<std::uint64_t> expected_execution_revision;
+    std::optional<::logos::runtime::Module_instance_id> instance;
+    ::logos::runtime::Module_name module;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    friend bool operator==(const Start_module_request&, const Start_module_request&) = default;
+};
+
+struct Stop_module_request {
+    std::optional<std::uint64_t> expected_execution_revision;
+    std::optional<::logos::runtime::Module_instance_id> instance;
+    ::logos::runtime::Module_name module;
+    std::optional<::logos::runtime::Module_provider_address> provider;
+    friend bool operator==(const Stop_module_request&, const Stop_module_request&) = default;
+};
+
+struct Update_permission_settings_request {
+    std::uint64_t expected_revision{};
+    std::vector<::logos::runtime_control::Permission_setting> permissions;
+    ::logos::runtime::Module_instance_address target;
+    friend bool operator==(const Update_permission_settings_request&, const Update_permission_settings_request&) = default;
 };
 
 }  // namespace runtime_control
@@ -2813,22 +3144,53 @@ static_assert(::logos::sdk::gen::doc_logos_NS_runtime::document.root == std::arr
 namespace coder {
 using Address_profile = ::logos::sdk::gen::Tstr;
 using Alpn = ::logos::sdk::gen::Tstr;
+using Apply_configuration_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Apply_configuration_request>;
 using Apply_configuration_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Apply_configuration_response>;
+using Close_route_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Close_route_request>;
+using Close_route_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Close_route_response>;
 using Configuration_state_changed_event = ::logos::sdk::gen::Ref<::logos::runtime_control::Configuration_state_changed_event>;
+using Create_module_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Create_module_request>;
 using Create_module_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Create_module_response>;
 using Cursor = ::logos::sdk::gen::Tstr;
 using Decision_id = ::logos::sdk::gen::Tstr;
+using Describe_provider_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Describe_provider_request>;
+using Describe_provider_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Describe_provider_response>;
 using Error = ::logos::sdk::gen::Ref<::logos::runtime_control::Error>;
 using Error_code = ::logos::sdk::gen::Ref<::logos::runtime_control::Error_code>;
+using Establish_route_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Establish_route_request>;
+using Establish_route_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Establish_route_response>;
 using Execution_selection = ::logos::sdk::gen::Ref<::logos::runtime_control::Execution_selection>;
 using Execution_state = ::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state>;
 using Execution_state_changed_event = ::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state_changed_event>;
 using Failure_code = ::logos::sdk::gen::Tstr;
+using Get_configuration_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_request>;
+using Get_configuration_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_response>;
+using Get_configuration_schema_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_schema_request>;
+using Get_configuration_schema_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_schema_response>;
+using Get_configuration_summary_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_summary_request>;
+using Get_configuration_summary_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_configuration_summary_response>;
+using Get_execution_permissions_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_permissions_request>;
 using Get_execution_permissions_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_permissions_response>;
+using Get_execution_summary_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_summary_request>;
+using Get_execution_summary_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_summary_response>;
+using Get_permission_settings_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_permission_settings_request>;
+using Get_permission_settings_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_permission_settings_response>;
+using Get_readiness_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_readiness_request>;
+using Get_readiness_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_readiness_response>;
+using Get_self_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_self_request>;
+using Get_self_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Get_self_response>;
 using Host_name = ::logos::sdk::gen::Tstr;
 using Inventory_changed_event = ::logos::sdk::gen::Ref<::logos::runtime_control::Inventory_changed_event>;
 using Inventory_collection = ::logos::sdk::gen::Ref<::logos::runtime_control::Inventory_collection>;
 using Invocation_descriptor = ::logos::sdk::gen::Ref<::logos::runtime_control::Invocation_descriptor>;
+using List_modules_request = ::logos::sdk::gen::Ref<::logos::runtime_control::List_modules_request>;
+using List_modules_response = ::logos::sdk::gen::Ref<::logos::runtime_control::List_modules_response>;
+using List_provider_exports_request = ::logos::sdk::gen::Ref<::logos::runtime_control::List_provider_exports_request>;
+using List_provider_exports_response = ::logos::sdk::gen::Ref<::logos::runtime_control::List_provider_exports_response>;
+using List_remote_listeners_request = ::logos::sdk::gen::Ref<::logos::runtime_control::List_remote_listeners_request>;
+using List_remote_listeners_response = ::logos::sdk::gen::Ref<::logos::runtime_control::List_remote_listeners_response>;
+using List_routes_request = ::logos::sdk::gen::Ref<::logos::runtime_control::List_routes_request>;
+using List_routes_response = ::logos::sdk::gen::Ref<::logos::runtime_control::List_routes_response>;
 using Mode = ::logos::sdk::gen::Ref<::logos::runtime_control::Mode>;
 using Module_record = ::logos::sdk::gen::Ref<::logos::runtime_control::Module_record>;
 using Module_state_changed_event = ::logos::sdk::gen::Ref<::logos::runtime_control::Module_state_changed_event>;
@@ -2841,10 +3203,16 @@ using Provider_export_record = ::logos::sdk::gen::Ref<::logos::runtime_control::
 using Provider_requirement_cardinality = ::logos::sdk::gen::Ref<::logos::runtime_control::Provider_requirement_cardinality>;
 using Quic_runtime_address = ::logos::sdk::gen::Ref<::logos::runtime_control::Quic_runtime_address>;
 using Reason = ::logos::sdk::gen::Tstr;
+using Recover_module_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Recover_module_request>;
 using Recover_module_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Recover_module_response>;
 using Remote_listener_address = ::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_address>;
 using Remote_listener_record = ::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>;
 using Remote_provider_target = ::logos::sdk::gen::Ref<::logos::runtime_control::Remote_provider_target>;
+using Renew_route_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Renew_route_request>;
+using Renew_route_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Renew_route_response>;
+using Report_failure_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Report_failure_request>;
+using Report_failure_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Report_failure_response>;
+using Retire_module_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Retire_module_request>;
 using Retire_module_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Retire_module_response>;
 using Route_access = ::logos::sdk::gen::Ref<::logos::runtime_control::Route_access>;
 using Route_continuation = ::logos::sdk::gen::Ref<::logos::runtime_control::Route_continuation>;
@@ -2855,13 +3223,22 @@ using Route_state_changed_event = ::logos::sdk::gen::Ref<::logos::runtime_contro
 using Runtime_address = ::logos::sdk::gen::Ref<::logos::runtime_control::Runtime_address>;
 using Runtime_endpoint = ::logos::sdk::gen::Ref<::logos::runtime_control::Runtime_endpoint>;
 using Server_name = ::logos::sdk::gen::Tstr;
+using Set_provider_export_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Set_provider_export_request>;
+using Set_provider_export_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Set_provider_export_response>;
+using Set_remote_listener_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Set_remote_listener_request>;
+using Set_remote_listener_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Set_remote_listener_response>;
+using Shutdown_runtime_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Shutdown_runtime_request>;
+using Shutdown_runtime_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Shutdown_runtime_response>;
+using Start_module_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Start_module_request>;
 using Start_module_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Start_module_response>;
 using State = ::logos::sdk::gen::Ref<::logos::runtime_control::State>;
+using Stop_module_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Stop_module_request>;
 using Stop_module_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Stop_module_response>;
 using Tls_tcp_runtime_address = ::logos::sdk::gen::Ref<::logos::runtime_control::Tls_tcp_runtime_address>;
 using Unix_stream_runtime_address = ::logos::sdk::gen::Ref<::logos::runtime_control::Unix_stream_runtime_address>;
 using Update_configuration_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Update_configuration_request>;
 using Update_configuration_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Update_configuration_response>;
+using Update_permission_settings_request = ::logos::sdk::gen::Ref<::logos::runtime_control::Update_permission_settings_request>;
 using Update_permission_settings_response = ::logos::sdk::gen::Ref<::logos::runtime_control::Update_permission_settings_response>;
 }  // namespace coder
 
@@ -2871,22 +3248,53 @@ void for_each_declaration(F&& f) {
     (void)f;
     f.template operator()<coder::Address_profile>(0u);
     f.template operator()<coder::Alpn>(1u);
+    f.template operator()<coder::Apply_configuration_request>(3u);
     f.template operator()<coder::Apply_configuration_response>(4u);
+    f.template operator()<coder::Close_route_request>(6u);
+    f.template operator()<coder::Close_route_response>(7u);
     f.template operator()<coder::Configuration_state_changed_event>(8u);
+    f.template operator()<coder::Create_module_request>(10u);
     f.template operator()<coder::Create_module_response>(11u);
     f.template operator()<coder::Cursor>(12u);
     f.template operator()<coder::Decision_id>(13u);
+    f.template operator()<coder::Describe_provider_request>(15u);
+    f.template operator()<coder::Describe_provider_response>(16u);
     f.template operator()<coder::Error>(17u);
     f.template operator()<coder::Error_code>(18u);
+    f.template operator()<coder::Establish_route_request>(20u);
+    f.template operator()<coder::Establish_route_response>(21u);
     f.template operator()<coder::Execution_selection>(22u);
     f.template operator()<coder::Execution_state>(23u);
     f.template operator()<coder::Execution_state_changed_event>(24u);
     f.template operator()<coder::Failure_code>(25u);
+    f.template operator()<coder::Get_configuration_request>(27u);
+    f.template operator()<coder::Get_configuration_response>(28u);
+    f.template operator()<coder::Get_configuration_schema_request>(30u);
+    f.template operator()<coder::Get_configuration_schema_response>(31u);
+    f.template operator()<coder::Get_configuration_summary_request>(33u);
+    f.template operator()<coder::Get_configuration_summary_response>(34u);
+    f.template operator()<coder::Get_execution_permissions_request>(36u);
     f.template operator()<coder::Get_execution_permissions_response>(37u);
+    f.template operator()<coder::Get_execution_summary_request>(39u);
+    f.template operator()<coder::Get_execution_summary_response>(40u);
+    f.template operator()<coder::Get_permission_settings_request>(42u);
+    f.template operator()<coder::Get_permission_settings_response>(43u);
+    f.template operator()<coder::Get_readiness_request>(45u);
+    f.template operator()<coder::Get_readiness_response>(46u);
+    f.template operator()<coder::Get_self_request>(48u);
+    f.template operator()<coder::Get_self_response>(49u);
     f.template operator()<coder::Host_name>(50u);
     f.template operator()<coder::Inventory_changed_event>(51u);
     f.template operator()<coder::Inventory_collection>(52u);
     f.template operator()<coder::Invocation_descriptor>(53u);
+    f.template operator()<coder::List_modules_request>(55u);
+    f.template operator()<coder::List_modules_response>(56u);
+    f.template operator()<coder::List_provider_exports_request>(58u);
+    f.template operator()<coder::List_provider_exports_response>(59u);
+    f.template operator()<coder::List_remote_listeners_request>(61u);
+    f.template operator()<coder::List_remote_listeners_response>(62u);
+    f.template operator()<coder::List_routes_request>(64u);
+    f.template operator()<coder::List_routes_response>(65u);
     f.template operator()<coder::Mode>(66u);
     f.template operator()<coder::Module_record>(67u);
     f.template operator()<coder::Module_state_changed_event>(68u);
@@ -2899,10 +3307,16 @@ void for_each_declaration(F&& f) {
     f.template operator()<coder::Provider_requirement_cardinality>(75u);
     f.template operator()<coder::Quic_runtime_address>(76u);
     f.template operator()<coder::Reason>(77u);
+    f.template operator()<coder::Recover_module_request>(79u);
     f.template operator()<coder::Recover_module_response>(80u);
     f.template operator()<coder::Remote_listener_address>(81u);
     f.template operator()<coder::Remote_listener_record>(82u);
     f.template operator()<coder::Remote_provider_target>(83u);
+    f.template operator()<coder::Renew_route_request>(85u);
+    f.template operator()<coder::Renew_route_response>(86u);
+    f.template operator()<coder::Report_failure_request>(88u);
+    f.template operator()<coder::Report_failure_response>(89u);
+    f.template operator()<coder::Retire_module_request>(91u);
     f.template operator()<coder::Retire_module_response>(92u);
     f.template operator()<coder::Route_access>(93u);
     f.template operator()<coder::Route_continuation>(94u);
@@ -2913,19 +3327,36 @@ void for_each_declaration(F&& f) {
     f.template operator()<coder::Runtime_address>(99u);
     f.template operator()<coder::Runtime_endpoint>(100u);
     f.template operator()<coder::Server_name>(101u);
+    f.template operator()<coder::Set_provider_export_request>(103u);
+    f.template operator()<coder::Set_provider_export_response>(104u);
+    f.template operator()<coder::Set_remote_listener_request>(106u);
+    f.template operator()<coder::Set_remote_listener_response>(107u);
+    f.template operator()<coder::Shutdown_runtime_request>(109u);
+    f.template operator()<coder::Shutdown_runtime_response>(110u);
+    f.template operator()<coder::Start_module_request>(112u);
     f.template operator()<coder::Start_module_response>(113u);
     f.template operator()<coder::State>(114u);
+    f.template operator()<coder::Stop_module_request>(116u);
     f.template operator()<coder::Stop_module_response>(117u);
     f.template operator()<coder::Tls_tcp_runtime_address>(118u);
     f.template operator()<coder::Unix_stream_runtime_address>(119u);
     f.template operator()<coder::Update_configuration_request>(121u);
     f.template operator()<coder::Update_configuration_response>(122u);
+    f.template operator()<coder::Update_permission_settings_request>(124u);
     f.template operator()<coder::Update_permission_settings_response>(125u);
 }
 
 }  // namespace logos::sdk::gen::doc_logos_NS_runtime_control
 
 namespace logos::sdk::gen {
+
+template <>
+struct Codec<::logos::runtime_control::Apply_configuration_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 2}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Apply_configuration_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Apply_configuration_request& x);
+};
 
 template <>
 struct Codec<::logos::runtime_control::Apply_configuration_response> {
@@ -2952,11 +3383,35 @@ struct Codec<::logos::runtime_control::Apply_configuration_response_AR_Map_appli
 };
 
 template <>
+struct Codec<::logos::runtime_control::Close_route_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 12}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Close_route_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Close_route_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Close_route_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 15}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Close_route_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Close_route_response& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Configuration_state_changed_event> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 18}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Configuration_state_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Configuration_state_changed_event& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Create_module_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 21}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Create_module_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Create_module_request& x);
 };
 
 template <>
@@ -2984,6 +3439,22 @@ struct Codec<::logos::runtime_control::Create_module_response_AR_Map_instance_mo
 };
 
 template <>
+struct Codec<::logos::runtime_control::Describe_provider_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 32}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Describe_provider_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Describe_provider_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Describe_provider_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 34}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Describe_provider_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Describe_provider_response& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Error> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 37}; }
@@ -2997,6 +3468,22 @@ struct Codec<::logos::runtime_control::Error_code> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 40}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Error_code& x);
     static void write(EncWork& w, const ::logos::runtime_control::Error_code& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Establish_route_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 44}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Establish_route_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Establish_route_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Establish_route_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 50}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Establish_route_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Establish_route_response& x);
 };
 
 template <>
@@ -3096,6 +3583,62 @@ struct Codec<::logos::runtime_control::Execution_state_changed_event> {
 };
 
 template <>
+struct Codec<::logos::runtime_control::Get_configuration_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 88}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_configuration_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 90}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_configuration_schema_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 93}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_configuration_schema_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 95}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_configuration_summary_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 99}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_configuration_summary_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 101}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_execution_permissions_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 104}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_request& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Get_execution_permissions_response> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105}; }
@@ -3117,6 +3660,78 @@ struct Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Ava
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 108}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response_AR_Available& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_response_AR_Available& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_execution_summary_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 112}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_execution_summary_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 114}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_execution_summary_response_Realization> {
+    static constexpr bool scalar = true;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 117}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response_Realization& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response_Realization& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_permission_settings_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 124}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_permission_settings_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 126}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_readiness_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 129}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_readiness_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_readiness_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 133}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_readiness_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_self_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 141}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_self_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Get_self_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Get_self_response& x);
 };
 
 template <>
@@ -3157,6 +3772,70 @@ struct Codec<::logos::runtime_control::Invocation_descriptor_AR1> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 158}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Invocation_descriptor_AR1& x);
     static void write(EncWork& w, const ::logos::runtime_control::Invocation_descriptor_AR1& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_modules_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 164}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_modules_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_modules_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 169}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_modules_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_provider_exports_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 173}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_provider_exports_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_provider_exports_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 178}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_provider_exports_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_remote_listeners_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 182}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_remote_listeners_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 185}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_routes_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 189}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_routes_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::List_routes_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 194}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::List_routes_response& x);
 };
 
 template <>
@@ -3240,6 +3919,14 @@ struct Codec<::logos::runtime_control::Quic_runtime_address> {
 };
 
 template <>
+struct Codec<::logos::runtime_control::Recover_module_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 258}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Recover_module_request& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Recover_module_response> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 262}; }
@@ -3285,6 +3972,46 @@ struct Codec<::logos::runtime_control::Remote_provider_target> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 276}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Remote_provider_target& x);
     static void write(EncWork& w, const ::logos::runtime_control::Remote_provider_target& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Renew_route_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 280}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Renew_route_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Renew_route_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 283}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Renew_route_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Report_failure_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 285}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Report_failure_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Report_failure_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 287}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Report_failure_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Retire_module_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 288}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Retire_module_request& x);
 };
 
 template <>
@@ -3376,6 +4103,62 @@ struct Codec<::logos::runtime_control::Runtime_endpoint> {
 };
 
 template <>
+struct Codec<::logos::runtime_control::Set_provider_export_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 342}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Set_provider_export_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Set_provider_export_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 344}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Set_provider_export_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Set_remote_listener_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 346}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Set_remote_listener_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 348}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Shutdown_runtime_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 350}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_request& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Shutdown_runtime_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_response& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_response& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Start_module_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 352}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Start_module_request& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Start_module_response> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 357}; }
@@ -3405,6 +4188,14 @@ struct Codec<::logos::runtime_control::State> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 365}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::State& x);
     static void write(EncWork& w, const ::logos::runtime_control::State& x);
+};
+
+template <>
+struct Codec<::logos::runtime_control::Stop_module_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 371}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Stop_module_request& x);
 };
 
 template <>
@@ -3496,6 +4287,14 @@ struct Codec<::logos::runtime_control::Update_configuration_response_AR_Map_stat
 };
 
 template <>
+struct Codec<::logos::runtime_control::Update_permission_settings_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 413}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_request& x);
+    static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_request& x);
+};
+
+template <>
 struct Codec<::logos::runtime_control::Update_permission_settings_response> {
     static constexpr bool scalar = false;
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 418}; }
@@ -3518,6 +4317,18 @@ struct Codec<::logos::runtime_control::Update_permission_settings_response_AR_Ma
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_response_AR_Map_state_target& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_response_AR_Map_state_target& x);
 };
+
+inline void Codec<::logos::runtime_control::Apply_configuration_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Apply_configuration_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "expected_state_revision"), x.expected_state_revision);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Apply_configuration_request>::write(EncWork& w, const ::logos::runtime_control::Apply_configuration_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_state_revision", x.expected_state_revision);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
 
 inline void Codec<::logos::runtime_control::Apply_configuration_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Apply_configuration_response& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos_NS_runtime_control::document, 0, v)) {
@@ -3559,6 +4370,31 @@ inline void Codec<::logos::runtime_control::Apply_configuration_response_AR_Map_
     write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
 }
 
+inline void Codec<::logos::runtime_control::Close_route_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Close_route_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "reason")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.reason.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "route"), x.route);
+}
+
+inline void Codec<::logos::runtime_control::Close_route_request>::write(EncWork& w, const ::logos::runtime_control::Close_route_request& x) {
+    std::uint64_t n = 1;
+    if (x.reason) ++n;
+    w.w.map(n);
+    if (x.reason) write_field<::logos::sdk::gen::Tstr>(w, "reason", *x.reason);
+    write_field<::logos::sdk::gen::Tstr>(w, "route", x.route);
+}
+
+inline void Codec<::logos::runtime_control::Close_route_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Close_route_response& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "route"), x.route);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Route_state>>(w, *field(v, "state"), x.state);
+}
+
+inline void Codec<::logos::runtime_control::Close_route_response>::write(EncWork& w, const ::logos::runtime_control::Close_route_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Route_state>>(w, "state", x.state);
+    write_field<::logos::sdk::gen::Tstr>(w, "route", x.route);
+}
+
 inline void Codec<::logos::runtime_control::Configuration_state_changed_event>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Configuration_state_changed_event& x) {
     read_member<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state_summary>>(w, *field(v, "state"), x.state);
     read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
@@ -3569,6 +4405,18 @@ inline void Codec<::logos::runtime_control::Configuration_state_changed_event>::
     w.w.map(n);
     write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
     write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state_summary>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Create_module_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Create_module_request& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "request_key"), x.request_key);
+}
+
+inline void Codec<::logos::runtime_control::Create_module_request>::write(EncWork& w, const ::logos::runtime_control::Create_module_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "request_key", x.request_key);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
 }
 
 inline void Codec<::logos::runtime_control::Create_module_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Create_module_response& x) {
@@ -3609,6 +4457,28 @@ inline void Codec<::logos::runtime_control::Create_module_response_AR_Map_instan
     write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
 }
 
+inline void Codec<::logos::runtime_control::Describe_provider_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Describe_provider_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *field(v, "provider"), x.provider);
+}
+
+inline void Codec<::logos::runtime_control::Describe_provider_request>::write(EncWork& w, const ::logos::runtime_control::Describe_provider_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", x.provider);
+}
+
+inline void Codec<::logos::runtime_control::Describe_provider_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Describe_provider_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *field(v, "provider"), x.provider);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "surface"), x.surface);
+}
+
+inline void Codec<::logos::runtime_control::Describe_provider_response>::write(EncWork& w, const ::logos::runtime_control::Describe_provider_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", x.provider);
+    write_field<::logos::sdk::gen::Bstr>(w, "surface", x.surface);
+}
+
 inline void Codec<::logos::runtime_control::Error>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Error& x) {
     read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Error_code>>(w, *field(v, "code"), x.code);
     if (const ::logos::sdk::cbor::Value* f = field(v, "current_revision")) read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *f, x.current_revision.emplace());
@@ -3639,6 +4509,39 @@ inline void Codec<::logos::runtime_control::Error_code>::write(EncWork& w, const
         case ::logos::runtime_control::Error_code::Stale_revision: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[41].literal); break;
         default: break;
     }
+}
+
+inline void Codec<::logos::runtime_control::Establish_route_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Establish_route_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Route_access>>(w, *field(v, "access"), x.access);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_requirement_cardinality>>(w, *field(v, "cardinality"), x.cardinality);
+    read_member<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, *field(v, "contract"), x.contract);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "request_key"), x.request_key);
+}
+
+inline void Codec<::logos::runtime_control::Establish_route_request>::write(EncWork& w, const ::logos::runtime_control::Establish_route_request& x) {
+    std::uint64_t n = 4;
+    if (x.provider) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "request_key", x.request_key);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_requirement_cardinality>>(w, "cardinality", x.cardinality);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    write_field<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, "contract", x.contract);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Route_access>>(w, "access", x.access);
+}
+
+inline void Codec<::logos::runtime_control::Establish_route_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Establish_route_response& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_continuation>>>(w, *field(v, "continuations"), x.continuations);
+    read_member<::logos::sdk::gen::Bool>(w, *field(v, "partial"), x.partial);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>>(w, *field(v, "routes"), x.routes);
+}
+
+inline void Codec<::logos::runtime_control::Establish_route_response>::write(EncWork& w, const ::logos::runtime_control::Establish_route_response& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_continuation>>>(w, "continuations", x.continuations);
+    write_field<::logos::sdk::gen::Bool>(w, "partial", x.partial);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>>(w, "routes", x.routes);
 }
 
 inline void Codec<::logos::runtime_control::Execution_selection>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_selection& x) {
@@ -3817,6 +4720,86 @@ inline void Codec<::logos::runtime_control::Execution_state_changed_event>::writ
     write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
 }
 
+inline void Codec<::logos::runtime_control::Get_configuration_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_request>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state>>(w, *field(v, "state"), x.state);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_response>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+    write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_schema_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_schema_request>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_schema_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::module_configuration::Schema_binding>>(w, *field(v, "schema"), x.schema);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "state_revision"), x.state_revision);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_schema_response>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_response& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "state_revision", x.state_revision);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+    write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Schema_binding>>(w, "schema", x.schema);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_summary_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_summary_request>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_summary_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state_summary>>(w, *field(v, "state"), x.state);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_configuration_summary_response>::write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+    write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Configuration_state_summary>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_permissions_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_permissions_request>::write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
 inline void Codec<::logos::runtime_control::Get_execution_permissions_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos_NS_runtime_control::document, 26, v)) {
         case 0: ::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_permissions_response_AR_Unavailable>::read(w, v, x.arm.emplace<1>()); break;
@@ -3855,6 +4838,144 @@ inline void Codec<::logos::runtime_control::Get_execution_permissions_response_A
     w.w.map(n);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_setting>>>(w, "permissions", x.permissions);
     write_literal_field(w, "status", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[111].literal);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_request>::write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state>>(w, *field(v, "execution"), x.execution);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "failure")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.failure.emplace());
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_summary_response_Realization>>(w, *field(v, "realization"), x.realization);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "selection")) read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_selection>>(w, *f, x.selection.emplace());
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::State>>(w, *field(v, "state"), x.state);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_response>::write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response& x) {
+    std::uint64_t n = 4;
+    if (x.failure) ++n;
+    if (x.selection) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Get_execution_summary_response_Realization>>(w, "realization", x.realization);
+    if (x.selection) write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_selection>>(w, "selection", *x.selection);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state>>(w, "execution", x.execution);
+    if (x.failure) write_field<::logos::sdk::gen::Tstr>(w, "failure", *x.failure);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::State>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_response_Realization>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response_Realization& x) {
+    (void)w;
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos_NS_runtime_control::document, 29, v)) {
+        case 0: x = ::logos::runtime_control::Get_execution_summary_response_Realization::Absent; break;
+        case 1: x = ::logos::runtime_control::Get_execution_summary_response_Realization::Current; break;
+        case 2: x = ::logos::runtime_control::Get_execution_summary_response_Realization::Unknown; break;
+        default: break;
+    }
+}
+
+inline void Codec<::logos::runtime_control::Get_execution_summary_response_Realization>::write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response_Realization& x) {
+    switch (x) {
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Absent: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[118].literal); break;
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Current: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[119].literal); break;
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Unknown: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[120].literal); break;
+        default: break;
+    }
+}
+
+inline void Codec<::logos::runtime_control::Get_permission_settings_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_permission_settings_request>::write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_permission_settings_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_settings_state>>(w, *field(v, "state"), x.state);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Get_permission_settings_response>::write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_response& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_settings_state>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_readiness_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "instance")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.instance.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+}
+
+inline void Codec<::logos::runtime_control::Get_readiness_request>::write(EncWork& w, const ::logos::runtime_control::Get_readiness_request& x) {
+    std::uint64_t n = 1;
+    if (x.instance) ++n;
+    if (x.provider) ++n;
+    w.w.map(n);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.instance) write_field<::logos::sdk::gen::Tstr>(w, "instance", *x.instance);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
+}
+
+inline void Codec<::logos::runtime_control::Get_readiness_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_response& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "execution")) read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state>>(w, *f, x.execution.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "failure")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.failure.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "instance")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.instance.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "reason")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.reason.emplace());
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::State>>(w, *field(v, "state"), x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_readiness_response>::write(EncWork& w, const ::logos::runtime_control::Get_readiness_response& x) {
+    std::uint64_t n = 2;
+    if (x.execution) ++n;
+    if (x.failure) ++n;
+    if (x.instance) ++n;
+    if (x.provider) ++n;
+    if (x.reason) ++n;
+    w.w.map(n);
+    if (x.execution) write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_state>>(w, "execution", *x.execution);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.instance) write_field<::logos::sdk::gen::Tstr>(w, "instance", *x.instance);
+    if (x.failure) write_field<::logos::sdk::gen::Tstr>(w, "failure", *x.failure);
+    if (x.reason) write_field<::logos::sdk::gen::Tstr>(w, "reason", *x.reason);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::State>>(w, "state", x.state);
+}
+
+inline void Codec<::logos::runtime_control::Get_self_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::logos::runtime_control::Get_self_request>::write(EncWork& w, const ::logos::runtime_control::Get_self_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::logos::runtime_control::Get_self_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "consumer"), x.consumer);
+}
+
+inline void Codec<::logos::runtime_control::Get_self_response>::write(EncWork& w, const ::logos::runtime_control::Get_self_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "consumer", x.consumer);
 }
 
 inline void Codec<::logos::runtime_control::Inventory_changed_event>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Inventory_changed_event& x) {
@@ -3933,6 +5054,132 @@ inline void Codec<::logos::runtime_control::Invocation_descriptor_AR1>::write(En
     write_field<::logos::sdk::gen::Tstr>(w, "runtime", x.runtime);
     write_field<::logos::sdk::gen::BstrN<32>>(w, "ticket", x.ticket);
     write_literal_field(w, "kind", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[160].literal);
+}
+
+inline void Codec<::logos::runtime_control::List_modules_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.cursor.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "instance")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.instance.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "limit")) read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *f, x.limit.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "module")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.module.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_modules_request>::write(EncWork& w, const ::logos::runtime_control::List_modules_request& x) {
+    std::uint64_t n = 0;
+    if (x.cursor) ++n;
+    if (x.instance) ++n;
+    if (x.limit) ++n;
+    if (x.module) ++n;
+    w.w.map(n);
+    if (x.instance) write_field<::logos::sdk::gen::Tstr>(w, "instance", *x.instance);
+    if (x.module) write_field<::logos::sdk::gen::Tstr>(w, "module", *x.module);
+    if (x.cursor) write_field<::logos::sdk::gen::Tstr>(w, "cursor", *x.cursor);
+    if (x.limit) write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "limit", *x.limit);
+}
+
+inline void Codec<::logos::runtime_control::List_modules_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_response& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Module_record>>>(w, *field(v, "modules"), x.modules);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "next_cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.next_cursor.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_modules_response>::write(EncWork& w, const ::logos::runtime_control::List_modules_response& x) {
+    std::uint64_t n = 1;
+    if (x.next_cursor) ++n;
+    w.w.map(n);
+    if (x.next_cursor) write_field<::logos::sdk::gen::Tstr>(w, "next_cursor", *x.next_cursor);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Module_record>>>(w, "modules", x.modules);
+}
+
+inline void Codec<::logos::runtime_control::List_provider_exports_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.cursor.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "limit")) read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *f, x.limit.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "listener")) read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_address>>(w, *f, x.listener.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_provider_exports_request>::write(EncWork& w, const ::logos::runtime_control::List_provider_exports_request& x) {
+    std::uint64_t n = 0;
+    if (x.cursor) ++n;
+    if (x.limit) ++n;
+    if (x.listener) ++n;
+    if (x.provider) ++n;
+    w.w.map(n);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.listener) write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_address>>(w, "listener", *x.listener);
+    if (x.cursor) write_field<::logos::sdk::gen::Tstr>(w, "cursor", *x.cursor);
+    if (x.limit) write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "limit", *x.limit);
+}
+
+inline void Codec<::logos::runtime_control::List_provider_exports_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_response& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>>(w, *field(v, "exports"), x.exports);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "next_cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.next_cursor.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_provider_exports_response>::write(EncWork& w, const ::logos::runtime_control::List_provider_exports_response& x) {
+    std::uint64_t n = 1;
+    if (x.next_cursor) ++n;
+    w.w.map(n);
+    if (x.next_cursor) write_field<::logos::sdk::gen::Tstr>(w, "next_cursor", *x.next_cursor);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>>(w, "exports", x.exports);
+}
+
+inline void Codec<::logos::runtime_control::List_remote_listeners_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.cursor.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "limit")) read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *f, x.limit.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_remote_listeners_request>::write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_request& x) {
+    std::uint64_t n = 0;
+    if (x.cursor) ++n;
+    if (x.limit) ++n;
+    w.w.map(n);
+    if (x.cursor) write_field<::logos::sdk::gen::Tstr>(w, "cursor", *x.cursor);
+    if (x.limit) write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "limit", *x.limit);
+}
+
+inline void Codec<::logos::runtime_control::List_remote_listeners_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_response& x) {
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>>(w, *field(v, "listeners"), x.listeners);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "next_cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.next_cursor.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_remote_listeners_response>::write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_response& x) {
+    std::uint64_t n = 1;
+    if (x.next_cursor) ++n;
+    w.w.map(n);
+    if (x.next_cursor) write_field<::logos::sdk::gen::Tstr>(w, "next_cursor", *x.next_cursor);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>>(w, "listeners", x.listeners);
+}
+
+inline void Codec<::logos::runtime_control::List_routes_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.cursor.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "limit")) read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *f, x.limit.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "module")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.module.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+}
+
+inline void Codec<::logos::runtime_control::List_routes_request>::write(EncWork& w, const ::logos::runtime_control::List_routes_request& x) {
+    std::uint64_t n = 0;
+    if (x.cursor) ++n;
+    if (x.limit) ++n;
+    if (x.module) ++n;
+    if (x.provider) ++n;
+    w.w.map(n);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.module) write_field<::logos::sdk::gen::Tstr>(w, "module", *x.module);
+    if (x.cursor) write_field<::logos::sdk::gen::Tstr>(w, "cursor", *x.cursor);
+    if (x.limit) write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "limit", *x.limit);
+}
+
+inline void Codec<::logos::runtime_control::List_routes_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_response& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "next_cursor")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.next_cursor.emplace());
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>>(w, *field(v, "routes"), x.routes);
+}
+
+inline void Codec<::logos::runtime_control::List_routes_response>::write(EncWork& w, const ::logos::runtime_control::List_routes_response& x) {
+    std::uint64_t n = 1;
+    if (x.next_cursor) ++n;
+    w.w.map(n);
+    if (x.next_cursor) write_field<::logos::sdk::gen::Tstr>(w, "next_cursor", *x.next_cursor);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>>(w, "routes", x.routes);
 }
 
 inline void Codec<::logos::runtime_control::Mode>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Mode& x) {
@@ -4137,6 +5384,20 @@ inline void Codec<::logos::runtime_control::Quic_runtime_address>::write(EncWork
     if (x.alpn) write_field<::logos::sdk::gen::Tstr>(w, "alpn", *x.alpn);
 }
 
+inline void Codec<::logos::runtime_control::Recover_module_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "expected_execution_revision"), x.expected_execution_revision);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "instance"), x.instance);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+}
+
+inline void Codec<::logos::runtime_control::Recover_module_request>::write(EncWork& w, const ::logos::runtime_control::Recover_module_request& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_execution_revision", x.expected_execution_revision);
+    write_field<::logos::sdk::gen::Tstr>(w, "instance", x.instance);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
+}
+
 inline void Codec<::logos::runtime_control::Recover_module_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_response& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos_NS_runtime_control::document, 52, v)) {
         case 0: ::logos::sdk::gen::Ref<::logos::runtime_control::Recover_module_response_AR_Map_error>::read(w, v, x.arm.emplace<0>()); break;
@@ -4221,6 +5482,63 @@ inline void Codec<::logos::runtime_control::Remote_provider_target>::write(EncWo
     if (x.provider) write_field<::logos::sdk::gen::Tstr>(w, "provider", *x.provider);
     write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Runtime_endpoint>>(w, "runtime", x.runtime);
     if (x.module) write_field<::logos::sdk::gen::Tstr>(w, "module", *x.module);
+}
+
+inline void Codec<::logos::runtime_control::Renew_route_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_request& x) {
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "request_key"), x.request_key);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "route"), x.route);
+}
+
+inline void Codec<::logos::runtime_control::Renew_route_request>::write(EncWork& w, const ::logos::runtime_control::Renew_route_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "request_key", x.request_key);
+    write_field<::logos::sdk::gen::Tstr>(w, "route", x.route);
+}
+
+inline void Codec<::logos::runtime_control::Renew_route_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>(w, *field(v, "route"), x.route);
+}
+
+inline void Codec<::logos::runtime_control::Renew_route_response>::write(EncWork& w, const ::logos::runtime_control::Renew_route_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Route_record>>(w, "route", x.route);
+}
+
+inline void Codec<::logos::runtime_control::Report_failure_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "reason")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.reason.emplace());
+}
+
+inline void Codec<::logos::runtime_control::Report_failure_request>::write(EncWork& w, const ::logos::runtime_control::Report_failure_request& x) {
+    std::uint64_t n = 0;
+    if (x.reason) ++n;
+    w.w.map(n);
+    if (x.reason) write_field<::logos::sdk::gen::Tstr>(w, "reason", *x.reason);
+}
+
+inline void Codec<::logos::runtime_control::Report_failure_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::logos::runtime_control::Report_failure_response>::write(EncWork& w, const ::logos::runtime_control::Report_failure_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::logos::runtime_control::Retire_module_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "expected_execution_revision"), x.expected_execution_revision);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Retire_module_request>::write(EncWork& w, const ::logos::runtime_control::Retire_module_request& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_execution_revision", x.expected_execution_revision);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
 }
 
 inline void Codec<::logos::runtime_control::Retire_module_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_response& x) {
@@ -4418,6 +5736,89 @@ inline void Codec<::logos::runtime_control::Runtime_endpoint>::write(EncWork& w,
     write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Runtime_address>>(w, "address", x.address);
 }
 
+inline void Codec<::logos::runtime_control::Set_provider_export_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>(w, *field(v, "export"), x.export_);
+}
+
+inline void Codec<::logos::runtime_control::Set_provider_export_request>::write(EncWork& w, const ::logos::runtime_control::Set_provider_export_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>(w, "export", x.export_);
+}
+
+inline void Codec<::logos::runtime_control::Set_provider_export_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>(w, *field(v, "export"), x.export_);
+}
+
+inline void Codec<::logos::runtime_control::Set_provider_export_response>::write(EncWork& w, const ::logos::runtime_control::Set_provider_export_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Provider_export_record>>(w, "export", x.export_);
+}
+
+inline void Codec<::logos::runtime_control::Set_remote_listener_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_request& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>(w, *field(v, "listener"), x.listener);
+}
+
+inline void Codec<::logos::runtime_control::Set_remote_listener_request>::write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_request& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>(w, "listener", x.listener);
+}
+
+inline void Codec<::logos::runtime_control::Set_remote_listener_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_response& x) {
+    read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>(w, *field(v, "listener"), x.listener);
+}
+
+inline void Codec<::logos::runtime_control::Set_remote_listener_response>::write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_record>>(w, "listener", x.listener);
+}
+
+inline void Codec<::logos::runtime_control::Shutdown_runtime_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::logos::runtime_control::Shutdown_runtime_request>::write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::logos::runtime_control::Shutdown_runtime_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::logos::runtime_control::Shutdown_runtime_response>::write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::logos::runtime_control::Start_module_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "expected_execution_revision")) read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *f, x.expected_execution_revision.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "instance")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.instance.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+}
+
+inline void Codec<::logos::runtime_control::Start_module_request>::write(EncWork& w, const ::logos::runtime_control::Start_module_request& x) {
+    std::uint64_t n = 1;
+    if (x.expected_execution_revision) ++n;
+    if (x.instance) ++n;
+    if (x.provider) ++n;
+    w.w.map(n);
+    if (x.expected_execution_revision) write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_execution_revision", *x.expected_execution_revision);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.instance) write_field<::logos::sdk::gen::Tstr>(w, "instance", *x.instance);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
+}
+
 inline void Codec<::logos::runtime_control::Start_module_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_response& x) {
     switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_logos_NS_runtime_control::document, 72, v)) {
         case 0: ::logos::sdk::gen::Ref<::logos::runtime_control::Start_module_response_AR_Map_error>::read(w, v, x.arm.emplace<0>()); break;
@@ -4483,6 +5884,25 @@ inline void Codec<::logos::runtime_control::State>::write(EncWork& w, const ::lo
         case ::logos::runtime_control::State::Unloaded: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[370].literal); break;
         default: break;
     }
+}
+
+inline void Codec<::logos::runtime_control::Stop_module_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "expected_execution_revision")) read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *f, x.expected_execution_revision.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "instance")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.instance.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "module"), x.module);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "provider")) read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, *f, x.provider.emplace());
+}
+
+inline void Codec<::logos::runtime_control::Stop_module_request>::write(EncWork& w, const ::logos::runtime_control::Stop_module_request& x) {
+    std::uint64_t n = 1;
+    if (x.expected_execution_revision) ++n;
+    if (x.instance) ++n;
+    if (x.provider) ++n;
+    w.w.map(n);
+    if (x.expected_execution_revision) write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_execution_revision", *x.expected_execution_revision);
+    if (x.provider) write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_provider_address>>(w, "provider", *x.provider);
+    if (x.instance) write_field<::logos::sdk::gen::Tstr>(w, "instance", *x.instance);
+    write_field<::logos::sdk::gen::Tstr>(w, "module", x.module);
 }
 
 inline void Codec<::logos::runtime_control::Stop_module_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_response& x) {
@@ -4649,6 +6069,20 @@ inline void Codec<::logos::runtime_control::Update_configuration_response_AR_Map
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "state_revision", x.state_revision);
     write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
     if (x.staged) write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Value_record>>(w, "staged", *x.staged);
+}
+
+inline void Codec<::logos::runtime_control::Update_permission_settings_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_request& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "expected_revision"), x.expected_revision);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_setting>>>(w, *field(v, "permissions"), x.permissions);
+    read_member<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, *field(v, "target"), x.target);
+}
+
+inline void Codec<::logos::runtime_control::Update_permission_settings_request>::write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_request& x) {
+    std::uint64_t n = 3;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_revision", x.expected_revision);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_setting>>>(w, "permissions", x.permissions);
+    write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
 }
 
 inline void Codec<::logos::runtime_control::Update_permission_settings_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_response& x) {

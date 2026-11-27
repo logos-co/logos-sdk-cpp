@@ -54,6 +54,8 @@ enum class Sign_KIND : std::uint32_t {
 struct Flag;
 struct Flag_AR_False;
 struct Flag_AR_True;
+struct Mark_request;
+struct Mark_response;
 struct Sign;
 struct Sign_AR_Neg1;
 struct Sign_AR_Num1;
@@ -97,6 +99,19 @@ struct Sign {
     std::variant<::coverage::Sign_AR_Neg1, ::coverage::Sign_AR_Num1> arm;
     Sign_KIND kind() const noexcept { return static_cast<Sign_KIND>(arm.index()); }
     friend bool operator==(const Sign&, const Sign&) = default;
+};
+
+struct Mark_request {
+    ::coverage::Flag flag;
+    ::coverage::Level level{};
+    ::coverage::Sign sign;
+    ::coverage::Widths widths;
+    friend bool operator==(const Mark_request&, const Mark_request&) = default;
+};
+
+struct Mark_response {
+    bool accepted{};
+    friend bool operator==(const Mark_response&, const Mark_response&) = default;
 };
 
 }  // namespace coverage
@@ -243,6 +258,8 @@ inline constexpr ::logos::sdk::schema::Document document{
 namespace coder {
 using Flag = ::logos::sdk::gen::Ref<::coverage::Flag>;
 using Level = ::logos::sdk::gen::Ref<::coverage::Level>;
+using Mark_request = ::logos::sdk::gen::Ref<::coverage::Mark_request>;
+using Mark_response = ::logos::sdk::gen::Ref<::coverage::Mark_response>;
 using Sign = ::logos::sdk::gen::Ref<::coverage::Sign>;
 using Widths = ::logos::sdk::gen::Ref<::coverage::Widths>;
 }  // namespace coder
@@ -253,6 +270,8 @@ void for_each_declaration(F&& f) {
     (void)f;
     f.template operator()<coder::Flag>(0u);
     f.template operator()<coder::Level>(1u);
+    f.template operator()<coder::Mark_request>(3u);
+    f.template operator()<coder::Mark_response>(4u);
     f.template operator()<coder::Sign>(5u);
     f.template operator()<coder::Widths>(6u);
 }
@@ -291,6 +310,22 @@ struct Codec<::coverage::Level> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_coverage::document, 7}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Level& x);
     static void write(EncWork& w, const ::coverage::Level& x);
+};
+
+template <>
+struct Codec<::coverage::Mark_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_coverage::document, 11}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Mark_request& x);
+    static void write(EncWork& w, const ::coverage::Mark_request& x);
+};
+
+template <>
+struct Codec<::coverage::Mark_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_coverage::document, 16}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Mark_response& x);
+    static void write(EncWork& w, const ::coverage::Mark_response& x);
 };
 
 template <>
@@ -380,6 +415,32 @@ inline void Codec<::coverage::Level>::write(EncWork& w, const ::coverage::Level&
         case ::coverage::Level::Num0: write_literal(w, ::logos::sdk::gen::doc_coverage::nodes[10].literal); break;
         default: break;
     }
+}
+
+inline void Codec<::coverage::Mark_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Mark_request& x) {
+    read_member<::logos::sdk::gen::Ref<::coverage::Flag>>(w, *field(v, "flag"), x.flag);
+    read_member<::logos::sdk::gen::Ref<::coverage::Level>>(w, *field(v, "level"), x.level);
+    read_member<::logos::sdk::gen::Ref<::coverage::Sign>>(w, *field(v, "sign"), x.sign);
+    read_member<::logos::sdk::gen::Ref<::coverage::Widths>>(w, *field(v, "widths"), x.widths);
+}
+
+inline void Codec<::coverage::Mark_request>::write(EncWork& w, const ::coverage::Mark_request& x) {
+    std::uint64_t n = 4;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Ref<::coverage::Widths>>(w, "widths", x.widths);
+    write_field<::logos::sdk::gen::Ref<::coverage::Level>>(w, "level", x.level);
+    write_field<::logos::sdk::gen::Ref<::coverage::Sign>>(w, "sign", x.sign);
+    write_field<::logos::sdk::gen::Ref<::coverage::Flag>>(w, "flag", x.flag);
+}
+
+inline void Codec<::coverage::Mark_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Mark_response& x) {
+    read_member<::logos::sdk::gen::Bool>(w, *field(v, "accepted"), x.accepted);
+}
+
+inline void Codec<::coverage::Mark_response>::write(EncWork& w, const ::coverage::Mark_response& x) {
+    std::uint64_t n = 1;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Bool>(w, "accepted", x.accepted);
 }
 
 inline void Codec<::coverage::Sign>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::coverage::Sign& x) {

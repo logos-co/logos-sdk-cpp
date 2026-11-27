@@ -50,6 +50,16 @@ enum class Pick_response_KIND : std::uint32_t {
     False = 0,
     True = 1,
 };
+enum class Reflect_request_G_KIND : std::uint32_t {
+    Tuple1 = 0,
+    Tuple2 = 1,
+    shapes_Value = 2,
+};
+enum class Reflect_response_G_KIND : std::uint32_t {
+    Tuple1 = 0,
+    Tuple2 = 1,
+    shapes_Value = 2,
+};
 enum class Value_KIND : std::uint32_t {
     Bool = 0,
     Tstr = 1,
@@ -65,6 +75,20 @@ struct Pick_request_AR_Name;
 struct Pick_response;
 struct Pick_response_AR_False;
 struct Pick_response_AR_True;
+struct Ping_request;
+struct Ping_response;
+struct Reflect_request;
+struct Reflect_request_F_LI;
+struct Reflect_request_G;
+struct Reflect_request_G_AR_Tuple1;
+struct Reflect_request_G_AR_Tuple2;
+struct Reflect_request_V;
+struct Reflect_response;
+struct Reflect_response_F_LI;
+struct Reflect_response_G;
+struct Reflect_response_G_AR_Tuple1;
+struct Reflect_response_G_AR_Tuple2;
+struct Reflect_response_V;
 struct Tree;
 struct Value;
 
@@ -105,6 +129,52 @@ struct Pick_response_AR_False {
     friend bool operator==(const Pick_response_AR_False&, const Pick_response_AR_False&) = default;
 };
 
+struct Reflect_request_F_LI {
+    std::uint64_t item_0{};
+    std::string item_1;
+    friend bool operator==(const Reflect_request_F_LI&, const Reflect_request_F_LI&) = default;
+};
+
+struct Reflect_request_G_AR_Tuple1 {
+    std::uint64_t item_0{};
+    friend bool operator==(const Reflect_request_G_AR_Tuple1&, const Reflect_request_G_AR_Tuple1&) = default;
+};
+
+struct Reflect_request_G_AR_Tuple2 {
+    std::uint64_t item_0{};
+    std::uint64_t item_1{};
+    friend bool operator==(const Reflect_request_G_AR_Tuple2&, const Reflect_request_G_AR_Tuple2&) = default;
+};
+
+struct Reflect_request_V {
+    bool w{};
+    std::optional<std::string> x;
+    friend bool operator==(const Reflect_request_V&, const Reflect_request_V&) = default;
+};
+
+struct Reflect_response_F_LI {
+    std::uint64_t item_0{};
+    std::string item_1;
+    friend bool operator==(const Reflect_response_F_LI&, const Reflect_response_F_LI&) = default;
+};
+
+struct Reflect_response_G_AR_Tuple1 {
+    std::uint64_t item_0{};
+    friend bool operator==(const Reflect_response_G_AR_Tuple1&, const Reflect_response_G_AR_Tuple1&) = default;
+};
+
+struct Reflect_response_G_AR_Tuple2 {
+    std::uint64_t item_0{};
+    std::uint64_t item_1{};
+    friend bool operator==(const Reflect_response_G_AR_Tuple2&, const Reflect_response_G_AR_Tuple2&) = default;
+};
+
+struct Reflect_response_V {
+    bool w{};
+    std::optional<std::string> x;
+    friend bool operator==(const Reflect_response_V&, const Reflect_response_V&) = default;
+};
+
 struct Value {
     std::variant<bool, std::string, std::uint64_t> arm;
     Value_KIND kind() const noexcept { return static_cast<Value_KIND>(arm.index()); }
@@ -121,6 +191,18 @@ struct Pick_request {
     std::variant<::shapes::Pick_request_AR_Id, ::shapes::Pick_request_AR_Name> arm;
     Pick_request_KIND kind() const noexcept { return static_cast<Pick_request_KIND>(arm.index()); }
     friend bool operator==(const Pick_request&, const Pick_request&) = default;
+};
+
+struct Reflect_request_G {
+    std::variant<::shapes::Reflect_request_G_AR_Tuple1, ::shapes::Reflect_request_G_AR_Tuple2, ::shapes::Value> arm;
+    Reflect_request_G_KIND kind() const noexcept { return static_cast<Reflect_request_G_KIND>(arm.index()); }
+    friend bool operator==(const Reflect_request_G&, const Reflect_request_G&) = default;
+};
+
+struct Reflect_response_G {
+    std::variant<::shapes::Reflect_response_G_AR_Tuple1, ::shapes::Reflect_response_G_AR_Tuple2, ::shapes::Value> arm;
+    Reflect_response_G_KIND kind() const noexcept { return static_cast<Reflect_response_G_KIND>(arm.index()); }
+    friend bool operator==(const Reflect_response_G&, const Reflect_response_G&) = default;
 };
 
 struct Tree {
@@ -140,6 +222,70 @@ struct Pick_response {
     std::variant<::shapes::Pick_response_AR_False, ::shapes::Pick_response_AR_True> arm;
     Pick_response_KIND kind() const noexcept { return static_cast<Pick_response_KIND>(arm.index()); }
     friend bool operator==(const Pick_response&, const Pick_response&) = default;
+};
+
+struct Ping_request {
+    friend bool operator==(const Ping_request&, const Ping_request&) = default;
+};
+
+struct Ping_response {
+    friend bool operator==(const Ping_response&, const Ping_response&) = default;
+};
+
+struct Reflect_request {
+    std::int64_t b{};
+    std::string c;
+    std::array<std::uint8_t, 32> d{};
+    std::vector<std::array<std::uint8_t, 4>> e;
+    std::vector<::shapes::Reflect_request_F_LI> f;
+    ::shapes::Reflect_request_G g;
+    bool has_h = false;
+    std::uint64_t h_0{};
+    std::vector<std::uint8_t> h_1;
+    ::logos::schema_commitment i{};
+    std::tuple<> j;
+    std::array<std::uint8_t, 0> l{};
+    std::int8_t m{};
+    std::uint16_t n{};
+    ::shapes::Counter o{};
+    ::logos::sdk::ErrorCode p{};
+    std::optional<::logos::error_detail> q;
+    ::shapes::Names r;
+    std::vector<std::uint8_t> s;
+    std::vector<::shapes::Entry> t;
+    ::shapes::Tree u;
+    ::shapes::Reflect_request_V v;
+    ::shapes::Blob y;
+    ::shapes::Digest z{};
+    friend bool operator==(const Reflect_request&, const Reflect_request&) = default;
+};
+
+struct Reflect_response {
+    std::int64_t b{};
+    std::string c;
+    std::array<std::uint8_t, 32> d{};
+    std::vector<std::array<std::uint8_t, 4>> e;
+    std::vector<::shapes::Reflect_response_F_LI> f;
+    ::shapes::Reflect_response_G g;
+    bool has_h = false;
+    std::uint64_t h_0{};
+    std::vector<std::uint8_t> h_1;
+    ::logos::schema_commitment i{};
+    std::tuple<> j;
+    std::array<std::uint8_t, 0> l{};
+    std::int8_t m{};
+    std::uint16_t n{};
+    ::shapes::Counter o{};
+    ::logos::sdk::ErrorCode p{};
+    std::optional<::logos::error_detail> q;
+    ::shapes::Names r;
+    std::vector<std::uint8_t> s;
+    std::vector<::shapes::Entry> t;
+    ::shapes::Tree u;
+    ::shapes::Reflect_response_V v;
+    ::shapes::Blob y;
+    ::shapes::Digest z{};
+    friend bool operator==(const Reflect_response&, const Reflect_response&) = default;
 };
 
 }  // namespace shapes
@@ -569,6 +715,10 @@ using Names = ::logos::sdk::gen::List<::logos::sdk::gen::Tstr>;
 using Pair = ::logos::sdk::gen::Ref<::shapes::Pair>;
 using Pick_request = ::logos::sdk::gen::Ref<::shapes::Pick_request>;
 using Pick_response = ::logos::sdk::gen::Ref<::shapes::Pick_response>;
+using Ping_request = ::logos::sdk::gen::Ref<::shapes::Ping_request>;
+using Ping_response = ::logos::sdk::gen::Ref<::shapes::Ping_response>;
+using Reflect_request = ::logos::sdk::gen::Ref<::shapes::Reflect_request>;
+using Reflect_response = ::logos::sdk::gen::Ref<::shapes::Reflect_response>;
 using Tree = ::logos::sdk::gen::Ref<::shapes::Tree>;
 using Value = ::logos::sdk::gen::Ref<::shapes::Value>;
 }  // namespace coder
@@ -585,6 +735,10 @@ void for_each_declaration(F&& f) {
     f.template operator()<coder::Pair>(6u);
     f.template operator()<coder::Pick_request>(8u);
     f.template operator()<coder::Pick_response>(9u);
+    f.template operator()<coder::Ping_request>(11u);
+    f.template operator()<coder::Ping_response>(12u);
+    f.template operator()<coder::Reflect_request>(14u);
+    f.template operator()<coder::Reflect_response>(15u);
     f.template operator()<coder::Tree>(16u);
     f.template operator()<coder::Value>(17u);
 }
@@ -671,6 +825,118 @@ struct Codec<::shapes::Pick_response_AR_True> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 28}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Pick_response_AR_True& x);
     static void write(EncWork& w, const ::shapes::Pick_response_AR_True& x);
+};
+
+template <>
+struct Codec<::shapes::Ping_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 31}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Ping_request& x);
+    static void write(EncWork& w, const ::shapes::Ping_request& x);
+};
+
+template <>
+struct Codec<::shapes::Ping_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 32}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Ping_response& x);
+    static void write(EncWork& w, const ::shapes::Ping_response& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 33}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request_F_LI> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 41}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_F_LI& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request_F_LI& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request_G> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 44}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request_G& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request_G_AR_Tuple1> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 45}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G_AR_Tuple1& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request_G_AR_Tuple1& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request_G_AR_Tuple2> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 47}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G_AR_Tuple2& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request_G_AR_Tuple2& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_request_V> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 67}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_V& x);
+    static void write(EncWork& w, const ::shapes::Reflect_request_V& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 72}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response_F_LI> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 80}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_F_LI& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response_F_LI& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response_G> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 83}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response_G& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response_G_AR_Tuple1> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 84}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G_AR_Tuple1& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response_G_AR_Tuple1& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response_G_AR_Tuple2> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 86}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G_AR_Tuple2& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response_G_AR_Tuple2& x);
+};
+
+template <>
+struct Codec<::shapes::Reflect_response_V> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_shapes::document, 106}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_V& x);
+    static void write(EncWork& w, const ::shapes::Reflect_response_V& x);
 };
 
 template <>
@@ -816,6 +1082,280 @@ inline void Codec<::shapes::Pick_response_AR_True>::write(EncWork& w, const ::sh
     w.w.map(n);
     write_literal_field(w, "found", ::logos::sdk::gen::doc_shapes::nodes[30].literal);
     write_field<::logos::sdk::gen::Ref<::shapes::Entry>>(w, "entry", x.entry);
+}
+
+inline void Codec<::shapes::Ping_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Ping_request& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::shapes::Ping_request>::write(EncWork& w, const ::shapes::Ping_request& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::shapes::Ping_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Ping_response& x) {
+    (void)w;
+    (void)v;
+    (void)x;
+}
+
+inline void Codec<::shapes::Ping_response>::write(EncWork& w, const ::shapes::Ping_response& x) {
+    (void)x;
+    std::uint64_t n = 0;
+    w.w.map(n);
+}
+
+inline void Codec<::shapes::Reflect_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request& x) {
+    read_member<::logos::sdk::gen::Int<std::int64_t>>(w, *field(v, "b"), x.b);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "c"), x.c);
+    read_member<::logos::sdk::gen::BstrN<32>>(w, *field(v, "d"), x.d);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::BstrN<4>>>(w, *field(v, "e"), x.e);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Reflect_request_F_LI>>>(w, *field(v, "f"), x.f);
+    read_member<::logos::sdk::gen::Ref<::shapes::Reflect_request_G>>(w, *field(v, "g"), x.g);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "h")) {
+        x.has_h = true;
+        read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, (*f).items()[0], x.h_0);
+        read_member<::logos::sdk::gen::Bstr>(w, (*f).items()[1], x.h_1);
+    }
+    read_member<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, *field(v, "i"), x.i);
+    read_member<::logos::sdk::gen::EmptyTuple>(w, *field(v, "j"), x.j);
+    read_member<::logos::sdk::gen::BstrN<0>>(w, *field(v, "l"), x.l);
+    read_member<::logos::sdk::gen::Int<std::int8_t>>(w, *field(v, "m"), x.m);
+    read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *field(v, "n"), x.n);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "o"), x.o);
+    read_member<::logos::sdk::gen::Ref<::logos::sdk::ErrorCode>>(w, *field(v, "p"), x.p);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "q")) read_member<::logos::sdk::gen::doc_logos::coder::error_detail>(w, *f, x.q.emplace());
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, *field(v, "r"), x.r);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "s"), x.s);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Entry>>>(w, *field(v, "t"), x.t);
+    read_member<::logos::sdk::gen::Ref<::shapes::Tree>>(w, *field(v, "u"), x.u);
+    read_member<::logos::sdk::gen::Ref<::shapes::Reflect_request_V>>(w, *field(v, "v"), x.v);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "y"), x.y);
+    read_member<::logos::sdk::gen::BstrN<4>>(w, *field(v, "z"), x.z);
+}
+
+inline void Codec<::shapes::Reflect_request>::write(EncWork& w, const ::shapes::Reflect_request& x) {
+    std::uint64_t n = 21;
+    if (x.has_h) ++n;
+    if (x.q) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::BstrN<4>>(w, "z", x.z);
+    write_field<::logos::sdk::gen::Bstr>(w, "y", x.y);
+    write_field<::logos::sdk::gen::Ref<::shapes::Reflect_request_V>>(w, "v", x.v);
+    write_field<::logos::sdk::gen::Ref<::shapes::Tree>>(w, "u", x.u);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Entry>>>(w, "t", x.t);
+    write_field<::logos::sdk::gen::Bstr>(w, "s", x.s);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, "r", x.r);
+    if (x.q) write_field<::logos::sdk::gen::doc_logos::coder::error_detail>(w, "q", *x.q);
+    write_field<::logos::sdk::gen::Ref<::logos::sdk::ErrorCode>>(w, "p", x.p);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "o", x.o);
+    write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "n", x.n);
+    write_field<::logos::sdk::gen::Int<std::int8_t>>(w, "m", x.m);
+    write_field<::logos::sdk::gen::BstrN<0>>(w, "l", x.l);
+    write_field<::logos::sdk::gen::EmptyTuple>(w, "j", x.j);
+    write_field<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, "i", x.i);
+    if (x.has_h) {
+        write_member<::logos::sdk::gen::Bstr>(w, x.h_1);
+        write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.h_0);
+        write_tuple_field<2>(w, "h");
+    }
+    write_field<::logos::sdk::gen::Ref<::shapes::Reflect_request_G>>(w, "g", x.g);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Reflect_request_F_LI>>>(w, "f", x.f);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::BstrN<4>>>(w, "e", x.e);
+    write_field<::logos::sdk::gen::BstrN<32>>(w, "d", x.d);
+    write_field<::logos::sdk::gen::Tstr>(w, "c", x.c);
+    write_field<::logos::sdk::gen::Int<std::int64_t>>(w, "b", x.b);
+    write_literal_field(w, "a", ::logos::sdk::gen::doc_shapes::nodes[34].literal);
+}
+
+inline void Codec<::shapes::Reflect_request_F_LI>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_F_LI& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+    read_member<::logos::sdk::gen::Tstr>(w, v.items()[1], x.item_1);
+}
+
+inline void Codec<::shapes::Reflect_request_F_LI>::write(EncWork& w, const ::shapes::Reflect_request_F_LI& x) {
+    w.w.array(2);
+    write_member<::logos::sdk::gen::Tstr>(w, x.item_1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_request_G>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G& x) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_shapes::document, 9, v)) {
+        case 0: ::logos::sdk::gen::Ref<::shapes::Reflect_request_G_AR_Tuple1>::read(w, v, x.arm.emplace<0>()); break;
+        case 1: ::logos::sdk::gen::Ref<::shapes::Reflect_request_G_AR_Tuple2>::read(w, v, x.arm.emplace<1>()); break;
+        case 2: ::logos::sdk::gen::Ref<::shapes::Value>::read(w, v, x.arm.emplace<2>()); break;
+        default: break;
+    }
+}
+
+inline void Codec<::shapes::Reflect_request_G>::write(EncWork& w, const ::shapes::Reflect_request_G& x) {
+    switch (x.arm.index()) {
+        case 0: ::logos::sdk::gen::Ref<::shapes::Reflect_request_G_AR_Tuple1>::write(w, std::get<0>(x.arm)); break;
+        case 1: ::logos::sdk::gen::Ref<::shapes::Reflect_request_G_AR_Tuple2>::write(w, std::get<1>(x.arm)); break;
+        case 2: ::logos::sdk::gen::Ref<::shapes::Value>::write(w, std::get<2>(x.arm)); break;
+        default: break;
+    }
+}
+
+inline void Codec<::shapes::Reflect_request_G_AR_Tuple1>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G_AR_Tuple1& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_request_G_AR_Tuple1>::write(EncWork& w, const ::shapes::Reflect_request_G_AR_Tuple1& x) {
+    w.w.array(1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_request_G_AR_Tuple2>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_G_AR_Tuple2& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[1], x.item_1);
+}
+
+inline void Codec<::shapes::Reflect_request_G_AR_Tuple2>::write(EncWork& w, const ::shapes::Reflect_request_G_AR_Tuple2& x) {
+    w.w.array(2);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_request_V>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_request_V& x) {
+    read_member<::logos::sdk::gen::Bool>(w, *field(v, "w"), x.w);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "x")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.x.emplace());
+}
+
+inline void Codec<::shapes::Reflect_request_V>::write(EncWork& w, const ::shapes::Reflect_request_V& x) {
+    std::uint64_t n = 1;
+    if (x.x) ++n;
+    w.w.map(n);
+    if (x.x) write_field<::logos::sdk::gen::Tstr>(w, "x", *x.x);
+    write_field<::logos::sdk::gen::Bool>(w, "w", x.w);
+}
+
+inline void Codec<::shapes::Reflect_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response& x) {
+    read_member<::logos::sdk::gen::Int<std::int64_t>>(w, *field(v, "b"), x.b);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "c"), x.c);
+    read_member<::logos::sdk::gen::BstrN<32>>(w, *field(v, "d"), x.d);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::BstrN<4>>>(w, *field(v, "e"), x.e);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Reflect_response_F_LI>>>(w, *field(v, "f"), x.f);
+    read_member<::logos::sdk::gen::Ref<::shapes::Reflect_response_G>>(w, *field(v, "g"), x.g);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "h")) {
+        x.has_h = true;
+        read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, (*f).items()[0], x.h_0);
+        read_member<::logos::sdk::gen::Bstr>(w, (*f).items()[1], x.h_1);
+    }
+    read_member<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, *field(v, "i"), x.i);
+    read_member<::logos::sdk::gen::EmptyTuple>(w, *field(v, "j"), x.j);
+    read_member<::logos::sdk::gen::BstrN<0>>(w, *field(v, "l"), x.l);
+    read_member<::logos::sdk::gen::Int<std::int8_t>>(w, *field(v, "m"), x.m);
+    read_member<::logos::sdk::gen::Uint<std::uint16_t>>(w, *field(v, "n"), x.n);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "o"), x.o);
+    read_member<::logos::sdk::gen::Ref<::logos::sdk::ErrorCode>>(w, *field(v, "p"), x.p);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "q")) read_member<::logos::sdk::gen::doc_logos::coder::error_detail>(w, *f, x.q.emplace());
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, *field(v, "r"), x.r);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "s"), x.s);
+    read_member<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Entry>>>(w, *field(v, "t"), x.t);
+    read_member<::logos::sdk::gen::Ref<::shapes::Tree>>(w, *field(v, "u"), x.u);
+    read_member<::logos::sdk::gen::Ref<::shapes::Reflect_response_V>>(w, *field(v, "v"), x.v);
+    read_member<::logos::sdk::gen::Bstr>(w, *field(v, "y"), x.y);
+    read_member<::logos::sdk::gen::BstrN<4>>(w, *field(v, "z"), x.z);
+}
+
+inline void Codec<::shapes::Reflect_response>::write(EncWork& w, const ::shapes::Reflect_response& x) {
+    std::uint64_t n = 21;
+    if (x.has_h) ++n;
+    if (x.q) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::BstrN<4>>(w, "z", x.z);
+    write_field<::logos::sdk::gen::Bstr>(w, "y", x.y);
+    write_field<::logos::sdk::gen::Ref<::shapes::Reflect_response_V>>(w, "v", x.v);
+    write_field<::logos::sdk::gen::Ref<::shapes::Tree>>(w, "u", x.u);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Entry>>>(w, "t", x.t);
+    write_field<::logos::sdk::gen::Bstr>(w, "s", x.s);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, "r", x.r);
+    if (x.q) write_field<::logos::sdk::gen::doc_logos::coder::error_detail>(w, "q", *x.q);
+    write_field<::logos::sdk::gen::Ref<::logos::sdk::ErrorCode>>(w, "p", x.p);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "o", x.o);
+    write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "n", x.n);
+    write_field<::logos::sdk::gen::Int<std::int8_t>>(w, "m", x.m);
+    write_field<::logos::sdk::gen::BstrN<0>>(w, "l", x.l);
+    write_field<::logos::sdk::gen::EmptyTuple>(w, "j", x.j);
+    write_field<::logos::sdk::gen::doc_logos::coder::schema_commitment>(w, "i", x.i);
+    if (x.has_h) {
+        write_member<::logos::sdk::gen::Bstr>(w, x.h_1);
+        write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.h_0);
+        write_tuple_field<2>(w, "h");
+    }
+    write_field<::logos::sdk::gen::Ref<::shapes::Reflect_response_G>>(w, "g", x.g);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::shapes::Reflect_response_F_LI>>>(w, "f", x.f);
+    write_field<::logos::sdk::gen::List<::logos::sdk::gen::BstrN<4>>>(w, "e", x.e);
+    write_field<::logos::sdk::gen::BstrN<32>>(w, "d", x.d);
+    write_field<::logos::sdk::gen::Tstr>(w, "c", x.c);
+    write_field<::logos::sdk::gen::Int<std::int64_t>>(w, "b", x.b);
+    write_literal_field(w, "a", ::logos::sdk::gen::doc_shapes::nodes[73].literal);
+}
+
+inline void Codec<::shapes::Reflect_response_F_LI>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_F_LI& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+    read_member<::logos::sdk::gen::Tstr>(w, v.items()[1], x.item_1);
+}
+
+inline void Codec<::shapes::Reflect_response_F_LI>::write(EncWork& w, const ::shapes::Reflect_response_F_LI& x) {
+    w.w.array(2);
+    write_member<::logos::sdk::gen::Tstr>(w, x.item_1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_response_G>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G& x) {
+    switch (::logos::sdk::schema::select(::logos::sdk::gen::doc_shapes::document, 16, v)) {
+        case 0: ::logos::sdk::gen::Ref<::shapes::Reflect_response_G_AR_Tuple1>::read(w, v, x.arm.emplace<0>()); break;
+        case 1: ::logos::sdk::gen::Ref<::shapes::Reflect_response_G_AR_Tuple2>::read(w, v, x.arm.emplace<1>()); break;
+        case 2: ::logos::sdk::gen::Ref<::shapes::Value>::read(w, v, x.arm.emplace<2>()); break;
+        default: break;
+    }
+}
+
+inline void Codec<::shapes::Reflect_response_G>::write(EncWork& w, const ::shapes::Reflect_response_G& x) {
+    switch (x.arm.index()) {
+        case 0: ::logos::sdk::gen::Ref<::shapes::Reflect_response_G_AR_Tuple1>::write(w, std::get<0>(x.arm)); break;
+        case 1: ::logos::sdk::gen::Ref<::shapes::Reflect_response_G_AR_Tuple2>::write(w, std::get<1>(x.arm)); break;
+        case 2: ::logos::sdk::gen::Ref<::shapes::Value>::write(w, std::get<2>(x.arm)); break;
+        default: break;
+    }
+}
+
+inline void Codec<::shapes::Reflect_response_G_AR_Tuple1>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G_AR_Tuple1& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_response_G_AR_Tuple1>::write(EncWork& w, const ::shapes::Reflect_response_G_AR_Tuple1& x) {
+    w.w.array(1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_response_G_AR_Tuple2>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_G_AR_Tuple2& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[0], x.item_0);
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, v.items()[1], x.item_1);
+}
+
+inline void Codec<::shapes::Reflect_response_G_AR_Tuple2>::write(EncWork& w, const ::shapes::Reflect_response_G_AR_Tuple2& x) {
+    w.w.array(2);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_1);
+    write_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, x.item_0);
+}
+
+inline void Codec<::shapes::Reflect_response_V>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Reflect_response_V& x) {
+    read_member<::logos::sdk::gen::Bool>(w, *field(v, "w"), x.w);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "x")) read_member<::logos::sdk::gen::Tstr>(w, *f, x.x.emplace());
+}
+
+inline void Codec<::shapes::Reflect_response_V>::write(EncWork& w, const ::shapes::Reflect_response_V& x) {
+    std::uint64_t n = 1;
+    if (x.x) ++n;
+    w.w.map(n);
+    if (x.x) write_field<::logos::sdk::gen::Tstr>(w, "x", *x.x);
+    write_field<::logos::sdk::gen::Bool>(w, "w", x.w);
 }
 
 inline void Codec<::shapes::Tree>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::shapes::Tree& x) {

@@ -42,6 +42,22 @@ enum class Band : std::uint32_t {
     Am = 0,
     Fm = 1,
 };
+struct Now_request;
+struct Now_response;
+
+struct Now_request {
+    std::optional<bool> verbose;
+    friend bool operator==(const Now_request&, const Now_request&) = default;
+};
+
+struct Now_response {
+    std::uint64_t applied{};
+    std::optional<::radio::Band> band;
+    std::uint64_t revision{};
+    std::string station;
+    std::uint32_t volume{};
+    friend bool operator==(const Now_response&, const Now_response&) = default;
+};
 
 }  // namespace radio
 
@@ -111,6 +127,8 @@ inline constexpr ::logos::sdk::schema::Document document{
 // The coder of each declaration this document renders as a C++ type.
 namespace coder {
 using Band = ::logos::sdk::gen::Ref<::radio::Band>;
+using Now_request = ::logos::sdk::gen::Ref<::radio::Now_request>;
+using Now_response = ::logos::sdk::gen::Ref<::radio::Now_response>;
 }  // namespace coder
 
 // Each declaration this document renders, with its coder and its index in `decls`.
@@ -118,6 +136,8 @@ template <class F>
 void for_each_declaration(F&& f) {
     (void)f;
     f.template operator()<coder::Band>(0u);
+    f.template operator()<coder::Now_request>(2u);
+    f.template operator()<coder::Now_response>(3u);
 }
 
 }  // namespace logos::sdk::gen::doc_radio
@@ -130,6 +150,22 @@ struct Codec<::radio::Band> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_radio::document, 0}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Band& x);
     static void write(EncWork& w, const ::radio::Band& x);
+};
+
+template <>
+struct Codec<::radio::Now_request> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_radio::document, 3}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Now_request& x);
+    static void write(EncWork& w, const ::radio::Now_request& x);
+};
+
+template <>
+struct Codec<::radio::Now_response> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_radio::document, 5}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Now_response& x);
+    static void write(EncWork& w, const ::radio::Now_response& x);
 };
 
 inline void Codec<::radio::Band>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Band& x) {
@@ -147,6 +183,36 @@ inline void Codec<::radio::Band>::write(EncWork& w, const ::radio::Band& x) {
         case ::radio::Band::Fm: write_literal(w, ::logos::sdk::gen::doc_radio::nodes[2].literal); break;
         default: break;
     }
+}
+
+inline void Codec<::radio::Now_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Now_request& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "verbose")) read_member<::logos::sdk::gen::Bool>(w, *f, x.verbose.emplace());
+}
+
+inline void Codec<::radio::Now_request>::write(EncWork& w, const ::radio::Now_request& x) {
+    std::uint64_t n = 0;
+    if (x.verbose) ++n;
+    w.w.map(n);
+    if (x.verbose) write_field<::logos::sdk::gen::Bool>(w, "verbose", *x.verbose);
+}
+
+inline void Codec<::radio::Now_response>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::radio::Now_response& x) {
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "applied"), x.applied);
+    if (const ::logos::sdk::cbor::Value* f = field(v, "band")) read_member<::logos::sdk::gen::Ref<::radio::Band>>(w, *f, x.band.emplace());
+    read_member<::logos::sdk::gen::Uint<std::uint64_t>>(w, *field(v, "revision"), x.revision);
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "station"), x.station);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "volume"), x.volume);
+}
+
+inline void Codec<::radio::Now_response>::write(EncWork& w, const ::radio::Now_response& x) {
+    std::uint64_t n = 4;
+    if (x.band) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "revision", x.revision);
+    write_field<::logos::sdk::gen::Tstr>(w, "station", x.station);
+    write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "applied", x.applied);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "volume", x.volume);
+    if (x.band) write_field<::logos::sdk::gen::Ref<::radio::Band>>(w, "band", *x.band);
 }
 
 }  // namespace logos::sdk::gen

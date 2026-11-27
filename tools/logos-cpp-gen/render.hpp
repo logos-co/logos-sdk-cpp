@@ -3,11 +3,11 @@
 //
 // The C++ mapping is the SDK's own [IMPL]; INTERFACE fixes only the C one, which the C++ includes and
 // never redeclares. It follows the C mapping's names, as nimgen does:
-// - A named map, tuple or choice, and each inline one, is a type named by its C stem: the C type name
-//   without `logos_<c_namespace>_` and `_t` (`logos_shapes_Tree_t` → `shapes::Tree`,
-//   `logos_shapes_Entry_AR_Dir_t` → `shapes::Entry_AR_Dir`); the common document's names are its local
-//   names, as `logos_types.h` has them (`logos::schema_commitment`). Any other named declaration is an
-//   alias of its type (`using Leaf = std::string;`). Types live in the C++ namespace of their
+// - A named map, tuple or choice, each inline one and each map-valued method half is a type named by
+//   its C def's or half's `local_stem`, INTERFACE §2.1's stem after `<c_namespace>_` (`shapes::Tree`,
+//   `shapes::Entry_AR_Dir`, `shapes::Reflect_request`); the common document's are its fixed names, as
+//   `logos_types.h` has them (`logos::schema_commitment`). Any other named declaration is an alias of
+//   its type (`using Leaf = std::string;`). Types live in the C++ namespace of their
 //   document's namespace (`lcn.storage_fetch` → `lcn::storage_fetch`), a C++ keyword or `std` gaining
 //   a trailing `_`.
 // - A map is a struct of its fields in canonical order, named as their C members. A required literal
@@ -17,10 +17,12 @@
 //   are the fixed-width types; `[]` is `std::tuple<>`.
 // - A choice of literals only is an `enum class` of its C arm labels in C discriminant order. Any other
 //   choice is a struct holding `std::variant<...> arm` in that order, a literal arm being
-//   `std::monostate`, with `kind()` and the enum `<Stem>_KIND`. A label that starts with a digit (the
-//   common document's indexed form) is `Arm_<label>`.
+//   `std::monostate`, with `kind()` and the enum `<local_stem>_KIND` [IMPL]. Cases are named from
+//   their C case's `label`: a word as it is, a label of decimal digits (an indexed choice) as
+//   `Arm_<label>`; values are the case's `value`.
 // - A reference on a recursive by-value edge (the C mapping's `recursive` members) is a
-//   `logos::sdk::Box`. `logos.error_code` is `logos::sdk::ErrorCode`.
+//   `logos::sdk::Box`. `logos.error_code` (the common description's enum def) is
+//   `logos::sdk::ErrorCode`, and the common header checks each of its enumerators against it.
 // - Each document's schema is a set of constant tables in `logos::sdk::gen::doc_<c_namespace>`, and
 //   each type specializes `logos::sdk::gen::Codec`. Each document's block is guarded by its C
 //   namespace and root, as the C header's is, so two headers may carry one document.
@@ -184,7 +186,7 @@ private:
         std::vector<Segment> path;
         const CDef* def = nullptr;
         const Half* half = nullptr;
-        std::string kind_name;  // a choice struct's `<Stem>_KIND`
+        std::string kind_name;  // a choice struct's `<local_stem>_KIND`
     };
 
     using NodeKey = std::pair<std::uint32_t, std::uint32_t>;  // (doc, node)
@@ -197,6 +199,7 @@ private:
     std::map<std::string, const Half*> halves_;
     std::map<std::pair<std::uint32_t, std::string>, std::uint32_t> decl_index_;  // (doc, name) → index
     std::set<std::pair<std::uint32_t, std::string>> unrendered_;                // common declarations without a C type
+    const CDef* error_code_ = nullptr;                                          // the common description's enum def (F7)
     std::map<NodeKey, bool> finite_;  // whether a type's default value is finite (see `find_defaults`)
     // The inline tuples the C layout gives no def: at a map field or a tuple position, each is
     // flattened into the members of the type that holds it, as C flattens it (see `flat_items`).
@@ -251,17 +254,11 @@ private:
 
     std::string tables_ns(std::uint32_t di) const { return "::logos::sdk::gen::doc_" + doc(di).c_namespace; }
 
-    // The C stem of a C type name of document `di`: without `logos_<c_namespace>_` (`logos_` for the
-    // common document) and `_t`.
-    std::string stem_of(const std::string& type_name, std::uint32_t di) const {
-        const Document& x = doc(di);
-        const std::string prefix = x.role == "common" ? "logos_" : "logos_" + x.c_namespace + "_";
-        if (type_name.size() <= prefix.size() + 2 || type_name.compare(0, prefix.size(), prefix) != 0 ||
-            type_name.compare(type_name.size() - 2, 2, "_t") != 0)
-            throw RenderError("C type name " + type_name + " is not " + prefix + "<stem>_t");
-        std::string s = type_name.substr(prefix.size(), type_name.size() - prefix.size() - 2);
-        if (!is_identifier(s) || cpp_keywords().count(s)) throw RenderError("C type name " + type_name + ": stem " + s + " is not usable");
-        return s;
+    // A C++ type's name: the `local_stem` the description gives its C def or half (F8), as it is.
+    static std::string type_name_of(const std::string& local_stem, const std::string& key) {
+        if (!is_identifier(local_stem) || cpp_keywords().count(local_stem))
+            throw RenderError(key + ": local_stem \"" + local_stem + "\" is not usable as a C++ name");
+        return local_stem;
     }
 
     // --- indexing --------------------------------------------------------------------------------
@@ -412,16 +409,25 @@ private:
         t.owner = decl.name;
         auto it = defs_.find({decl.name, {}});
         const bool aggregate = n.kind == NodeKind::Map || n.kind == NodeKind::Tuple || n.kind == NodeKind::Choice;
-        if (it != defs_.end()) {
-            t.def = it->second;
-            if (t.def->doc != di) throw RenderError("C def " + t.def->key + " names document " + std::to_string(t.def->doc));
-            t.name = stem_of(t.def->type_name, di);
-        } else if (auto h = halves_.find(decl.name); h != halves_.end() && aggregate) {
-            // [G601] The description names no C stem for a map-valued method half yet (C2's format
-            // request, pending): planning's ruling is to leave the halves unnamed until it does, never
-            // with a name the renderer makes. Its schema is in the tables all the same.
+        if (it != defs_.end() && it->second->def == "enum") {
+            // F7: `logos.error_code` is the fixed status enum, `logos::sdk::ErrorCode`.
+            if (x.role != "common" || decl.name != "logos.error_code" || n.kind != NodeKind::Choice || !all_literal(x, n))
+                throw RenderError("C enum def " + it->second->key + ": only the common document's logos.error_code is one");
+            if (it->second->doc != di || it->second->cases.size() != n.items.size())
+                throw RenderError("C enum def " + it->second->key + ": not one case per arm of its document's declaration");
+            error_code_ = it->second;
             unrendered_.insert({di, decl.name});
             return;
+        } else if (it != defs_.end()) {
+            t.def = it->second;
+            if (t.def->doc != di) throw RenderError("C def " + t.def->key + " names document " + std::to_string(t.def->doc));
+            t.name = type_name_of(t.def->local_stem, "C def " + t.def->key);
+        } else if (auto h = halves_.find(decl.name); h != halves_.end() && aggregate) {
+            // A map-valued method half, named by its `local_stem` (F8).
+            if (n.kind != NodeKind::Map) throw RenderError("C half " + decl.name + " is not a map");
+            if (h->second->doc != di) throw RenderError("C half " + decl.name + " names document " + std::to_string(h->second->doc));
+            t.half = h->second;
+            t.name = type_name_of(t.half->local_stem, "C half " + decl.name);
         } else if (x.role == "common") {
             // `logos.error_code` is `logos::sdk::ErrorCode`; `logos.schema_request` and
             // `logos.schema_response` have no C declaration, and no C++ type.
@@ -437,7 +443,7 @@ private:
             default: t.kind = TKind::Alias; break;
         }
         if (t.kind == TKind::Choice || t.kind == TKind::Enum) check_choice_def(t, n);
-        if (t.kind == TKind::Choice) t.kind_name = stem_of(t.def->kind_name, di);
+        if (t.kind == TKind::Choice) t.kind_name = t.name + "_KIND";
         types_[{di, t.node}] = t;
         walk_inline(di, decl.name, n, {});
     }
@@ -452,6 +458,8 @@ private:
             if (c.value >= n.items.size() || c.arm >= n.items.size() || value[c.value] || arm[c.arm])
                 throw RenderError("C def " + t.def->key + ": its cases are not one per arm and value");
             value[c.value] = arm[c.arm] = true;
+            if (indexed_label(c.label) != indexed_label(t.def->cases.front().label))
+                throw RenderError("C def " + t.def->key + ": some cases are indexed and some are words");
         }
         // An enum's C def has no members; a choice's has one for each arm that is not a literal.
         if (all_literal(doc(t.doc), n) != t.def->members.empty())
@@ -482,13 +490,14 @@ private:
                 t.owner = owner;
                 t.path = p;
                 t.def = it->second;
-                t.name = stem_of(t.def->type_name, di);
+                if (t.def->def == "enum" || t.def->def == "alias") throw RenderError("C def " + t.def->key + " is not an inline aggregate");
+                t.name = type_name_of(t.def->local_stem, "C def " + t.def->key);
                 t.kind = c.kind == NodeKind::Map     ? TKind::Struct
                          : c.kind == NodeKind::Tuple ? TKind::Tuple
                          : all_literal(x, c)         ? TKind::Enum
                                                      : TKind::Choice;
                 if (t.kind == TKind::Choice || t.kind == TKind::Enum) check_choice_def(t, c);
-                if (t.kind == TKind::Choice) t.kind_name = stem_of(t.def->kind_name, di);
+                if (t.kind == TKind::Choice) t.kind_name = t.name + "_KIND";
                 types_[{di, ni}] = t;
             }
             walk_inline(di, owner, c, p);
@@ -790,9 +799,17 @@ private:
         return out;
     }
 
+    // F9: a label of decimal digits is an indexed choice's (`Arm_<label>`); any other is a word,
+    // which starts with a letter, and is the case's name as it is.
+    static bool indexed_label(const std::string& l) {
+        return !l.empty() && std::all_of(l.begin(), l.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
+    }
+
     static std::string label_of(const Case& c) {
-        std::string l = c.label;
-        if (!l.empty() && l[0] >= '0' && l[0] <= '9') l = "Arm_" + l;
+        const bool indexed = indexed_label(c.label);
+        if (!indexed && (c.label.empty() || !((c.label[0] >= 'A' && c.label[0] <= 'Z') || (c.label[0] >= 'a' && c.label[0] <= 'z'))))
+            throw RenderError("C case label \"" + c.label + "\" is neither decimal digits nor a word");
+        const std::string l = indexed ? "Arm_" + c.label : c.label;
         if (!is_identifier(l) || cpp_keywords().count(l)) throw RenderError("C case label " + c.label + " is not usable");
         return l;
     }
@@ -865,8 +882,9 @@ private:
             for (const auto& [k, t] : types_)
                 if (t.def == &def && ((t.kind == TKind::Alias) == aliases) && t.kind != TKind::Enum) start.push_back(&t);
         }
-        for (const auto& [k, t] : types_)
-            if (t.doc == di && t.half && ((t.kind == TKind::Alias) == aliases)) start.push_back(&t);
+        for (const Half& h : d_.c.halves)
+            for (const auto& [k, t] : types_)
+                if (t.doc == di && t.half == &h && ((t.kind == TKind::Alias) == aliases)) start.push_back(&t);
         std::vector<const TypeInfo*> out;
         std::map<NodeKey, int> state;
         std::function<void(const TypeInfo*)> visit = [&](const TypeInfo* t) {
@@ -1398,6 +1416,19 @@ private:
         if (is_common_description())
             b += "static_assert(document.root == std::array<std::uint8_t, 32>" + bytes_init(d_.context.common_root) +
                  ", \"not the pinned common schema\");\n";
+        if (error_code_ && error_code_->doc == di) {
+            // F7: each enumerator the description lists is allocated in `logos::sdk::ErrorCode` with its
+            // value and bare name, and ErrorCode allocates no other.
+            b += "\n// logos.error_code is ::logos::sdk::ErrorCode (logos/sdk/abi.hpp).\n";
+            for (const Case& c : error_code_->cases) {
+                if (!is_identifier(c.name)) throw RenderError("C enum def " + error_code_->key + ": enumerator " + c.name + " is not a C name");
+                b += "static_assert(" + c.name + " == " + std::to_string(c.value) + " && ::logos::sdk::is_allocated(" + c.name +
+                     ") && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(" + c.name + ")) == " + quoted(c.label) +
+                     ", " + quoted(c.name + " is not ErrorCode's") + ");\n";
+            }
+            b += "static_assert(::logos::sdk::kHighestErrorCode - ::logos::sdk::kLowestErrorCode + 1 == " +
+                 std::to_string(error_code_->cases.size()) + ", \"ErrorCode allocates a code logos.error_code does not list\");\n";
+        }
         b += "\n// The coder of each declaration this document renders as a C++ type.\nnamespace coder {\n";
         for (const Declaration& decl : x.declarations) {
             if (!decl.body) continue;
