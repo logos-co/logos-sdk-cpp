@@ -7,16 +7,17 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1795692134,
-        "narHash": "sha256-JQXJukBhWmLWEQu5mKW9BuYSrPQq58j1V+OyWbOqElo=",
-        "ref": "refs/heads/master",
-        "rev": "ce16e2ea3fd00ee6349c8d2b48aaceaf64d52ff2",
-        "revCount": 815,
+        "lastModified": 1795735348,
+        "narHash": "sha256-aRJCKyTqHDjUa9hjmvI7EJhMaUdNS+DKamVI4m0E/oY=",
+        "ref": "sdk-1",
+        "rev": "159ee4446c915bfdc34c2f9f39e761c2a8fd6c77",
+        "revCount": 832,
         "type": "git",
         "url": "file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim"
       },
       "original": {
-        "rev": "ce16e2ea3fd00ee6349c8d2b48aaceaf64d52ff2",
+        "ref": "sdk-1",
+        "rev": "159ee4446c915bfdc34c2f9f39e761c2a8fd6c77",
         "type": "git",
         "url": "file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim"
       }
