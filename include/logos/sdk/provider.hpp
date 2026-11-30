@@ -18,26 +18,36 @@
 #include "cbor.hpp"
 #include "codec.hpp"
 #include "config.hpp"
+#include "executor.hpp"
 #include "expected.hpp"
 #include "failure.hpp"
 #include "guard.hpp"
 #include "owner.hpp"
 #include "payload.hpp"
+#include "resume.hpp"
+#include "runtime.hpp"
 #include "schema.hpp"
+#include "task.hpp"
 #include "utf8.hpp"
 #include "wipe.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <coroutine>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -188,9 +198,26 @@ inline Result<void> read_status(const logos_result_t& r) {
     return unexpected(std::move(f));
 }
 
+// [SPEC INTERFACE §2.9.2, G338] Checks a provider invocation passed to `_MODULE_async_api->submit`.
+// A broken precondition aborts the process (the caller broke the ABI, not the module).
+inline void check_provider_invocation(const logos_provider_invocation_t* inv) noexcept {
+    LOGOS_SDK_REQUIRE(inv != nullptr, "async_provider: null invocation");
+    LOGOS_SDK_REQUIRE(inv->abi_version == kAsyncProviderAbiVersion, "async_provider: unsupported invocation abi_version");
+    constexpr std::size_t kExtent =
+        offsetof(logos_provider_invocation_t, execution_release) + sizeof(inv->execution_release);
+    LOGOS_SDK_REQUIRE(inv->struct_size >= kExtent, "async_provider: invocation struct_size too small");
+    LOGOS_SDK_REQUIRE(inv->method != nullptr, "async_provider: null invocation method");
+    LOGOS_SDK_REQUIRE(inv->complete != nullptr, "async_provider: null invocation complete callback");
+    LOGOS_SDK_REQUIRE(inv->execution_release != nullptr, "async_provider: null invocation execution_release callback");
+    LOGOS_SDK_REQUIRE(inv->params_cbor != nullptr || inv->params_cbor_len == 0,
+                      "async_provider: null params_cbor with nonzero length");
+    LOGOS_SDK_REQUIRE(inv->context != nullptr && check_invocation_context(inv->context).has_value(),
+                      "async_provider: invalid invocation context");
+}
+
 }  // namespace abi_check
 
-// --- Public shared-mode provider types -----------------------------------------------------------
+// --- Public provider types (shared + confined + async) -------------------------------------------
 
 enum class CallerKind : std::uint8_t {
     Module,
@@ -208,28 +235,527 @@ struct ConfigurationRoots {
     std::array<std::uint8_t, 32> subtree_root{};
 };
 
-// Runtime bindings received at `_MODULE_init` (INTERFACE §2.6, §2.9.3, §5.2).
-// Plain value copy of pointers that remain valid until `_MODULE_destroy` returns.
+class Services;
+class Invocation;
+
+namespace detail {
+
+struct InstanceCore;
+
+// Heap-allocated response + diagnostic owner handed to `logos_provider_invocation_t::complete`.
+// Wipes all payload/diagnostic buffers before freeing inside its `noexcept` release callback.
+struct AsyncResponsePayload {
+    std::vector<std::uint8_t> response;
+    std::string message;
+    std::vector<std::uint8_t> detail;
+
+    ~AsyncResponsePayload() {
+        wipe(response);
+        wipe(message);
+        wipe(detail);
+    }
+
+    static void release(void* state) noexcept {
+        catch_all([&] { delete static_cast<AsyncResponsePayload*>(state); });
+    }
+};
+
+struct InvocationState;
+
+// Tracks all active async provider invocations for `request_cancel` and G338 destroy teardown.
+class OutstandingSet {
+public:
+    void insert(logos_provider_invocation_t* raw, std::shared_ptr<InvocationState> st) {
+        std::lock_guard<std::mutex> lock(m_);
+        map_.emplace(raw, std::move(st));
+        count_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void erase(logos_provider_invocation_t* raw) noexcept {
+        bool empty_now = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (map_.erase(raw) > 0) {
+                count_.fetch_sub(1, std::memory_order_relaxed);
+                empty_now = map_.empty();
+            }
+        }
+        if (empty_now) empty_cv_.notify_all();
+    }
+
+    std::shared_ptr<InvocationState> find(logos_provider_invocation_t* raw) const noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = map_.find(raw);
+        if (it == map_.end()) return nullptr;
+        return it->second;
+    }
+
+    std::uint64_t count() const noexcept { return count_.load(std::memory_order_relaxed); }
+
+    void cancel_all_for_teardown() noexcept;
+    void wait_and_complete_not_ready(std::chrono::milliseconds timeout) noexcept;
+
+private:
+    mutable std::mutex m_;
+    std::condition_variable empty_cv_;
+    std::unordered_map<logos_provider_invocation_t*, std::shared_ptr<InvocationState>> map_;
+    std::atomic<std::uint64_t> count_{0};
+};
+
+// Shared state of one module instance (both shared and confined modes; unified 5-step destroy).
+struct InstanceCore {
+    const logos_runtime_control_binding_t* runtime_control = nullptr;
+    logos_publish_fn publish_fn = nullptr;
+    void* publish_user_data = nullptr;
+    logos_invocation_access_t invocation_access{};
+    bool confined = false;
+
+    FailedState failed;
+    std::shared_ptr<ReleaseSet> release_set = std::make_shared<ReleaseSet>();
+    LazyServiceThread service_thread;
+    TaskTracker task_tracker;
+    OutstandingSet outstanding;
+
+    // Confined-only components (null in shared mode):
+    std::shared_ptr<ModuleThreadState> module_thread;
+    std::unique_ptr<ConfinedPublisher> publisher;
+
+    // Blocking lanes (shared and confined modes):
+    mutable std::mutex lanes_mu;
+    std::vector<std::shared_ptr<Lane>> lanes;
+
+    // Shared-mode publish refusal counters (confined mode reads from `publisher`):
+    std::atomic<std::uint64_t> shared_publish_refusals{0};
+    std::atomic<std::uint32_t> shared_last_publish_refusal_code{0};
+
+    InstanceCore(const logos_module_init_input_t& input, bool is_confined)
+        : runtime_control(input.runtime_control),
+          publish_fn(input.publish),
+          publish_user_data(input.publish_user_data),
+          invocation_access(input.invocation_access),
+          confined(is_confined),
+          service_thread(&failed, &InstanceCore::panic_hook, this) {}
+
+    static void panic_hook(void* ctx, std::string_view method) noexcept {
+        if (ctx != nullptr) static_cast<InstanceCore*>(ctx)->on_panic_reported(method, false);
+    }
+
+    void on_panic_reported(std::string_view method, bool deferred) noexcept {
+        const detail::PanicText reason(method);
+        failed.mark_failed(reason.view());
+        if (failed.take_report()) {
+            if (deferred) {
+                submit_prepared_report_failure_deferred(runtime_control, release_set, &service_thread, failed.reason());
+            } else {
+                submit_prepared_report_failure(runtime_control, release_set, &service_thread, failed.reason());
+            }
+        }
+        drain_lanes_failed();
+    }
+
+    void mark_failed_and_report(std::string_view method, bool deferred = false) noexcept {
+        const detail::PanicText reason(method);
+        failed.mark_failed(reason.view());
+        detail::note_caught(method);
+        if (failed.take_report()) {
+            if (deferred) {
+                submit_prepared_report_failure_deferred(runtime_control, release_set, &service_thread, failed.reason());
+            } else {
+                submit_prepared_report_failure(runtime_control, release_set, &service_thread, failed.reason());
+            }
+        }
+        drain_lanes_failed();
+    }
+
+    bool start_confined() noexcept {
+        if (!confined) return true;
+        module_thread = std::make_shared<ModuleThreadState>(&failed, &InstanceCore::panic_hook, this);
+        if (!module_thread->start()) return false;
+        publisher = std::make_unique<ConfinedPublisher>();
+        if (!publisher->start(publish_fn, publish_user_data)) {
+            module_thread->close();
+            return false;
+        }
+        return true;
+    }
+
+    // Executor for posted coroutine resumes: module thread in confined mode, lazy service thread in shared mode.
+    Executor* resume_executor_ensure_started() noexcept {
+        if (confined && module_thread) return module_thread.get();
+        if (service_thread.ensure_started()) return &service_thread;
+        return nullptr;
+    }
+
+    std::shared_ptr<Lane> add_lane(LaneConfig cfg) {
+        auto lane = std::make_shared<Lane>(std::move(cfg), &failed, &InstanceCore::panic_hook, this);
+        if (!lane->start()) return nullptr;
+        std::lock_guard<std::mutex> lock(lanes_mu);
+        lanes.push_back(lane);
+        return lane;
+    }
+
+    void sweep_lanes_cancelled() noexcept {
+        std::vector<std::shared_ptr<Lane>> snap;
+        {
+            std::lock_guard<std::mutex> lock(lanes_mu);
+            snap = lanes;
+        }
+        for (auto& l : snap) {
+            if (l) l->sweep_cancelled();
+        }
+    }
+
+    void drain_lanes_failed() noexcept {
+        std::vector<std::shared_ptr<Lane>> snap;
+        {
+            std::lock_guard<std::mutex> lock(lanes_mu);
+            snap = lanes;
+        }
+        for (auto& l : snap) {
+            if (l) l->drain_failed();
+        }
+    }
+
+    void close_lanes() noexcept {
+        std::vector<std::shared_ptr<Lane>> snap;
+        {
+            std::lock_guard<std::mutex> lock(lanes_mu);
+            snap = lanes;
+        }
+        for (auto& l : snap) {
+            if (l) l->close();
+        }
+    }
+
+    std::uint64_t running_lane_jobs() const noexcept {
+        std::uint64_t total = 0;
+        std::lock_guard<std::mutex> lock(lanes_mu);
+        for (const auto& l : lanes) {
+            if (l) total += l->running_jobs();
+        }
+        return total;
+    }
+
+    const logos_invocation_context_t* current_invocation_sync() const noexcept {
+        if (invocation_access.current == nullptr) return nullptr;
+        return invocation_access.current(invocation_access.state);
+    }
+
+    static Result<Caller> read_caller_from_ctx(const logos_invocation_context_t* c) {
+        if (c == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no active provider entry on this thread"));
+        if (auto chk = abi_check::check_invocation_context(c); !chk) return unexpected(std::move(chk).error());
+        logos_caller_view_t view{};
+        const logos_result_t r = c->vtable->caller(c, &view);
+        if (auto st = abi_check::read_status(r); !st) return unexpected(std::move(st).error());
+        if (auto chk = abi_check::check_caller_view(view); !chk) return unexpected(std::move(chk).error());
+        Caller out;
+        out.kind = view.kind == LOGOS_CALLER_MODULE ? CallerKind::Module : CallerKind::SystemService;
+        out.runtime_instance.assign(text_view(view.runtime_instance_id));
+        if (view.kind == LOGOS_CALLER_MODULE) out.module_instance.emplace(text_view(view.module_instance_id));
+        return out;
+    }
+
+    static Result<void> publish_scoped_on_ctx(const logos_invocation_context_t* c, std::string_view event_id,
+                                              std::span<const std::uint8_t> data) {
+        if (c == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no active provider entry on this thread"));
+        if (auto chk = abi_check::check_invocation_context(c); !chk) return unexpected(std::move(chk).error());
+        if (data.empty()) return unexpected(module_error("an event payload is one CBOR map"));
+        std::string id(event_id);
+        const logos_result_t r = c->vtable->publish(c, id.c_str(), data.data(), data.size());
+        return abi_check::read_status(r);
+    }
+};
+
+struct InvocationState {
+    InstanceCore* core = nullptr;
+    logos_provider_invocation_t* raw_inv = nullptr;           // non-null for async provider invocations
+    const logos_invocation_context_t* captured_ctx = nullptr; // optional captured context for sync confined calls
+    std::atomic<bool> completed{false};
+    std::atomic<bool> runtime_cancelled{false};
+    std::atomic<bool> teardown_cancelled{false};
+    std::mutex cancel_mu;
+    std::condition_variable cancel_cv;
+    std::vector<std::shared_ptr<CompletionCell<bool>>> cancel_cells;
+    std::vector<Closure> cancel_callbacks;
+
+    InvocationState(InstanceCore* c, logos_provider_invocation_t* inv = nullptr,
+                    const logos_invocation_context_t* cap = nullptr) noexcept
+        : core(c), raw_inv(inv), captured_ctx(cap) {}
+
+    bool is_async() const noexcept { return raw_inv != nullptr; }
+    bool is_completed() const noexcept { return completed.load(std::memory_order_acquire); }
+    bool is_teardown_cancelled() const noexcept { return teardown_cancelled.load(std::memory_order_acquire); }
+
+    bool is_runtime_cancelled() const noexcept {
+        if (runtime_cancelled.load(std::memory_order_acquire)) return true;
+        const logos_invocation_context_t* c = invocation_ctx();
+        if (c != nullptr && abi_check::check_invocation_context(c)) return c->vtable->is_cancelled(c);
+        return false;
+    }
+
+    bool is_cancelled() const noexcept { return is_teardown_cancelled() || is_runtime_cancelled(); }
+
+    const logos_invocation_context_t* invocation_ctx() const noexcept {
+        if (raw_inv != nullptr) return raw_inv->context;
+        if (captured_ctx != nullptr) return captured_ctx;
+        return core != nullptr ? core->current_invocation_sync() : nullptr;
+    }
+
+    void signal_cancel(bool is_teardown) noexcept {
+        if (is_teardown) {
+            teardown_cancelled.store(true, std::memory_order_release);
+        } else {
+            runtime_cancelled.store(true, std::memory_order_release);
+        }
+        std::vector<std::shared_ptr<CompletionCell<bool>>> cells;
+        std::vector<Closure> cbs;
+        {
+            std::lock_guard<std::mutex> lock(cancel_mu);
+            cells.swap(cancel_cells);
+            cbs.swap(cancel_callbacks);
+        }
+        cancel_cv.notify_all();
+        for (auto& cell : cells) {
+            if (cell) cell->complete(is_teardown);
+        }
+        for (auto& cb : cbs) {
+            if (cb) catch_all([&] { cb(); });
+        }
+    }
+
+    void on_cancel(Closure cb) noexcept {
+        if (!cb) return;
+        if (is_cancelled()) {
+            catch_all([&] { cb(); });
+            return;
+        }
+        bool fire_now = false;
+        {
+            std::lock_guard<std::mutex> lock(cancel_mu);
+            if (is_cancelled()) {
+                fire_now = true;
+            } else {
+                catch_all([&] { cancel_callbacks.push_back(std::move(cb)); });
+            }
+        }
+        if (fire_now) catch_all([&] { cb(); });
+    }
+
+    bool wait_for_cancel(std::chrono::milliseconds timeout) noexcept {
+        if (is_cancelled()) return true;
+        std::unique_lock<std::mutex> lock(cancel_mu);
+        return cancel_cv.wait_for(lock, timeout, [this] { return is_cancelled(); });
+    }
+
+    // [SPEC INTERFACE §2.9.2] Completes an async provider invocation with OK + response bytes
+    // and releases execution ownership, guarded by a once-flag.
+    bool complete_ok(std::vector<std::uint8_t> bytes) noexcept {
+        if (raw_inv == nullptr) {
+            wipe(bytes);
+            return false;
+        }
+        if (completed.exchange(true, std::memory_order_acq_rel)) {
+            wipe(bytes);
+            return false;
+        }
+        logos_provider_invocation_t* inv = raw_inv;
+        auto* box = new (std::nothrow) AsyncResponsePayload();
+        if (box == nullptr) {
+            wipe(bytes);
+            inv->complete(inv, logos_result_t{LOGOS_ERR_MODULE, nullptr, nullptr, 0}, nullptr, 0,
+                          logos_response_owner_t{});
+            inv->execution_release(inv);
+            if (core != nullptr) core->outstanding.erase(inv);
+            return true;
+        }
+        box->response = std::move(bytes);
+        const std::uint8_t* ptr = box->response.empty() ? nullptr : box->response.data();
+        const std::size_t len = box->response.size();
+        const logos_response_owner_t owner{box, &AsyncResponsePayload::release};
+        inv->complete(inv, ok_result(), ptr, len, owner);
+        inv->execution_release(inv);
+        if (core != nullptr) core->outstanding.erase(inv);
+        return true;
+    }
+
+    // [SPEC INTERFACE §2.9.2] Completes an async provider invocation with a normalized Failure
+    // and releases execution ownership, guarded by a once-flag.
+    bool complete_err(Failure f) noexcept {
+        if (raw_inv == nullptr) return false;
+        if (completed.exchange(true, std::memory_order_acq_rel)) return false;
+        logos_provider_invocation_t* inv = raw_inv;
+        Failure norm;
+#if LOGOS_SDK_EXCEPTIONS
+        try {
+            norm = normalized(std::move(f));
+        } catch (...) {
+            norm = Failure(ErrorCode::Module);
+        }
+#else
+        norm = normalized(std::move(f));
+#endif
+        auto* box = new (std::nothrow) AsyncResponsePayload();
+        if (box == nullptr) {
+            inv->complete(inv, logos_result_t{to_c(norm.code), nullptr, nullptr, 0}, nullptr, 0,
+                          logos_response_owner_t{});
+            inv->execution_release(inv);
+            if (core != nullptr) core->outstanding.erase(inv);
+            return true;
+        }
+        logos_result_t res{to_c(norm.code), nullptr, nullptr, 0};
+        if (norm.message.has_value()) {
+            box->message = std::move(*norm.message);
+            res.message = box->message.c_str();
+        }
+        if (!norm.detail.empty()) {
+            box->detail = std::move(norm.detail);
+            res.detail = box->detail.data();
+            res.detail_len = box->detail.size();
+        }
+        const logos_response_owner_t owner{box, &AsyncResponsePayload::release};
+        inv->complete(inv, res, nullptr, 0, owner);
+        inv->execution_release(inv);
+        if (core != nullptr) core->outstanding.erase(inv);
+        return true;
+    }
+};
+
+inline void OutstandingSet::cancel_all_for_teardown() noexcept {
+    std::vector<std::shared_ptr<InvocationState>> snap;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        snap.reserve(map_.size());
+        for (auto& kv : map_) snap.push_back(kv.second);
+    }
+    for (auto& st : snap) {
+        if (st) st->signal_cancel(/*is_teardown=*/true);
+    }
+}
+
+inline void OutstandingSet::wait_and_complete_not_ready(std::chrono::milliseconds timeout) noexcept {
+    {
+        std::unique_lock<std::mutex> lock(m_);
+        empty_cv_.wait_for(lock, timeout, [this] { return map_.empty(); });
+    }
+    std::vector<std::shared_ptr<InvocationState>> survivors;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        survivors.reserve(map_.size());
+        for (auto& kv : map_) survivors.push_back(kv.second);
+    }
+    for (auto& st : survivors) {
+        if (st) st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    }
+}
+
+}  // namespace detail
+
+// Awaitable returned by `Services::publish_async`, always resuming via posted resume (Fable C1).
+class PublishAsyncAwaitable {
+public:
+    explicit PublishAsyncAwaitable(Result<void> immediate) noexcept : immediate_(std::move(immediate)) {}
+    explicit PublishAsyncAwaitable(std::shared_ptr<CompletionCell<Result<void>>> cell) noexcept
+        : cell_(std::move(cell)) {}
+
+    bool await_ready() const noexcept { return !cell_ || cell_->ready(); }
+
+    bool await_suspend(std::coroutine_handle<> h) noexcept {
+        if (!cell_) return false;
+        return cell_->operator co_await().await_suspend(h);
+    }
+
+    Result<void> await_resume() {
+        if (!cell_) return std::move(*immediate_);
+        return cell_->operator co_await().await_resume();
+    }
+
+private:
+    std::shared_ptr<CompletionCell<Result<void>>> cell_;
+    std::optional<Result<void>> immediate_;
+};
+
+// Awaitable returned by `Invocation::cancelled()`. Always resumes via posted resume (module thread
+// in confined mode, lazy service thread in shared mode). Returns `true` if cancelled by teardown,
+// `false` if cancelled by Runtime `request_cancel`.
+class CancelledAwaitable {
+public:
+    explicit CancelledAwaitable(std::shared_ptr<detail::InvocationState> st) noexcept : state_(std::move(st)) {}
+
+    bool await_ready() const noexcept { return !state_ || state_->is_cancelled(); }
+
+    bool await_suspend(std::coroutine_handle<> h) noexcept {
+        if (!state_ || state_->is_cancelled()) return false;
+        Executor* ex = state_->core != nullptr ? state_->core->resume_executor_ensure_started() : nullptr;
+        if (ex == nullptr) return false;
+        std::lock_guard<std::mutex> lock(state_->cancel_mu);
+        if (state_->is_cancelled()) return false;
+        cell_ = std::make_shared<CompletionCell<bool>>(*ex);
+        state_->cancel_cells.push_back(cell_);
+        return cell_->operator co_await().await_suspend(h);
+    }
+
+    bool await_resume() noexcept {
+        if (cell_) return cell_->operator co_await().await_resume();
+        return state_ ? state_->is_teardown_cancelled() : true;
+    }
+
+private:
+    std::shared_ptr<detail::InvocationState> state_;
+    std::shared_ptr<CompletionCell<bool>> cell_;
+};
+
+// Runtime bindings & instance services received at `_MODULE_init` (INTERFACE §2.6, §2.9.3, §5.2).
+// Valid for the lifetime of the module instance until `_MODULE_destroy` returns.
 class Services {
 public:
     Services() noexcept = default;
-    explicit Services(const logos_module_init_input_t& input) noexcept
-        : runtime_control_(input.runtime_control),
-          publish_fn_(input.publish),
-          publish_user_data_(input.publish_user_data),
-          invocation_access_(input.invocation_access) {}
+    explicit Services(detail::InstanceCore* core) noexcept : core_(core) {}
 
-    const logos_runtime_control_binding_t* runtime_control() const noexcept { return runtime_control_; }
-    bool has_publish() const noexcept { return publish_fn_ != nullptr; }
+    const logos_runtime_control_binding_t* runtime_control() const noexcept {
+        return core_ != nullptr ? core_->runtime_control : nullptr;
+    }
+    bool has_publish() const noexcept { return core_ != nullptr && core_->publish_fn != nullptr; }
+    bool is_confined() const noexcept { return core_ != nullptr && core_->confined; }
+
+    Poster poster() const noexcept {
+        if (core_ == nullptr || !core_->confined) return Poster{};
+        return Poster(core_->module_thread);
+    }
+
+    std::shared_ptr<Lane> add_lane(LaneConfig cfg) const {
+        if (core_ == nullptr) return nullptr;
+        return core_->add_lane(std::move(cfg));
+    }
+
+    // Launches a tracked C++20 coroutine on the instance's executor (module thread or service thread).
+    bool spawn(Task<void> task, std::string_view method = "async_task") const noexcept {
+        if (core_ == nullptr) return false;
+        Executor* ex = core_->resume_executor_ensure_started();
+        if (ex == nullptr) return false;
+        return spawn_root(std::move(task), core_->task_tracker, *ex, &core_->failed, &detail::InstanceCore::panic_hook,
+                          core_, method);
+    }
 
     Result<void> publish_encoded(std::string_view event_id, std::span<const std::uint8_t> data) const {
-        if (publish_fn_ == nullptr) return unexpected(Failure(ErrorCode::NotReady, "this instance has no publish callback"));
+        if (core_ == nullptr || core_->publish_fn == nullptr)
+            return unexpected(Failure(ErrorCode::NotReady, "this instance has no publish callback"));
         if (data.empty()) return unexpected(module_error("an event payload is one CBOR map"));
+        if (core_->confined && core_->publisher) {
+            std::vector<std::uint8_t> copy(data.begin(), data.end());
+            return core_->publisher->enqueue(std::string(event_id), std::move(copy));
+        }
         std::string id(event_id);
-        const logos_error_code_t rc = publish_fn_(publish_user_data_, id.c_str(), data.data(), data.size());
+        const logos_error_code_t rc = core_->publish_fn(core_->publish_user_data, id.c_str(), data.data(), data.size());
         const int code = static_cast<int>(rc);
-        if (!is_allocated(code)) return unexpected(module_error("the publish callback returned an unallocated code"));
+        if (!is_allocated(code)) {
+            core_->shared_publish_refusals.fetch_add(1, std::memory_order_relaxed);
+            core_->shared_last_publish_refusal_code.store(static_cast<std::uint32_t>(LOGOS_ERR_MODULE),
+                                                          std::memory_order_relaxed);
+            return unexpected(module_error("the publish callback returned an unallocated code"));
+        }
         if (code == LOGOS_OK) return {};
+        core_->shared_publish_refusals.fetch_add(1, std::memory_order_relaxed);
+        core_->shared_last_publish_refusal_code.store(static_cast<std::uint32_t>(code), std::memory_order_relaxed);
         return unexpected(Failure(from_c(rc), "the publish callback refused " + id));
     }
 
@@ -242,13 +768,31 @@ public:
         return r;
     }
 
+    // [G337] Async publish: in confined mode queues to the publisher thread and suspends until the
+    // Runtime's publish callback returns, resuming via posted resume on the module thread.
+    template <class Event>
+    PublishAsyncAwaitable publish_async(std::string_view event_id, const Event& ev) const {
+        auto enc = encode(ev);
+        if (!enc) return PublishAsyncAwaitable(unexpected(module_error("the event payload does not match its schema")));
+        if (core_ != nullptr && core_->confined && core_->publisher) {
+            Executor* ex = core_->resume_executor_ensure_started();
+            if (ex == nullptr) {
+                wipe(*enc);
+                return PublishAsyncAwaitable(unexpected(Failure(ErrorCode::NotReady, "executor closed")));
+            }
+            auto cell = std::make_shared<CompletionCell<Result<void>>>(*ex);
+            auto q = core_->publisher->enqueue(std::string(event_id), std::move(*enc), cell);
+            if (!q) return PublishAsyncAwaitable(unexpected(std::move(q).error()));
+            return PublishAsyncAwaitable(std::move(cell));
+        }
+        auto r = publish_encoded(event_id, *enc);
+        wipe(*enc);
+        return PublishAsyncAwaitable(std::move(r));
+    }
+
     Result<void> publish_scoped_encoded(std::string_view event_id, std::span<const std::uint8_t> data) const {
-        auto c = active_invocation();
-        if (!c) return unexpected(std::move(c).error());
-        if (data.empty()) return unexpected(module_error("an event payload is one CBOR map"));
-        std::string id(event_id);
-        const logos_result_t r = (*c)->vtable->publish(*c, id.c_str(), data.data(), data.size());
-        return abi_check::read_status(r);
+        if (core_ == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no instance core"));
+        return detail::InstanceCore::publish_scoped_on_ctx(core_->current_invocation_sync(), event_id, data);
     }
 
     template <class Event>
@@ -261,93 +805,197 @@ public:
     }
 
     Result<Caller> caller() const {
-        auto c = active_invocation();
-        if (!c) return unexpected(std::move(c).error());
-        logos_caller_view_t view{};
-        const logos_result_t r = (*c)->vtable->caller(*c, &view);
-        if (auto st = abi_check::read_status(r); !st) return unexpected(std::move(st).error());
-        if (auto chk = abi_check::check_caller_view(view); !chk) return unexpected(std::move(chk).error());
-        Caller out;
-        out.kind = view.kind == LOGOS_CALLER_MODULE ? CallerKind::Module : CallerKind::SystemService;
-        out.runtime_instance.assign(text_view(view.runtime_instance_id));
-        if (view.kind == LOGOS_CALLER_MODULE) out.module_instance.emplace(text_view(view.module_instance_id));
-        return out;
+        if (core_ == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no instance core"));
+        return detail::InstanceCore::read_caller_from_ctx(core_->current_invocation_sync());
     }
 
     bool is_cancelled() const noexcept {
-        const logos_invocation_context_t* c = current_invocation();
-        if (c == nullptr) return false;
-        if (!abi_check::check_invocation_context(c)) return false;
+        if (core_ == nullptr) return false;
+        const logos_invocation_context_t* c = core_->current_invocation_sync();
+        if (c == nullptr || !abi_check::check_invocation_context(c)) return false;
         return c->vtable->is_cancelled(c);
     }
 
-    // [G611, G612] Reports an unrecoverable module failure once through Runtime Control.
+    // [G611, G612, Fable S4/P6] Reports an unrecoverable failure once via minimal prepared call.
     void report_failure(std::string_view reason) const noexcept {
-        if (runtime_control_ == nullptr || runtime_control_->vtable == nullptr ||
-            runtime_control_->vtable->call == nullptr)
-            return;
-        catch_all([&] {
-            std::vector<std::uint8_t> req;
-            cbor::Writer w(req);
-            if (!reason.empty()) {
-                w.map(1);
-                w.text("reason");
-                w.text(reason);
-            } else {
-                w.map(0);
-            }
-            std::uint8_t* out_buf = nullptr;
-            std::size_t out_len = 0;
-            const logos_result_t r = runtime_control_->vtable->call(runtime_control_, "report_failure", req.data(),
-                                                                    req.size(), &out_buf, &out_len);
-            if (r.code == LOGOS_OK && out_buf != nullptr && runtime_control_->vtable->release_response != nullptr) {
-                runtime_control_->vtable->release_response(runtime_control_, out_buf, out_len);
-            }
-        });
+        if (core_ == nullptr) return;
+        submit_prepared_report_failure(core_->runtime_control, core_->release_set, &core_->service_thread, reason);
     }
+
+    // [Fable S10] Defers a failure report onto the lazy service thread (for RC end callbacks).
+    void report_failure_deferred(std::string_view method) const noexcept {
+        if (core_ == nullptr) return;
+        core_->mark_failed_and_report(method, /*deferred=*/true);
+    }
+
+    // Runtime observability counters (used by conform_probe_module and tests).
+    std::uint64_t publish_refusals() const noexcept {
+        if (core_ == nullptr) return 0u;
+        if (core_->confined && core_->publisher) return core_->publisher->publish_refusals();
+        return core_->shared_publish_refusals.load(std::memory_order_relaxed);
+    }
+    std::uint32_t last_publish_refusal_code() const noexcept {
+        if (core_ == nullptr) return 0u;
+        if (core_->confined && core_->publisher) return core_->publisher->last_publish_refusal_code();
+        return core_->shared_last_publish_refusal_code.load(std::memory_order_relaxed);
+    }
+    std::uint64_t posts_refused() const noexcept {
+        if (core_ == nullptr || !core_->module_thread) return 0u;
+        return core_->module_thread->posts_refused();
+    }
+    std::uint64_t live_tasks() const noexcept { return core_ != nullptr ? core_->task_tracker.live_tasks() : 0u; }
+    std::uint64_t invocations_outstanding() const noexcept {
+        return core_ != nullptr ? core_->outstanding.count() : 0u;
+    }
+    std::uint64_t running_lane_jobs() const noexcept {
+        return core_ != nullptr ? core_->running_lane_jobs() : 0u;
+    }
+
+    detail::InstanceCore* core_ptr() const noexcept { return core_; }
 
 private:
-    const logos_invocation_context_t* current_invocation() const noexcept {
-        if (invocation_access_.current == nullptr) return nullptr;
-        return invocation_access_.current(invocation_access_.state);
-    }
-
-    Result<const logos_invocation_context_t*> active_invocation() const {
-        const logos_invocation_context_t* c = current_invocation();
-        if (c == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no active provider entry on this thread"));
-        if (auto chk = abi_check::check_invocation_context(c); !chk) return unexpected(std::move(chk).error());
-        return c;
-    }
-
-    const logos_runtime_control_binding_t* runtime_control_ = nullptr;
-    logos_publish_fn publish_fn_ = nullptr;
-    void* publish_user_data_ = nullptr;
-    logos_invocation_access_t invocation_access_{};
+    detail::InstanceCore* core_ = nullptr;
 };
 
-// Shared-mode provider invocation context passed to every generated handler.
+// Move-only provider invocation handle (shared, confined, sync, and async).
+// For async provider invocations, dropping an uncompleted `Invocation` automatically completes it
+// (`NOT_READY` on teardown, `MODULE_ERROR` otherwise) and calls `execution_release` exactly once.
 class Invocation {
 public:
-    explicit Invocation(const Services& services) noexcept : services_(&services) {}
+    explicit Invocation(const Services& services, const logos_invocation_context_t* captured_ctx = nullptr)
+        : services_(services),
+          state_(std::make_shared<detail::InvocationState>(services.core_ptr(), nullptr, captured_ctx)),
+          owns_completion_(false) {}
+
+    Invocation(const Services& services, std::shared_ptr<detail::InvocationState> state, bool owns_completion = true) noexcept
+        : services_(services), state_(std::move(state)), owns_completion_(owns_completion) {}
+
     Invocation(const Invocation&) = delete;
     Invocation& operator=(const Invocation&) = delete;
 
-    const Services& services() const noexcept { return *services_; }
-    Result<Caller> caller() const { return services_->caller(); }
-    bool is_cancelled() const noexcept { return services_->is_cancelled(); }
+    Invocation(Invocation&& o) noexcept
+        : services_(o.services_),
+          state_(std::move(o.state_)),
+          owns_completion_(std::exchange(o.owns_completion_, false)) {}
+
+    Invocation& operator=(Invocation&& o) noexcept {
+        if (this != &o) {
+            finalize_if_owned();
+            services_ = o.services_;
+            state_ = std::move(o.state_);
+            owns_completion_ = std::exchange(o.owns_completion_, false);
+        }
+        return *this;
+    }
+
+    ~Invocation() { finalize_if_owned(); }
+
+    const Services& services() const noexcept { return services_; }
+
+    Result<Caller> caller() const {
+        if (!state_) return services_.caller();
+        return detail::InstanceCore::read_caller_from_ctx(state_->invocation_ctx());
+    }
+
+    bool is_cancelled() const noexcept { return state_ ? state_->is_cancelled() : services_.is_cancelled(); }
+    bool is_runtime_cancelled() const noexcept { return state_ && state_->is_runtime_cancelled(); }
+    bool is_teardown_cancelled() const noexcept { return state_ && state_->is_teardown_cancelled(); }
+
+    CancelledAwaitable cancelled() const noexcept { return CancelledAwaitable(state_); }
+
+    void on_cancel(Closure cb) const noexcept {
+        if (state_) state_->on_cancel(std::move(cb));
+    }
+
+    bool wait_for_cancel(std::chrono::milliseconds timeout) const noexcept {
+        return state_ ? state_->wait_for_cancel(timeout) : false;
+    }
 
     Result<void> publish_scoped_encoded(std::string_view event_id, std::span<const std::uint8_t> data) const {
-        return services_->publish_scoped_encoded(event_id, data);
+        if (!state_) return services_.publish_scoped_encoded(event_id, data);
+        return detail::InstanceCore::publish_scoped_on_ctx(state_->invocation_ctx(), event_id, data);
     }
 
     template <class Event>
     Result<void> publish_scoped(std::string_view event_id, const Event& ev) const {
-        return services_->publish_scoped(event_id, ev);
+        auto enc = encode(ev);
+        if (!enc) return unexpected(module_error("the event payload does not match its schema"));
+        auto r = publish_scoped_encoded(event_id, *enc);
+        wipe(*enc);
+        return r;
     }
 
+    // Creates a non-owning view of the same invocation state (e.g., for lane workers).
+    Invocation borrow_view() const noexcept { return Invocation(services_, state_, false); }
+    const std::shared_ptr<detail::InvocationState>& state_ptr() const noexcept { return state_; }
+
 private:
-    const Services* services_;
+    void finalize_if_owned() noexcept {
+        if (owns_completion_ && state_ && state_->is_async() && !state_->is_completed()) {
+            const ErrorCode code = state_->is_teardown_cancelled() ? ErrorCode::NotReady : ErrorCode::Module;
+            state_->complete_err(Failure(code, code == ErrorCode::NotReady ? "module stopping" : "invocation dropped"));
+        }
+    }
+
+    Services services_;
+    std::shared_ptr<detail::InvocationState> state_;
+    bool owns_completion_ = false;
 };
+
+// Runs a blocking closure `work(Invocation)` on `lane` and resumes the awaiting coroutine on the
+// instance's executor via `CompletionCell` (Fable R4, R5, P9, C1).
+template <class Resp, class Work>
+inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv, std::string method, Work work) {
+    if (!lane) co_return unexpected(module_error("null blocking lane"));
+    auto st = inv.state_ptr();
+    if (!st || st->core == nullptr) co_return unexpected(module_error("invocation has no instance core"));
+    if (st->is_cancelled()) {
+        co_return unexpected(Failure(st->is_teardown_cancelled() ? ErrorCode::NotReady : ErrorCode::Cancelled));
+    }
+    Executor* ex = st->core->resume_executor_ensure_started();
+    if (ex == nullptr) co_return unexpected(Failure(ErrorCode::NotReady, "executor closed"));
+
+    struct Job final : LaneJobBase {
+        std::string meth;
+        std::shared_ptr<detail::InvocationState> st;
+        std::shared_ptr<CompletionCell<Result<Resp>>> cell;
+        Services services;
+        Work fn;
+
+        Job(std::string m, std::shared_ptr<detail::InvocationState> s,
+            std::shared_ptr<CompletionCell<Result<Resp>>> c, Services sv, Work w)
+            : meth(std::move(m)), st(std::move(s)), cell(std::move(c)), services(sv), fn(std::move(w)) {}
+
+        std::string_view method() const noexcept override { return meth; }
+        bool is_cancelled() const noexcept override { return st && st->is_cancelled(); }
+        void run() override {
+            Invocation view(services, st, false);
+            Result<Resp> r = fn(view);
+            if (st && st->core != nullptr && st->core->failed.failed()) {
+                cell->complete(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))));
+                return;
+            }
+            cell->complete(std::move(r));
+        }
+        void reject(ErrorCode code) noexcept override { cell->complete(unexpected(Failure(code))); }
+    };
+
+    auto cell = std::make_shared<CompletionCell<Result<Resp>>>(*ex);
+    auto job = std::make_shared<Job>(std::move(method), st, cell, inv.services(), std::move(work));
+    switch (lane->submit(job)) {
+        case LaneSubmitStatus::Accepted:
+            co_return co_await *cell;
+        case LaneSubmitStatus::Refused:
+            co_return unexpected(Failure(ErrorCode::NotReady, "lane queue full"));
+        case LaneSubmitStatus::Cancelled:
+            co_return unexpected(Failure(st->is_teardown_cancelled() ? ErrorCode::NotReady : ErrorCode::Cancelled));
+        case LaneSubmitStatus::Closed:
+            co_return unexpected(Failure(ErrorCode::NotReady, "lane closed"));
+        case LaneSubmitStatus::Failed:
+            co_return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+    }
+    co_return unexpected(module_error("unreachable lane status"));
+}
 
 // Copied initialization data handed to the module author's factory (INTERFACE §2.6).
 struct ModuleInit {
@@ -357,7 +1005,7 @@ struct ModuleInit {
     std::optional<std::uint64_t> configuration_revision;
 };
 
-// --- Shared-mode provider runtime internals ------------------------------------------------------
+// --- Unified provider runtime internals (shared + confined + async) ------------------------------
 
 namespace provider {
 
@@ -365,28 +1013,81 @@ inline constexpr std::size_t kMaxConfigValueBytes = 8u * 1024u * 1024u;
 inline constexpr std::size_t kMaxTypedCount = static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
 
 template <class Base>
-struct SharedContext {
+struct ProviderContext {
+    std::unique_ptr<detail::InstanceCore> core;
     Services services;
-    FailedState failed;
     std::unique_ptr<Base> instance;
 
-    SharedContext(Services s, std::unique_ptr<Base> inst) noexcept : services(s), instance(std::move(inst)) {}
+    ProviderContext(std::unique_ptr<detail::InstanceCore> c, std::unique_ptr<Base> inst) noexcept
+        : core(std::move(c)), services(core.get()), instance(std::move(inst)) {}
+
+    FailedState& failed() noexcept { return core->failed; }
+    bool is_confined() const noexcept { return core->confined; }
+
+    // [Fable S6] Unified 5-step destroy order for BOTH shared and confined modes.
+    void destroy_all() noexcept {
+        if (!core) {
+            guarded_destroy([&] { instance.reset(); });
+            return;
+        }
+        // [G338, G613] Calling destroy from the instance's own confined module thread aborts.
+        if (core->confined && core->module_thread) {
+            LOGOS_SDK_REQUIRE(!core->module_thread->runs_on_this_thread(),
+                              "destroy called on its own confined module thread");
+        }
+        // Step 1: request teardown cancellation for every outstanding invocation (G338).
+        core->outstanding.cancel_all_for_teardown();
+
+        // Step 2: run author's `destroy()` (on module thread in confined mode while completions &
+        // publisher are still running [G437]; inline in shared mode).
+        if (instance) {
+            if (core->confined && core->module_thread) {
+                core->module_thread->call_sync([&] { guarded_destroy([&] { instance->destroy(); }); },
+                                               /*system=*/true);
+            } else {
+                guarded_destroy([&] { instance->destroy(); });
+            }
+        }
+
+        // Step 3: close lanes (queued -> NOT_READY, join running workers); then wait up to 2 s
+        // for any remaining outstanding invocations and complete survivors NOT_READY (G338).
+        core->close_lanes();
+        core->outstanding.wait_and_complete_not_ready(std::chrono::milliseconds(2000));
+
+        // Step 4: sweep remaining releases (one-releaser-per-entry, Fable S7), join SDK threads
+        // (publisher drains every queued event before joining [destroy_order], then module thread,
+        // then lazy service thread), then destroy all still-suspended coroutine frames (Fable S9).
+        if (core->release_set) core->release_set->sweep_all();
+        if (core->confined) {
+            if (core->publisher) core->publisher->drain_and_close();
+            if (core->module_thread) core->module_thread->close();
+        }
+        core->service_thread.close();
+        // Sweep once more in case a completion arrived just before service thread joined.
+        if (core->release_set) core->release_set->sweep_all();
+        core->task_tracker.destroy_all();
+
+        // Step 5: destroy the module value itself (nothing of the SDK's runs during destructor).
+        guarded_destroy([&] { instance.reset(); });
+    }
 };
 
-// [G611, G612] Guarded entry execution that reports the first caught exception to Runtime Control.
+// Backwards-compatible alias for C3 generated code.
+template <class Base>
+using SharedContext = ProviderContext<Base>;
+
+// [G611, G612, Fable S4/P6] Guarded entry execution reporting the first caught exception once.
 template <class Base, class F>
     requires std::is_invocable_r_v<logos_result_t, F&>
-inline logos_result_t guarded_report(SharedContext<Base>& ctx, std::string_view method, F&& body) noexcept {
-    if (ctx.failed.failed()) return text_result(ErrorCode::Module, {kFailedInstanceText});
+inline logos_result_t guarded_report(ProviderContext<Base>& ctx, std::string_view method, F&& body) noexcept {
+    if (ctx.core->failed.failed()) return text_result(ErrorCode::Module, {kFailedInstanceText});
 #if LOGOS_SDK_EXCEPTIONS
     try {
         return body();
     } catch (...) {
     }
     const ::logos::sdk::detail::PanicText reason(method);
-    ctx.failed.mark_failed(reason.view());
-    ::logos::sdk::detail::note_caught(method);
-    if (ctx.failed.take_report()) ctx.services.report_failure(ctx.failed.reason());
+    ctx.core->mark_failed_and_report(method, /*deferred=*/false);
     return text_result(ErrorCode::Module, {reason.view()});
 #else
     (void)method;
@@ -452,9 +1153,9 @@ inline Result<std::pair<cbor::Value, std::uint64_t>> check_configuration_input(
     return std::pair<cbor::Value, std::uint64_t>{std::move(*v), rev};
 }
 
-inline ModuleInit copy_init_input(const logos_module_init_input_t& input) {
+inline ModuleInit copy_init_input(const logos_module_init_input_t& input, detail::InstanceCore* core) {
     ModuleInit init;
-    init.services = Services(input);
+    init.services = Services(core);
     if (input.state_dir != nullptr) init.state_dir.emplace(input.state_dir);
     if (input.configuration_cbor != nullptr && input.configuration_cbor_len > 0) {
         init.configuration.emplace(input.configuration_cbor, input.configuration_cbor + input.configuration_cbor_len);
@@ -463,9 +1164,9 @@ inline ModuleInit copy_init_input(const logos_module_init_input_t& input) {
 }
 
 template <class Base, class CreateFn>
-inline logos_result_t shared_init_unconfigured(const logos_module_init_input_t* input,
-                                               logos_module_context_t** out_context, bool declares_events,
-                                               CreateFn&& create_fn) noexcept {
+inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* input,
+                                             logos_module_context_t** out_context, bool declares_events, bool confined,
+                                             CreateFn&& create_fn) noexcept {
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
@@ -474,11 +1175,37 @@ inline logos_result_t shared_init_unconfigured(const logos_module_init_input_t* 
             return failure_result(std::move(chk).error());
         if (input->configuration_cbor != nullptr)
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares no configuration"));
-        const ModuleInit init = copy_init_input(*input);
-        auto inst = create_fn(init);
-        if (!inst) return failure_result(std::move(inst).error());
-        if (!*inst) return failure_result(module_error("create returned null instance"));
-        auto* ctx = new (std::nothrow) SharedContext<Base>(init.services, std::move(*inst));
+        auto core = std::make_unique<detail::InstanceCore>(*input, confined);
+        if (confined && !core->start_confined())
+            return failure_result(module_error("failed to start confined module threads"));
+        const ModuleInit init = copy_init_input(*input, core.get());
+        Result<std::unique_ptr<Base>> inst = unexpected(module_error("init did not run"));
+        bool panicked = false;
+        if (confined) {
+            core->module_thread->call_sync(
+                [&] {
+                    if (!catch_all([&] { inst = create_fn(init); })) panicked = true;
+                },
+                /*system=*/true);
+        } else {
+            inst = create_fn(init);
+        }
+        if (panicked) {
+            core->close_lanes();
+            if (core->publisher) core->publisher->drain_and_close();
+            if (core->module_thread) core->module_thread->close();
+            core->service_thread.close();
+            detail::note_caught("init", "init fails");
+            return text_result(ErrorCode::Module, {"panic in `init`"});
+        }
+        if (!inst || !*inst) {
+            core->close_lanes();
+            if (core->publisher) core->publisher->drain_and_close();
+            if (core->module_thread) core->module_thread->close();
+            core->service_thread.close();
+            return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
+        }
+        auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));
         if (ctx == nullptr) return failure_result(module_error("out of memory for the module context"));
         *out_context = reinterpret_cast<logos_module_context_t*>(ctx);
         return ok_result();
@@ -486,17 +1213,18 @@ inline logos_result_t shared_init_unconfigured(const logos_module_init_input_t* 
 }
 
 template <class Base, class ConfigT, class CreateFn>
-inline logos_result_t shared_init_configured(const logos_module_init_input_t* input,
-                                             logos_module_context_t** out_context, bool declares_events,
-                                             const ConfigurationRoots& roots, schema::At root_at,
-                                             CreateFn&& create_fn) noexcept {
+inline logos_result_t init_configured_impl(const logos_module_init_input_t* input,
+                                           logos_module_context_t** out_context, bool declares_events, bool confined,
+                                           const ConfigurationRoots& roots, schema::At root_at,
+                                           CreateFn&& create_fn) noexcept {
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
     return guarded_init([&]() -> logos_result_t {
         if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
             return failure_result(std::move(chk).error());
-        ModuleInit init = copy_init_input(*input);
+        auto core = std::make_unique<detail::InstanceCore>(*input, confined);
+        ModuleInit init = copy_init_input(*input, core.get());
         if (!init.configuration.has_value())
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares a configuration"));
         auto checked = check_configuration_input(*init.configuration, roots, root_at);
@@ -504,14 +1232,73 @@ inline logos_result_t shared_init_configured(const logos_module_init_input_t* in
         init.configuration_revision = checked->second;
         ConfigT cfg = from_checked<ConfigT>(checked->first);
         checked->first.wipe_tree();
-        auto inst = create_fn(init, cfg);
-        if (!inst) return failure_result(std::move(inst).error());
-        if (!*inst) return failure_result(module_error("create returned null instance"));
-        auto* ctx = new (std::nothrow) SharedContext<Base>(init.services, std::move(*inst));
+        if (confined && !core->start_confined())
+            return failure_result(module_error("failed to start confined module threads"));
+        Result<std::unique_ptr<Base>> inst = unexpected(module_error("init did not run"));
+        bool panicked = false;
+        if (confined) {
+            core->module_thread->call_sync(
+                [&] {
+                    if (!catch_all([&] { inst = create_fn(init, cfg); })) panicked = true;
+                },
+                /*system=*/true);
+        } else {
+            inst = create_fn(init, cfg);
+        }
+        if (panicked) {
+            core->close_lanes();
+            if (core->publisher) core->publisher->drain_and_close();
+            if (core->module_thread) core->module_thread->close();
+            core->service_thread.close();
+            detail::note_caught("init", "init fails");
+            return text_result(ErrorCode::Module, {"panic in `init`"});
+        }
+        if (!inst || !*inst) {
+            core->close_lanes();
+            if (core->publisher) core->publisher->drain_and_close();
+            if (core->module_thread) core->module_thread->close();
+            core->service_thread.close();
+            return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
+        }
+        auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));
         if (ctx == nullptr) return failure_result(module_error("out of memory for the module context"));
         *out_context = reinterpret_cast<logos_module_context_t*>(ctx);
         return ok_result();
     });
+}
+
+template <class Base, class CreateFn>
+inline logos_result_t shared_init_unconfigured(const logos_module_init_input_t* input,
+                                               logos_module_context_t** out_context, bool declares_events,
+                                               CreateFn&& create_fn) noexcept {
+    return init_unconfigured_impl<Base>(input, out_context, declares_events, /*confined=*/false,
+                                        std::forward<CreateFn>(create_fn));
+}
+
+template <class Base, class ConfigT, class CreateFn>
+inline logos_result_t shared_init_configured(const logos_module_init_input_t* input,
+                                             logos_module_context_t** out_context, bool declares_events,
+                                             const ConfigurationRoots& roots, schema::At root_at,
+                                             CreateFn&& create_fn) noexcept {
+    return init_configured_impl<Base, ConfigT>(input, out_context, declares_events, /*confined=*/false, roots, root_at,
+                                               std::forward<CreateFn>(create_fn));
+}
+
+template <class Base, class CreateFn>
+inline logos_result_t confined_init_unconfigured(const logos_module_init_input_t* input,
+                                                 logos_module_context_t** out_context, bool declares_events,
+                                                 CreateFn&& create_fn) noexcept {
+    return init_unconfigured_impl<Base>(input, out_context, declares_events, /*confined=*/true,
+                                        std::forward<CreateFn>(create_fn));
+}
+
+template <class Base, class ConfigT, class CreateFn>
+inline logos_result_t confined_init_configured(const logos_module_init_input_t* input,
+                                               logos_module_context_t** out_context, bool declares_events,
+                                               const ConfigurationRoots& roots, schema::At root_at,
+                                               CreateFn&& create_fn) noexcept {
+    return init_configured_impl<Base, ConfigT>(input, out_context, declares_events, /*confined=*/true, roots, root_at,
+                                               std::forward<CreateFn>(create_fn));
 }
 
 template <class Base, class ConfigT>
@@ -520,7 +1307,7 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
                                                  schema::At root_at) noexcept {
     clear_last_failure();
     if (module == nullptr) return failure_result(module_error("null module context"));
-    auto* ctx = reinterpret_cast<SharedContext<Base>*>(module);
+    auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
     return guarded_report(*ctx, "apply_configuration", [&]() -> logos_result_t {
         if (auto chk = abi_check::check_configuration_bytes(cfg_cbor, cfg_len, true); !chk)
             return failure_result(std::move(chk).error());
@@ -528,7 +1315,21 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
         if (!checked) return failure_result(std::move(checked).error());
         ConfigT cfg = from_checked<ConfigT>(checked->first);
         checked->first.wipe_tree();
-        auto r = ctx->instance->apply_configuration(cfg);
+        Result<void> r;
+        if (ctx->core->confined && ctx->core->module_thread) {
+            bool panicked = false;
+            const bool ran = ctx->core->module_thread->call_sync([&] {
+                if (!catch_all([&] { r = ctx->instance->apply_configuration(cfg); })) panicked = true;
+            });
+            if (panicked) {
+                const detail::PanicText reason("apply_configuration");
+                ctx->core->mark_failed_and_report("apply_configuration");
+                return text_result(ErrorCode::Module, {reason.view()});
+            }
+            if (!ran) return failure_result(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        } else {
+            r = ctx->instance->apply_configuration(cfg);
+        }
         if (!r) return failure_result(std::move(r).error());
         return ok_result();
     });
@@ -538,10 +1339,8 @@ template <class Base>
 inline void shared_destroy(logos_module_context_t* module) noexcept {
     clear_last_failure();
     if (module == nullptr) return;
-    auto* ctx = reinterpret_cast<SharedContext<Base>*>(module);
-    guarded_destroy([&] {
-        if (ctx->instance) ctx->instance->destroy();
-    });
+    auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
+    ctx->destroy_all();
     guarded_destroy([&] { delete ctx; });
 }
 
@@ -565,7 +1364,7 @@ inline logos_result_t shared_dispatch(logos_module_context_t* module, const char
     if (method == nullptr) return failure_result(Failure(ErrorCode::MethodNotFound, "null method"));
     if (params_cbor == nullptr && params_len != 0)
         return failure_result(Failure(ErrorCode::InvalidParams, "null params with a length"));
-    auto* ctx = reinterpret_cast<SharedContext<Base>*>(module);
+    auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
     const std::string_view bare(method);
     return guarded_report(*ctx, bare, [&]() -> logos_result_t {
         auto response = route_fn(*ctx, bare, bytes_view(params_cbor, params_len));
@@ -577,27 +1376,11 @@ inline logos_result_t shared_dispatch(logos_module_context_t* module, const char
     });
 }
 
-// Validates request bytes, invokes handler, encodes and validates response bytes.
-template <class Req, class Resp, class Base, class CallHandler>
-inline Result<std::vector<std::uint8_t>> dispatch_method(SharedContext<Base>& ctx, schema::At req_at,
-                                                         schema::At resp_at, bool sensitive_req, bool sensitive_resp,
-                                                         std::span<const std::uint8_t> params,
-                                                         CallHandler&& call_handler) {
-    auto v = decode_payload(params);
-    if (!v) return unexpected(to_failure(v.error()));
-    std::vector<cbor::Value> path;
-    if (!schema::validate(req_at, *v, path, sensitive_req)) {
-        v->wipe_tree();
-        Failure f(ErrorCode::InvalidParams);
-        f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
-        return unexpected(std::move(f));
-    }
-    Req req = from_checked<Req>(*v);
-    v->wipe_tree();
-    Invocation inv(ctx.services);
-    auto resp = call_handler(inv, req);
-    if (!resp) return unexpected(std::move(resp).error());
-    std::vector<std::uint8_t> out = encode_unchecked(*resp);
+// Encodes and validates a handler's response into canonical CBOR bytes.
+template <class Resp>
+inline Result<std::vector<std::uint8_t>> encode_checked_bytes(const Resp& resp, schema::At resp_at,
+                                                              bool sensitive_resp) {
+    std::vector<std::uint8_t> out = encode_unchecked(resp);
     cbor::DecodeOptions o;
     o.keep_invalid_utf8 = true;
     auto rv = cbor::decode(out, o);
@@ -613,6 +1396,278 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(SharedContext<Base>& ct
         return unexpected(module_error("the response does not match its schema"));
     }
     return out;
+}
+
+// Invokes a sync handler directly (shared) or on the module thread (confined).
+template <class Req, class Resp, class Base, class CallHandler>
+inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& req, CallHandler&& call_handler) {
+    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    if (ctx.core->confined && ctx.core->module_thread) {
+        Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        bool panicked = false;
+        const bool ran = ctx.core->module_thread->call_sync([&] {
+            Invocation inv(ctx.services, cap);
+            if (!catch_all([&] { resp = call_handler(inv, req); })) panicked = true;
+        });
+        if (panicked) {
+#if LOGOS_SDK_EXCEPTIONS
+            throw int(1);  // caught by outer `guarded_report` with exact method name
+#else
+            return unexpected(module_error("panic"));
+#endif
+        }
+        if (!ran) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        return resp;
+    }
+    Invocation inv(ctx.services, cap);
+    return call_handler(inv, req);
+}
+
+// Validates request bytes, invokes sync handler (on module thread when confined), encodes and validates response.
+template <class Req, class Resp, class Base, class CallHandler>
+inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& ctx, schema::At req_at,
+                                                         schema::At resp_at, bool sensitive_req, bool sensitive_resp,
+                                                         std::span<const std::uint8_t> params,
+                                                         CallHandler&& call_handler) {
+    auto v = decode_payload(params);
+    if (!v) return unexpected(to_failure(v.error()));
+    std::vector<cbor::Value> path;
+    if (!schema::validate(req_at, *v, path, sensitive_req)) {
+        v->wipe_tree();
+        Failure f(ErrorCode::InvalidParams);
+        f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
+        return unexpected(std::move(f));
+    }
+    Req req = from_checked<Req>(*v);
+    v->wipe_tree();
+    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    if (ctx.core->confined && ctx.core->module_thread) {
+        bool panicked = false;
+        const bool ran = ctx.core->module_thread->call_sync([&] {
+            Invocation inv(ctx.services, cap);
+            if (!catch_all([&] { resp = call_handler(inv, req); })) panicked = true;
+        });
+        if (panicked) {
+#if LOGOS_SDK_EXCEPTIONS
+            throw int(1);  // caught by outer `guarded_report` with exact method name
+#else
+            return unexpected(module_error("panic"));
+#endif
+        }
+        if (!ran) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    } else {
+        Invocation inv(ctx.services, cap);
+        resp = call_handler(inv, req);
+    }
+    if (!resp) return unexpected(std::move(resp).error());
+    return encode_checked_bytes(*resp, resp_at, sensitive_resp);
+}
+
+// --- Async Provider (`_MODULE_async_api`) helpers (INTERFACE §2.9.2, G338, Fable C1/S9) ----------
+
+// Free coroutine function (parameters copied into coroutine frame — never a capturing lambda!).
+template <class Req, class Resp, class Base, class CallAsync>
+inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared_ptr<detail::InvocationState> st,
+                                         std::string method, schema::At resp_at, bool sensitive_resp, Req req,
+                                         CallAsync call_async) {
+    struct CompletionGuard {
+        std::shared_ptr<detail::InvocationState> st;
+        ~CompletionGuard() {
+            if (st && st->is_async() && !st->is_completed()) {
+                const ErrorCode code = st->is_teardown_cancelled() ? ErrorCode::NotReady : ErrorCode::Module;
+                st->complete_err(
+                    Failure(code, code == ErrorCode::NotReady ? "module stopping" : "invocation dropped"));
+            }
+        }
+    } guard{st};
+
+    Invocation inv(ctx->services, st, /*owns_completion=*/false);
+    Result<Resp> res = unexpected(module_error("handler did not finish"));
+#if LOGOS_SDK_EXCEPTIONS
+    try {
+        res = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+    } catch (...) {
+        const detail::PanicText reason(method);
+        ctx->core->mark_failed_and_report(method, /*deferred=*/false);
+        st->complete_err(Failure(ErrorCode::Module, std::string(reason.view())));
+        co_return;
+    }
+#else
+    (void)method;
+    res = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+#endif
+    if (ctx->core->failed.failed()) {
+        st->complete_err(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        co_return;
+    }
+    if (!res) {
+        st->complete_err(std::move(res).error());
+        co_return;
+    }
+    auto encoded = encode_checked_bytes(*res, resp_at, sensitive_resp);
+    if (!encoded) {
+        st->complete_err(std::move(encoded).error());
+        co_return;
+    }
+    st->complete_ok(std::move(*encoded));
+}
+
+// Dispatches an async provider invocation for a known method into a tracked C++20 coroutine.
+template <class Req, class Resp, class Base, class CallAsync>
+inline void async_dispatch_method(ProviderContext<Base>& ctx, std::shared_ptr<detail::InvocationState> st,
+                                  std::string_view method, schema::At req_at, schema::At resp_at, bool sensitive_req,
+                                  bool sensitive_resp, std::span<const std::uint8_t> params, CallAsync call_async) {
+    auto v = decode_payload(params);
+    if (!v) {
+        st->complete_err(to_failure(v.error()));
+        return;
+    }
+    std::vector<cbor::Value> path;
+    if (!schema::validate(req_at, *v, path, sensitive_req)) {
+        v->wipe_tree();
+        Failure f(ErrorCode::InvalidParams);
+        f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
+        st->complete_err(std::move(f));
+        return;
+    }
+    Req req = from_checked<Req>(*v);
+    v->wipe_tree();
+    Executor* ex = ctx.core->resume_executor_ensure_started();
+    if (ex == nullptr) {
+        st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        return;
+    }
+    Task<void> t = run_async_handler_task<Req, Resp>(&ctx, st, std::string(method), resp_at, sensitive_resp,
+                                                     std::move(req), std::move(call_async));
+    if (!spawn_root(std::move(t), ctx.core->task_tracker, *ex, &ctx.core->failed, &detail::InstanceCore::panic_hook,
+                    ctx.core.get(), method)) {
+        st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    }
+}
+
+// Runs an async `Task<Result<Resp>>` handler synchronously (for `_MODULE_dispatch` and `_CALL_*`
+// on modules generated with `--async-api`).
+template <class Req, class Resp, class Base, class CallAsync>
+inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_ptr<detail::InvocationState> st,
+                                       std::string method, Req req, CallAsync call_async,
+                                       std::shared_ptr<std::mutex> mu, std::shared_ptr<std::condition_variable> cv,
+                                       std::shared_ptr<bool> done, std::shared_ptr<Result<Resp>> out) {
+    Invocation inv(ctx->services, st, /*owns_completion=*/false);
+    Result<Resp> r = unexpected(module_error("handler did not finish"));
+#if LOGOS_SDK_EXCEPTIONS
+    try {
+        r = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+    } catch (...) {
+        const detail::PanicText reason(method);
+        ctx->core->mark_failed_and_report(method, /*deferred=*/false);
+        r = unexpected(Failure(ErrorCode::Module, std::string(reason.view())));
+    }
+#else
+    (void)method;
+    r = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+#endif
+    if (ctx->core->failed.failed() && r.has_value()) {
+        r = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+    }
+    {
+        std::lock_guard<std::mutex> lock(*mu);
+        *out = std::move(r);
+        *done = true;
+    }
+    cv->notify_one();
+}
+
+template <class Req, class Resp, class Base, class CallAsync>
+inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::string_view method, Req req,
+                                            CallAsync call_async) {
+    if (ctx.core->failed.failed()) return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+    Executor* ex = ctx.core->resume_executor_ensure_started();
+    if (ex == nullptr) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap);
+    auto mu = std::make_shared<std::mutex>();
+    auto cv = std::make_shared<std::condition_variable>();
+    auto done = std::make_shared<bool>(false);
+    auto out = std::make_shared<Result<Resp>>(unexpected(Failure(ErrorCode::NotReady, "module instance is stopping")));
+    Task<void> t = run_sync_bridge_task<Req, Resp>(&ctx, st, std::string(method), std::move(req), std::move(call_async),
+                                                   mu, cv, done, out);
+    if (!spawn_root(std::move(t), ctx.core->task_tracker, *ex, &ctx.core->failed, &detail::InstanceCore::panic_hook,
+                    ctx.core.get(), method)) {
+        return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    }
+    std::unique_lock<std::mutex> lock(*mu);
+    cv->wait(lock, [&] { return *done; });
+    return std::move(*out);
+}
+
+template <class Req, class Resp, class Base, class CallAsync>
+inline Result<std::vector<std::uint8_t>> dispatch_async_method_sync(ProviderContext<Base>& ctx, std::string_view method,
+                                                                    schema::At req_at, schema::At resp_at,
+                                                                    bool sensitive_req, bool sensitive_resp,
+                                                                    std::span<const std::uint8_t> params,
+                                                                    CallAsync call_async) {
+    auto v = decode_payload(params);
+    if (!v) return unexpected(to_failure(v.error()));
+    std::vector<cbor::Value> path;
+    if (!schema::validate(req_at, *v, path, sensitive_req)) {
+        v->wipe_tree();
+        Failure f(ErrorCode::InvalidParams);
+        f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
+        return unexpected(std::move(f));
+    }
+    Req req = from_checked<Req>(*v);
+    v->wipe_tree();
+    auto resp = sync_call_async_handler<Req, Resp>(ctx, method, std::move(req), std::move(call_async));
+    if (!resp) return unexpected(std::move(resp).error());
+    return encode_checked_bytes(*resp, resp_at, sensitive_resp);
+}
+
+// Entry point for `logos_async_provider_api_t::submit`.
+template <class Base, class AsyncRouteFn>
+inline void async_submit(logos_module_context_t* module, logos_provider_invocation_t* raw_inv,
+                         AsyncRouteFn&& route_fn) noexcept {
+    clear_last_failure();
+    abi_check::check_provider_invocation(raw_inv);
+    LOGOS_SDK_REQUIRE(module != nullptr, "async_provider: null module context");
+    auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
+    std::shared_ptr<detail::InvocationState> st;
+    if (!catch_all([&] {
+            st = std::make_shared<detail::InvocationState>(ctx->core.get(), raw_inv, nullptr);
+            ctx->core->outstanding.insert(raw_inv, st);
+        })) {
+        raw_inv->complete(raw_inv, logos_result_t{LOGOS_ERR_MODULE, nullptr, nullptr, 0}, nullptr, 0,
+                          logos_response_owner_t{});
+        raw_inv->execution_release(raw_inv);
+        return;
+    }
+    if (ctx->core->failed.failed()) {
+        st->complete_err(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        return;
+    }
+    if (st->is_runtime_cancelled()) {
+        st->complete_err(Failure(ErrorCode::Cancelled, "invocation was already cancelled"));
+        return;
+    }
+    const std::string_view bare(raw_inv->method);
+    const bool ok = catch_all([&] { route_fn(*ctx, st, bare, bytes_view(raw_inv->params_cbor, raw_inv->params_cbor_len)); });
+    if (!ok) {
+        const detail::PanicText reason(bare);
+        ctx->core->mark_failed_and_report(bare, /*deferred=*/false);
+        st->complete_err(Failure(ErrorCode::Module, std::string(reason.view())));
+    }
+}
+
+// Entry point for `logos_async_provider_api_t::request_cancel`.
+template <class Base>
+inline void async_request_cancel(logos_module_context_t* module, logos_provider_invocation_t* raw_inv) noexcept {
+    clear_last_failure();
+    if (module == nullptr || raw_inv == nullptr) return;
+    auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
+    if (auto st = ctx->core->outstanding.find(raw_inv)) {
+        st->signal_cancel(/*is_teardown=*/false);
+    }
+    ctx->core->sweep_lanes_cancelled();
 }
 
 // Encodes and validates a handler's response into a checked `cbor::Value` for typed `_CALL_` outputs.

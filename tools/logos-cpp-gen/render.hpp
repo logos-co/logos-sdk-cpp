@@ -118,6 +118,11 @@ inline std::string bytes_init(const Bytes& b) {
     return s + "}";
 }
 
+struct RenderOptions {
+    bool confined = false;
+    bool async_api = false;
+};
+
 struct Rendered {
     std::string header_name, header;
     // For a module binding: its export lists, and `<stem>_module.cpp` defining what they list.
@@ -126,7 +131,8 @@ struct Rendered {
 
 class Renderer {
 public:
-    explicit Renderer(const Description& d, std::string source_name) : d_(d), source_(std::move(source_name)) {}
+    explicit Renderer(const Description& d, std::string source_name, RenderOptions opts = {})
+        : d_(d), source_(std::move(source_name)), opts_(opts) {}
 
     Rendered run() {
         index();
@@ -180,6 +186,7 @@ private:
 
     const Description& d_;
     std::string source_;
+    RenderOptions opts_;
     std::vector<std::uint32_t> docs_;                      // the documents rendered, in emit order
     std::optional<std::uint32_t> config_doc_;              // virtual index for d_.configuration->document
     std::map<NodeKey, TypeInfo> types_;                    // by node
@@ -1158,8 +1165,13 @@ private:
             const std::uint32_t resp_idx = decl_index_.at({m.doc, m.response});
             const std::string req_t = type_expr(m.doc, *doc(m.doc).declarations[req_idx].body);
             const std::string resp_t = type_expr(m.doc, *doc(m.doc).declarations[resp_idx].body);
-            b += "    virtual ::logos::sdk::Result<" + resp_t + "> " + method_cpp_name(m.bare) +
-                 "(::logos::sdk::Invocation& inv, const " + req_t + "& req) = 0;\n";
+            if (opts_.async_api) {
+                b += "    virtual ::logos::sdk::Task<::logos::sdk::Result<" + resp_t + ">> " + method_cpp_name(m.bare) +
+                     "(::logos::sdk::Invocation inv, " + req_t + " req) = 0;\n";
+            } else {
+                b += "    virtual ::logos::sdk::Result<" + resp_t + "> " + method_cpp_name(m.bare) +
+                     "(::logos::sdk::Invocation& inv, const " + req_t + "& req) = 0;\n";
+            }
         }
         for (const SurfaceEmit& ev : d_.surface_events) {
             const std::uint32_t ev_idx = decl_index_.at({ev.doc, ev.id});
@@ -1167,6 +1179,11 @@ private:
             b += "    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const " +
                  ev_t + "& event) {\n";
             b += "        return services.publish(" + quoted(ev.id) + ", event);\n    }\n";
+            if (opts_.async_api) {
+                b += "    static ::logos::sdk::PublishAsyncAwaitable publish_async(const ::logos::sdk::Services& services, const " +
+                     ev_t + "& event) {\n";
+                b += "        return services.publish_async(" + quoted(ev.id) + ", event);\n    }\n";
+            }
             b += "    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const " +
                  ev_t + "& event) {\n";
             b += "        return inv.publish_scoped(" + quoted(ev.id) + ", event);\n    }\n";
@@ -2259,8 +2276,23 @@ private:
         // 3. Convert to C++ Request & invoke handler
         s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val);\n";
         s += "        _logos_in_val->wipe_tree();\n";
-        s += "        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);\n";
-        s += "        auto _logos_resp = _logos_ctx->instance->" + method_cpp_name(sc.bare) + "(_logos_inv, _logos_req);\n";
+        if (opts_.async_api) {
+            s += "        auto _logos_resp = ::logos::sdk::provider::sync_call_async_handler<" + req_t + ", " + resp_t +
+                 ">(*_logos_ctx, " + quoted(sc.bare) + ", std::move(_logos_req),\n"
+                 "            [](ModuleBase& _logos_m, ::logos::sdk::Invocation _logos_inv, " + req_t +
+                 " _logos_r) { return _logos_m." + method_cpp_name(sc.bare) +
+                 "(std::move(_logos_inv), std::move(_logos_r)); });\n";
+        } else if (opts_.confined) {
+            s += "        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<" + req_t + ", " + resp_t +
+                 ">(*_logos_ctx, _logos_req,\n"
+                 "            [&](::logos::sdk::Invocation& _logos_inv, const " + req_t +
+                 "& _logos_r) { return _logos_ctx->instance->" + method_cpp_name(sc.bare) +
+                 "(_logos_inv, _logos_r); });\n";
+        } else {
+            s += "        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);\n";
+            s += "        auto _logos_resp = _logos_ctx->instance->" + method_cpp_name(sc.bare) +
+                 "(_logos_inv, _logos_req);\n";
+        }
         s += "        if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());\n";
 
         // 4. Encode & validate response
@@ -2347,15 +2379,64 @@ private:
                 const std::string resp_t = type_expr(m.doc, resp_ni);
                 const std::string tns = tables_ns(m.doc);
                 s += "    if (bare == " + quoted(m.bare) + ") {\n";
-                s += "        return ::logos::sdk::provider::dispatch_method<" + req_t + ", " + resp_t + ">(\n";
-                s += "            ctx, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(req_ni) +
-                     "u}, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(resp_ni) + "u}, " +
-                     (m.sensitive_request ? "true" : "false") + ", " + (m.sensitive_response ? "true" : "false") +
-                     ", params,\n";
-                s += "            [&](::logos::sdk::Invocation& inv, const " + req_t + "& req) { return ctx.instance->" +
-                     method_cpp_name(m.bare) + "(inv, req); });\n    }\n";
+                if (opts_.async_api) {
+                    s += "        return ::logos::sdk::provider::dispatch_async_method_sync<" + req_t + ", " + resp_t +
+                         ">(\n";
+                    s += "            ctx, " + quoted(m.bare) + ", ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(req_ni) + "u}, ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(resp_ni) + "u}, " + (m.sensitive_request ? "true" : "false") + ", " +
+                         (m.sensitive_response ? "true" : "false") + ", params,\n";
+                    s += "            [](ModuleBase& mod, ::logos::sdk::Invocation inv, " + req_t +
+                         " req) { return mod." + method_cpp_name(m.bare) +
+                         "(std::move(inv), std::move(req)); });\n    }\n";
+                } else {
+                    s += "        return ::logos::sdk::provider::dispatch_method<" + req_t + ", " + resp_t + ">(\n";
+                    s += "            ctx, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(req_ni) +
+                         "u}, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(resp_ni) + "u}, " +
+                         (m.sensitive_request ? "true" : "false") + ", " + (m.sensitive_response ? "true" : "false") +
+                         ", params,\n";
+                    s += "            [&](::logos::sdk::Invocation& inv, const " + req_t + "& req) { return ctx.instance->" +
+                         method_cpp_name(m.bare) + "(inv, req); });\n    }\n";
+                }
             }
             s += "    return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));\n}\n\n";
+        }
+
+        const bool emit_async_api = opts_.async_api && b.async_api.has_value();
+        if (emit_async_api) {
+            s += "void route_async_dispatch(\n"
+                 "    ModuleCtx& ctx, std::shared_ptr<::logos::sdk::detail::InvocationState> st,\n"
+                 "    std::string_view bare, std::span<const std::uint8_t> params) {\n";
+            if (d_.surface_methods.empty()) s += "    (void)ctx;\n    (void)bare;\n    (void)params;\n";
+            for (const SurfaceCall& m : d_.surface_methods) {
+                const std::uint32_t req_idx = decl_index_.at({m.doc, m.request});
+                const std::uint32_t resp_idx = decl_index_.at({m.doc, m.response});
+                const std::uint32_t req_ni = *doc(m.doc).declarations[req_idx].body;
+                const std::uint32_t resp_ni = *doc(m.doc).declarations[resp_idx].body;
+                const std::string req_t = type_expr(m.doc, req_ni);
+                const std::string resp_t = type_expr(m.doc, resp_ni);
+                const std::string tns = tables_ns(m.doc);
+                s += "    if (bare == " + quoted(m.bare) + ") {\n";
+                s += "        ::logos::sdk::provider::async_dispatch_method<" + req_t + ", " + resp_t + ">(\n";
+                s += "            ctx, std::move(st), " + quoted(m.bare) + ", ::logos::sdk::schema::At{&" + tns +
+                     "::document, " + std::to_string(req_ni) + "u}, ::logos::sdk::schema::At{&" + tns + "::document, " +
+                     std::to_string(resp_ni) + "u}, " + (m.sensitive_request ? "true" : "false") + ", " +
+                     (m.sensitive_response ? "true" : "false") + ", params,\n";
+                s += "            [](ModuleBase& mod, ::logos::sdk::Invocation inv, " + req_t +
+                     " req) { return mod." + method_cpp_name(m.bare) +
+                     "(std::move(inv), std::move(req)); });\n        return;\n    }\n";
+            }
+            s += "    st->complete_err(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));\n}\n\n";
+            s += "void async_submit_op(logos_module_context_t* module, logos_provider_invocation_t* inv) noexcept {\n"
+                 "    ::logos::sdk::provider::async_submit<ModuleBase>(module, inv, route_async_dispatch);\n}\n\n";
+            s += "void async_cancel_op(logos_module_context_t* module, logos_provider_invocation_t* inv) noexcept {\n"
+                 "    ::logos::sdk::provider::async_request_cancel<ModuleBase>(module, inv);\n}\n\n";
+            s += "const logos_async_provider_api_t g_async_provider_api = {\n"
+                 "    ::logos::sdk::kAsyncProviderAbiVersion,\n"
+                 "    sizeof(logos_async_provider_api_t),\n"
+                 "    &async_submit_op,\n"
+                 "    &async_cancel_op,\n"
+                 "};\n\n";
         }
 
         // Collect reachable CDefs for CIn and COut
@@ -2420,8 +2501,9 @@ private:
             } else if (sym.kind == "init") {
                 s += "LOGOS_MODULE_EXPORT logos_result_t " + sym.name +
                      "(\n    const logos_module_init_input_t* input,\n    logos_module_context_t** out_context\n) {\n";
+                const std::string init_prefix = opts_.confined ? "confined_init_" : "shared_init_";
                 if (d_.configuration) {
-                    s += "    return ::logos::sdk::provider::shared_init_configured<ModuleBase, " + desc_ns +
+                    s += "    return ::logos::sdk::provider::" + init_prefix + "configured<ModuleBase, " + desc_ns +
                          "::ConfigurationType>(\n"
                          "        input, out_context, " +
                          std::string(declares_events ? "true" : "false") + ", " + desc_ns + "::configuration_roots, " +
@@ -2430,7 +2512,7 @@ private:
                          desc_ns + "::ConfigurationType& cfg) { return ::logos::module::" + factory_name() +
                          "(init, cfg); });\n}\n";
                 } else {
-                    s += "    return ::logos::sdk::provider::shared_init_unconfigured<ModuleBase>(\n"
+                    s += "    return ::logos::sdk::provider::" + init_prefix + "unconfigured<ModuleBase>(\n"
                          "        input, out_context, " +
                          std::string(declares_events ? "true" : "false") + ",\n"
                          "        [](const ::logos::sdk::ModuleInit& init) { return ::logos::module::" +
@@ -2465,6 +2547,12 @@ private:
             } else {
                 throw RenderError("module symbol kind " + sym.kind + " is not one this renderer knows");
             }
+        }
+        if (emit_async_api) {
+            if (!is_identifier(*b.async_api))
+                throw RenderError("exported async_api symbol " + *b.async_api + " is not a C identifier");
+            s += "\nLOGOS_MODULE_EXPORT const logos_async_provider_api_t* " + *b.async_api + "(void) {\n"
+                 "    return &g_async_provider_api;\n}\n";
         }
         s += call_defs;
         s += "\n}  // extern \"C\"\n\n#undef LOGOS_MODULE_EXPORT\n";
@@ -3058,6 +3146,12 @@ private:
             if (!is_identifier(s.name)) throw RenderError("exported symbol " + s.name + " is not a C identifier");
             map += "    " + s.name + ";\n";
             exp += "_" + s.name + "\n";
+        }
+        if (opts_.async_api && b.async_api.has_value()) {
+            if (!is_identifier(*b.async_api))
+                throw RenderError("exported async_api symbol " + *b.async_api + " is not a C identifier");
+            map += "    " + *b.async_api + ";\n";
+            exp += "_" + *b.async_api + "\n";
         }
         map += "  local:\n    *;\n};\n";
         r.map = map;

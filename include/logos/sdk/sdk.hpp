@@ -17,7 +17,9 @@
 #include "payload.hpp"
 #include "provider.hpp"
 #include "resume.hpp"
+#include "runtime.hpp"
 #include "schema.hpp"
+#include "task.hpp"
 #include "utf8.hpp"
 #include "wipe.hpp"
 

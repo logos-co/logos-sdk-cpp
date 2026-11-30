@@ -1,0 +1,946 @@
+// logos/sdk/runtime.hpp: C4 threading, confined mode, publisher, lazy service thread, release set,
+// minimal prepared `report_failure`, and blocking lanes (stepSDK-plan.md §3.3, §3.4, §3.5, §4.2).
+//
+// - `ModuleThread` & `Poster`: single-thread confined executor with post gate (G440) that refuses
+//   posts after destroy and drops closures where posted, plus fatal abort on self-destroy (G338/G613).
+// - `ConfinedPublisher`: dedicated publisher thread with G337 bounds (64 events OR 1 MiB queued
+//   payload bytes), `publish_async` completion delivery, callback refusal counters, and
+//   drain-before-join at destroy (`destroy_order`).
+// - `LazyServiceThread`: per-instance serial executor started on first need (Fable S8/S10) for
+//   shared-mode coroutine resumes, handed-off releases, and deferred `report_failure`.
+// - `ReleaseSet` & `PreparedReportEntry`: one-releaser-per-entry (Fable S7), hand-off release off
+//   completion callbacks (IF l.2043), `in_op` synchronization (IF l.2039), sweep at destroy (IF l.2005).
+// - `Lane`: named blocking worker pools with `FullQueuePolicy::{Wait, Refuse}` and
+//   `DestroyPolicy::{Join, Detach}`, queued-job cancellation (`CANCELLED`), failed-instance draining
+//   (`MODULE_ERROR`), and destroy step 3 close + drain (`NOT_READY`) + join.
+#ifndef LOGOS_SDK_RUNTIME_HPP
+#define LOGOS_SDK_RUNTIME_HPP
+
+#include "abi.hpp"
+#include "cbor.hpp"
+#include "config.hpp"
+#include "executor.hpp"
+#include "expected.hpp"
+#include "failure.hpp"
+#include "guard.hpp"
+#include "resume.hpp"
+#include "wipe.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+LOGOS_SDK_BEGIN
+
+// Callback invoked when an exception is caught on an SDK thread so the instance can fire
+// `report_failure` once (Q4(a), Fable P6/S4).
+using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
+
+// --- Lazy per-instance Service Thread (Fable S8, S10) --------------------------------------------
+
+class LazyServiceThread final : public Executor {
+public:
+    explicit LazyServiceThread(FailedState* failed = nullptr, PanicReportFn on_panic = nullptr,
+                               void* panic_ctx = nullptr) noexcept
+        : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
+    LazyServiceThread(const LazyServiceThread&) = delete;
+    LazyServiceThread& operator=(const LazyServiceThread&) = delete;
+    ~LazyServiceThread() override { close(); }
+
+    void set_panic_hook(FailedState* failed, PanicReportFn on_panic, void* panic_ctx) noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        failed_ = failed;
+        on_panic_ = on_panic;
+        panic_ctx_ = panic_ctx;
+    }
+
+    // Starts the thread on first need under the mutex. Returns false if closed or thread start fails.
+    bool ensure_started() noexcept {
+        std::unique_lock<std::mutex> lock(m_);
+        if (closed_) return false;
+        if (started_) return true;
+#if LOGOS_SDK_EXCEPTIONS
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (...) {
+            return false;
+        }
+#else
+        thread_ = std::thread([this] { run(); });
+#endif
+        started_ = true;
+        started_cv_.wait(lock, [this] { return thread_ready_; });
+        return true;
+    }
+
+    bool post(Closure fn) noexcept override {
+        if (!fn) return false;
+        {
+            std::unique_lock<std::mutex> lock(m_);
+            if (closed_) return false;  // `fn` dropped on posting thread
+            if (!started_) {
+#if LOGOS_SDK_EXCEPTIONS
+                try {
+                    thread_ = std::thread([this] { run(); });
+                } catch (...) {
+                    return false;
+                }
+#else
+                thread_ = std::thread([this] { run(); });
+#endif
+                started_ = true;
+                started_cv_.wait(lock, [this] { return thread_ready_; });
+            }
+#if LOGOS_SDK_EXCEPTIONS
+            try {
+                q_.push_back(std::move(fn));
+            } catch (...) {
+                return false;
+            }
+#else
+            q_.push_back(std::move(fn));
+#endif
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    bool runs_on_this_thread() const noexcept override {
+        return thread_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+
+    bool was_started() const noexcept { return started_flag_.load(std::memory_order_acquire); }
+
+    void close() noexcept {
+        LOGOS_SDK_REQUIRE(!runs_on_this_thread(), "LazyServiceThread::close() called on its own thread");
+        std::deque<Closure> dropped;
+        bool join = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!closed_) {
+                closed_ = true;
+                join = started_;
+            }
+        }
+        cv_.notify_all();
+        if (join && thread_.joinable()) thread_.join();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            dropped.swap(q_);
+        }
+    }
+
+private:
+    void run() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
+            started_flag_.store(true, std::memory_order_release);
+            thread_ready_ = true;
+        }
+        started_cv_.notify_all();
+        while (true) {
+            Closure fn;
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
+                if (closed_ && q_.empty()) return;
+                if (closed_) return;
+                fn = std::move(q_.front());
+                q_.pop_front();
+            }
+            if (!catch_all([&] { fn(); })) {
+                if (failed_ != nullptr) {
+                    const detail::PanicText reason("service_thread");
+                    failed_->mark_failed(reason.view());
+                    detail::note_caught("service_thread");
+                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "service_thread");
+                }
+            }
+        }
+    }
+
+    FailedState* failed_;
+    PanicReportFn on_panic_;
+    void* panic_ctx_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::condition_variable started_cv_;
+    std::deque<Closure> q_;
+    bool started_ = false;
+    bool thread_ready_ = false;
+    bool closed_ = false;
+    std::thread thread_;
+    std::atomic<std::thread::id> thread_id_{};
+    std::atomic<bool> started_flag_{false};
+};
+
+// --- Confined Module Thread & Poster (G335, G440, G338/G613) -------------------------------------
+
+class ModuleThreadState final : public Executor {
+public:
+    ModuleThreadState(FailedState* failed, PanicReportFn on_panic, void* panic_ctx) noexcept
+        : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
+    ModuleThreadState(const ModuleThreadState&) = delete;
+    ModuleThreadState& operator=(const ModuleThreadState&) = delete;
+    ~ModuleThreadState() override { close(); }
+
+    bool start() noexcept {
+        std::unique_lock<std::mutex> lock(m_);
+        if (closed_) return false;
+        if (started_) return true;
+#if LOGOS_SDK_EXCEPTIONS
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (...) {
+            return false;
+        }
+#else
+        thread_ = std::thread([this] { run(); });
+#endif
+        started_ = true;
+        started_cv_.wait(lock, [this] { return thread_ready_; });
+        return true;
+    }
+
+    // Author / regular post: refused after destroy (drops closure on posting thread, G440).
+    bool post(Closure fn) noexcept override {
+        if (!fn) {
+            posts_refused_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!started_ || closed_) {
+                posts_refused_.fetch_add(1, std::memory_order_relaxed);
+                return false;  // `fn` dropped here, on posting thread
+            }
+#if LOGOS_SDK_EXCEPTIONS
+            try {
+                q_.push_back(Item{std::move(fn), false});
+            } catch (...) {
+                posts_refused_.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+#else
+            q_.push_back(Item{std::move(fn), false});
+#endif
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    // System post (e.g., destroy step 2): runs even if the instance is failed, refused only after close.
+    bool post_system(Closure fn) noexcept {
+        if (!fn) return false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!started_ || closed_) return false;
+#if LOGOS_SDK_EXCEPTIONS
+            try {
+                q_.push_back(Item{std::move(fn), true});
+            } catch (...) {
+                return false;
+            }
+#else
+            q_.push_back(Item{std::move(fn), true});
+#endif
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    // Runs `fn` on the module thread synchronously (inline if already on it).
+    template <class F>
+    bool call_sync(F&& fn, bool system = false) noexcept {
+        if (runs_on_this_thread()) {
+            catch_all([&] { fn(); });
+            return true;
+        }
+        struct Sync {
+            std::mutex mu;
+            std::condition_variable cv;
+            bool done = false;
+        } sync;
+        Closure task([&] {
+            catch_all([&] { fn(); });
+            {
+                std::lock_guard<std::mutex> lock(sync.mu);
+                sync.done = true;
+            }
+            sync.cv.notify_one();
+        });
+        const bool ok = system ? post_system(std::move(task)) : post(std::move(task));
+        if (!ok) return false;
+        std::unique_lock<std::mutex> lock(sync.mu);
+        sync.cv.wait(lock, [&] { return sync.done; });
+        return true;
+    }
+
+    bool runs_on_this_thread() const noexcept override {
+        return thread_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+
+    std::uint64_t posts_refused() const noexcept { return posts_refused_.load(std::memory_order_relaxed); }
+
+    // [G338, G613] Aborts if called from its own module thread; closes gate, joins, drops queued.
+    void close() noexcept {
+        LOGOS_SDK_REQUIRE(!runs_on_this_thread(), "destroy called on its own confined module thread");
+        std::deque<Item> dropped;
+        bool join = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!closed_) {
+                closed_ = true;
+                join = started_;
+            }
+        }
+        cv_.notify_all();
+        if (join && thread_.joinable()) thread_.join();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            dropped.swap(q_);
+        }
+        // `dropped` closures are destroyed here, on the closing thread.
+    }
+
+private:
+    struct Item {
+        Closure fn;
+        bool system = false;
+    };
+
+    void run() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
+            thread_ready_ = true;
+        }
+        started_cv_.notify_all();
+        while (true) {
+            Item item;
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
+                if (closed_) return;
+                item = std::move(q_.front());
+                q_.pop_front();
+            }
+            if (!item.system && failed_ != nullptr && failed_->failed()) {
+                // Failed instance runs no regular closures; `item` drops here on the module thread.
+                continue;
+            }
+            if (!catch_all([&] { item.fn(); })) {
+                if (!item.system && failed_ != nullptr) {
+                    const detail::PanicText reason("module_thread");
+                    failed_->mark_failed(reason.view());
+                    detail::note_caught("module_thread");
+                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "module_thread");
+                }
+            }
+        }
+    }
+
+    FailedState* failed_;
+    PanicReportFn on_panic_;
+    void* panic_ctx_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::condition_variable started_cv_;
+    std::deque<Item> q_;
+    bool started_ = false;
+    bool thread_ready_ = false;
+    bool closed_ = false;
+    std::thread thread_;
+    std::atomic<std::thread::id> thread_id_{};
+    std::atomic<std::uint64_t> posts_refused_{0};
+};
+
+// Copyable, thread-safe handle to post work onto a confined instance's module thread (G440).
+class Poster {
+public:
+    Poster() noexcept = default;
+    explicit Poster(std::shared_ptr<ModuleThreadState> state) noexcept : state_(std::move(state)) {}
+
+    bool post(Closure fn) const noexcept {
+        if (!state_) return false;
+        return state_->post(std::move(fn));
+    }
+
+    template <class F>
+        requires(!std::is_same_v<std::decay_t<F>, Closure> && std::is_invocable_r_v<void, std::decay_t<F>&>)
+    bool post(F&& f) const noexcept {
+        return post(Closure(std::forward<F>(f)));
+    }
+
+    bool runs_on_this_thread() const noexcept { return state_ && state_->runs_on_this_thread(); }
+    std::uint64_t posts_refused() const noexcept { return state_ ? state_->posts_refused() : 0u; }
+    explicit operator bool() const noexcept { return state_ != nullptr; }
+
+private:
+    std::shared_ptr<ModuleThreadState> state_;
+};
+
+// --- Confined Publisher Thread (G337: 64 events OR 1 MiB queued payload bytes) -------------------
+
+inline constexpr std::size_t kPublisherMaxEvents = 64u;
+inline constexpr std::size_t kPublisherMaxBytes = 1024u * 1024u;
+
+class ConfinedPublisher {
+public:
+    ConfinedPublisher() noexcept = default;
+    ConfinedPublisher(const ConfinedPublisher&) = delete;
+    ConfinedPublisher& operator=(const ConfinedPublisher&) = delete;
+    ~ConfinedPublisher() { drain_and_close(); }
+
+    bool start(logos_publish_fn fn, void* user_data) noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        if (started_ || closed_) return started_ && !closed_;
+        publish_fn_ = fn;
+        user_data_ = user_data;
+        if (publish_fn_ == nullptr) return true;  // module has no publish callback
+#if LOGOS_SDK_EXCEPTIONS
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (...) {
+            return false;
+        }
+#else
+        thread_ = std::thread([this] { run(); });
+#endif
+        started_ = true;
+        return true;
+    }
+
+    // [G337] Checks the 64-event / 1 MiB queue bounds and returns OK immediately on accept,
+    // NOT_READY when full or closed. Optional `cell` receives the callback's actual result.
+    Result<void> enqueue(std::string event_id, std::vector<std::uint8_t> data,
+                         std::shared_ptr<CompletionCell<Result<void>>> cell = nullptr) noexcept {
+        if (publish_fn_ == nullptr) {
+            wipe(data);
+            return unexpected(Failure(ErrorCode::NotReady, "this instance has no publish callback"));
+        }
+        if (data.empty()) return unexpected(module_error("an event payload is one CBOR map"));
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!started_ || closed_) {
+                wipe(data);
+                return unexpected(Failure(ErrorCode::NotReady, "publisher is closed"));
+            }
+            if (queued_events_ >= kPublisherMaxEvents || data.size() > kPublisherMaxBytes ||
+                queued_bytes_ + data.size() > kPublisherMaxBytes) {
+                wipe(data);
+                return unexpected(Failure(ErrorCode::NotReady, "publish queue is full"));
+            }
+            const std::size_t n = data.size();
+#if LOGOS_SDK_EXCEPTIONS
+            try {
+                q_.push_back(Item{std::move(event_id), std::move(data), std::move(cell)});
+            } catch (...) {
+                return unexpected(Failure(ErrorCode::Module, "out of memory for publish item"));
+            }
+#else
+            q_.push_back(Item{std::move(event_id), std::move(data), std::move(cell)});
+#endif
+            ++queued_events_;
+            queued_bytes_ += n;
+        }
+        cv_.notify_one();
+        return {};
+    }
+
+    // [destroy_order] Refuses new publishes, drains EVERY already-queued event, then joins.
+    void drain_and_close() noexcept {
+        bool join = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (!closed_) {
+                closed_ = true;
+                join = started_;
+            }
+        }
+        cv_.notify_all();
+        if (join && thread_.joinable()) thread_.join();
+    }
+
+    std::uint64_t publish_refusals() const noexcept { return publish_refusals_.load(std::memory_order_relaxed); }
+    std::uint32_t last_publish_refusal_code() const noexcept {
+        return last_publish_refusal_code_.load(std::memory_order_relaxed);
+    }
+
+private:
+    struct Item {
+        std::string event_id;
+        std::vector<std::uint8_t> data;
+        std::shared_ptr<CompletionCell<Result<void>>> cell;
+    };
+
+    void run() noexcept {
+        while (true) {
+            Item item;
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
+                if (q_.empty() && closed_) return;
+                item = std::move(q_.front());
+                q_.pop_front();
+                --queued_events_;
+                queued_bytes_ -= item.data.size();
+            }
+            logos_error_code_t rc = LOGOS_ERR_MODULE;
+            catch_all([&] { rc = publish_fn_(user_data_, item.event_id.c_str(), item.data.data(), item.data.size()); });
+            wipe(item.data);
+            const int code = static_cast<int>(rc);
+            Result<void> res;
+            if (!is_allocated(code)) {
+                publish_refusals_.fetch_add(1, std::memory_order_relaxed);
+                last_publish_refusal_code_.store(static_cast<std::uint32_t>(LOGOS_ERR_MODULE),
+                                                 std::memory_order_relaxed);
+                res = unexpected(module_error("the publish callback returned an unallocated code"));
+            } else if (code != LOGOS_OK) {
+                publish_refusals_.fetch_add(1, std::memory_order_relaxed);
+                last_publish_refusal_code_.store(static_cast<std::uint32_t>(code), std::memory_order_relaxed);
+                res = unexpected(Failure(from_c(rc), "the publish callback refused " + item.event_id));
+            }
+            if (item.cell) item.cell->complete(std::move(res));
+        }
+    }
+
+    logos_publish_fn publish_fn_ = nullptr;
+    void* user_data_ = nullptr;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<Item> q_;
+    std::size_t queued_events_ = 0;
+    std::size_t queued_bytes_ = 0;
+    bool started_ = false;
+    bool closed_ = false;
+    std::thread thread_;
+    std::atomic<std::uint64_t> publish_refusals_{0};
+    std::atomic<std::uint32_t> last_publish_refusal_code_{0};
+};
+
+// --- Release Set (Fable S7: one releaser per entry) & Prepared `report_failure` (S4/P6/S10) ------
+
+struct ReleaseEntry {
+    virtual ~ReleaseEntry() = default;
+    virtual void release_now() noexcept = 0;
+};
+
+class ReleaseSet {
+public:
+    std::uint64_t insert(std::shared_ptr<ReleaseEntry> entry) {
+        std::lock_guard<std::mutex> lock(m_);
+        const std::uint64_t id = ++next_id_;
+        entries_.emplace(id, std::move(entry));
+        return id;
+    }
+
+    // [Fable S7] Takes ownership of `id` under lock and releases it outside lock; no-op if already taken.
+    bool release_one(std::uint64_t id) noexcept {
+        std::shared_ptr<ReleaseEntry> entry;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            auto it = entries_.find(id);
+            if (it == entries_.end()) return false;
+            entry = std::move(it->second);
+            entries_.erase(it);
+        }
+        if (entry) entry->release_now();
+        return true;
+    }
+
+    // [SPEC INTERFACE l.2005] Destroy step 4 sweep: takes and releases every remaining entry.
+    void sweep_all() noexcept {
+        while (true) {
+            std::vector<std::shared_ptr<ReleaseEntry>> batch;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (entries_.empty()) return;
+                batch.reserve(entries_.size());
+                for (auto& kv : entries_) batch.push_back(std::move(kv.second));
+                entries_.clear();
+            }
+            for (auto& entry : batch) {
+                if (entry) entry->release_now();
+            }
+        }
+    }
+
+    std::size_t size() const noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        return entries_.size();
+    }
+
+private:
+    mutable std::mutex m_;
+    std::uint64_t next_id_ = 0;
+    std::unordered_map<std::uint64_t, std::shared_ptr<ReleaseEntry>> entries_;
+};
+
+// Minimal prepared `report_failure` call (Fable S4, P6, S7, S10; IF l.2005, l.2039, l.2043).
+struct PreparedReportEntry final : ReleaseEntry {
+    logos_async_call_t call{};
+    std::shared_ptr<ReleaseSet> set;
+    LazyServiceThread* service = nullptr;
+    std::uint64_t id = 0;
+    std::mutex op_mu;
+    std::condition_variable op_cv;
+    std::size_t in_op = 0;
+
+    void enter_op() noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        ++in_op;
+    }
+
+    void leave_op() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(op_mu);
+            --in_op;
+        }
+        op_cv.notify_all();
+    }
+
+    void release_now() noexcept override {
+        {
+            std::unique_lock<std::mutex> lock(op_mu);
+            op_cv.wait(lock, [this] { return in_op == 0; });
+        }
+        if (call.vtable != nullptr && call.vtable->release != nullptr) {
+            catch_all([&] { call.vtable->release(&call); });
+        }
+        call = logos_async_call_t{};
+    }
+
+    // [SPEC INTERFACE l.2043] Completion callback NEVER calls `release`; it clears the response
+    // owner and hands off release to the service thread. If the post is refused, `id` stays in `set`
+    // for destroy step 4's sweep (IF l.2005).
+    static void on_complete(void* user_data, logos_result_t, const std::uint8_t*, std::size_t,
+                            logos_response_owner_t owner) noexcept {
+        logos_response_owner_clear(&owner);
+        auto* self = static_cast<PreparedReportEntry*>(user_data);
+        if (self == nullptr) return;
+        std::shared_ptr<ReleaseSet> s = self->set;
+        LazyServiceThread* svc = self->service;
+        const std::uint64_t entry_id = self->id;
+        if (svc != nullptr && s != nullptr) {
+            (void)svc->post(Closure([s = std::move(s), entry_id] { s->release_one(entry_id); }));
+        }
+    }
+};
+
+// Submits a prepared `report_failure` call on `rc` without blocking for completion (Fable P6/S4).
+inline void submit_prepared_report_failure(const logos_runtime_control_binding_t* rc, std::shared_ptr<ReleaseSet> set,
+                                           LazyServiceThread* svc, std::string_view reason) noexcept {
+    if (rc == nullptr || rc->vtable == nullptr || rc->vtable->prepare_call == nullptr || !set) return;
+    catch_all([&] {
+        std::vector<std::uint8_t> req;
+        cbor::Writer w(req);
+        if (!reason.empty()) {
+            w.map(1);
+            w.text("reason");
+            w.text(reason);
+        } else {
+            w.map(0);
+        }
+        auto entry = std::make_shared<PreparedReportEntry>();
+        entry->set = set;
+        entry->service = svc;
+
+        logos_async_options_t opts{};
+        opts.abi_version = kAsyncCallAbiVersion;
+        opts.struct_size = sizeof(opts);
+        opts.has_timeout = false;
+        opts.timeout_ms = 0;
+
+        logos_async_callbacks_t cbs{};
+        cbs.abi_version = kAsyncCallAbiVersion;
+        cbs.struct_size = sizeof(cbs);
+        cbs.complete = &PreparedReportEntry::on_complete;
+        cbs.user_data = entry.get();
+
+        // Register BEFORE prepare_call/submit so `id` is already populated if completion fires inline.
+        entry->enter_op();
+        entry->id = set->insert(entry);
+        const logos_result_t pr =
+            rc->vtable->prepare_call(rc, "report_failure", req.data(), req.size(), &opts, &cbs, &entry->call);
+        if (pr.code != LOGOS_OK || entry->call.vtable == nullptr || entry->call.state == nullptr ||
+            entry->call.vtable->abi_version != kAsyncCallAbiVersion ||
+            entry->call.vtable->struct_size <
+                offsetof(logos_async_call_vtable_t, release) + sizeof(entry->call.vtable->release) ||
+            entry->call.vtable->submit == nullptr || entry->call.vtable->release == nullptr) {
+            entry->call = logos_async_call_t{};
+            entry->leave_op();
+            set->release_one(entry->id);
+            return;
+        }
+        catch_all([&] { entry->call.vtable->submit(&entry->call); });
+        entry->leave_op();
+    });
+}
+
+// [Fable S10] Defers a prepared `report_failure` onto the service thread when caught inside a
+// Runtime Control end callback (where invoking `prepare_call` on the reporting binding is forbidden).
+inline void submit_prepared_report_failure_deferred(const logos_runtime_control_binding_t* rc,
+                                                    std::shared_ptr<ReleaseSet> set, LazyServiceThread* svc,
+                                                    std::string_view reason) noexcept {
+    if (svc == nullptr) return;
+    std::string copy;
+    catch_all([&] { copy.assign(reason); });
+    if (!svc->post(Closure([rc, set = std::move(set), svc, r = std::move(copy)] {
+            submit_prepared_report_failure(rc, set, svc, r);
+        }))) {
+        std::fprintf(stderr, "logos-sdk-cpp: deferred report_failure could not start service thread\n");
+    }
+}
+
+// --- Blocking Lanes (Fable R4, R5, P9, P12) ------------------------------------------------------
+
+enum class FullQueuePolicy : std::uint8_t {
+    Wait,
+    Refuse,
+};
+
+enum class DestroyPolicy : std::uint8_t {
+    Join,
+    Detach,
+};
+
+struct LaneConfig {
+    std::string name = "default";
+    std::size_t workers = 1;
+    std::size_t queue_bound = 16;
+    FullQueuePolicy full_policy = FullQueuePolicy::Wait;
+    DestroyPolicy destroy_policy = DestroyPolicy::Join;
+};
+
+enum class LaneSubmitStatus : std::uint8_t {
+    Accepted,
+    Refused,
+    Cancelled,
+    Closed,
+    Failed,
+};
+
+struct LaneJobBase {
+    virtual ~LaneJobBase() = default;
+    virtual std::string_view method() const noexcept = 0;
+    virtual bool is_cancelled() const noexcept = 0;
+    virtual void run() = 0;
+    virtual void reject(ErrorCode code) noexcept = 0;
+};
+
+class Lane {
+public:
+    Lane(LaneConfig cfg, FailedState* failed, PanicReportFn on_panic, void* panic_ctx)
+        : state_(std::make_shared<State>(std::move(cfg), failed, on_panic, panic_ctx)) {}
+    Lane(const Lane&) = delete;
+    Lane& operator=(const Lane&) = delete;
+    ~Lane() { close(); }
+
+    const LaneConfig& config() const noexcept { return state_->cfg; }
+    const std::string& name() const noexcept { return state_->cfg.name; }
+    std::uint64_t running_jobs() const noexcept { return state_->running_jobs.load(std::memory_order_relaxed); }
+
+    bool start() noexcept { return state_->start(); }
+    LaneSubmitStatus submit(std::shared_ptr<LaneJobBase> job) noexcept { return state_->submit(std::move(job)); }
+    void sweep_cancelled() noexcept { state_->sweep_cancelled(); }
+    void drain_failed() noexcept { state_->drain_failed(); }
+    void close() noexcept { state_->close(); }
+
+private:
+    struct State : std::enable_shared_from_this<State> {
+        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc) noexcept
+            : cfg(std::move(c)), failed(f), on_panic(p), panic_ctx(pc) {
+            if (cfg.workers == 0) cfg.workers = 1;
+            if (cfg.queue_bound == 0) cfg.queue_bound = 1;
+        }
+
+        bool start() noexcept {
+            std::lock_guard<std::mutex> lock(m);
+            if (started || closed) return started && !closed;
+            auto self = shared_from_this();
+            for (std::size_t i = 0; i < cfg.workers; ++i) {
+#if LOGOS_SDK_EXCEPTIONS
+                try {
+                    workers.emplace_back([self] { self->worker_loop(); });
+                } catch (...) {
+                    closed = true;
+                    work_cv.notify_all();
+                    return false;
+                }
+#else
+                workers.emplace_back([self] { self->worker_loop(); });
+#endif
+            }
+            started = true;
+            return true;
+        }
+
+        LaneSubmitStatus submit(std::shared_ptr<LaneJobBase> job) noexcept {
+            if (!job) return LaneSubmitStatus::Failed;
+            {
+                std::unique_lock<std::mutex> lock(m);
+                if (failed != nullptr && failed->failed()) return LaneSubmitStatus::Failed;
+                if (!started || closed) return LaneSubmitStatus::Closed;
+                if (job->is_cancelled()) return LaneSubmitStatus::Cancelled;
+                if (q.size() >= cfg.queue_bound) {
+                    if (cfg.full_policy == FullQueuePolicy::Refuse) return LaneSubmitStatus::Refused;
+                    // [Fable P9] FullQueuePolicy::Wait: submitting thread blocks until room, close, fail, or cancel.
+                    space_cv.wait(lock, [&] {
+                        return q.size() < cfg.queue_bound || closed || (failed != nullptr && failed->failed()) ||
+                               job->is_cancelled();
+                    });
+                    if (failed != nullptr && failed->failed()) return LaneSubmitStatus::Failed;
+                    if (closed) return LaneSubmitStatus::Closed;
+                    if (job->is_cancelled()) return LaneSubmitStatus::Cancelled;
+                }
+#if LOGOS_SDK_EXCEPTIONS
+                try {
+                    q.push_back(std::move(job));
+                } catch (...) {
+                    return LaneSubmitStatus::Failed;
+                }
+#else
+                q.push_back(std::move(job));
+#endif
+            }
+            work_cv.notify_one();
+            return LaneSubmitStatus::Accepted;
+        }
+
+        void sweep_cancelled() noexcept {
+            std::vector<std::shared_ptr<LaneJobBase>> cancelled;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                std::deque<std::shared_ptr<LaneJobBase>> kept;
+                while (!q.empty()) {
+                    auto j = std::move(q.front());
+                    q.pop_front();
+                    if (j && j->is_cancelled()) {
+                        cancelled.push_back(std::move(j));
+                    } else {
+                        kept.push_back(std::move(j));
+                    }
+                }
+                q.swap(kept);
+            }
+            space_cv.notify_all();
+            for (auto& j : cancelled) j->reject(ErrorCode::Cancelled);
+        }
+
+        void drain_failed() noexcept {
+            std::deque<std::shared_ptr<LaneJobBase>> dropped;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                dropped.swap(q);
+            }
+            space_cv.notify_all();
+            work_cv.notify_all();
+            for (auto& j : dropped) {
+                if (j) j->reject(ErrorCode::Module);
+            }
+        }
+
+        void close() noexcept {
+            std::deque<std::shared_ptr<LaneJobBase>> dropped;
+            std::vector<std::thread> to_finish;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if (closed) return;
+                closed = true;
+                if (cfg.destroy_policy == DestroyPolicy::Detach) {
+                    detached.store(true, std::memory_order_release);
+                    failed = nullptr;
+                    on_panic = nullptr;
+                    panic_ctx = nullptr;
+                }
+                dropped.swap(q);
+                to_finish.swap(workers);
+            }
+            work_cv.notify_all();
+            space_cv.notify_all();
+            for (auto& j : dropped) {
+                if (j) j->reject(ErrorCode::NotReady);
+            }
+            for (auto& t : to_finish) {
+                if (!t.joinable()) continue;
+                if (cfg.destroy_policy == DestroyPolicy::Join) {
+                    t.join();
+                } else {
+                    t.detach();
+                }
+            }
+        }
+
+        void worker_loop() noexcept {
+            while (true) {
+                std::shared_ptr<LaneJobBase> job;
+                {
+                    std::unique_lock<std::mutex> lock(m);
+                    work_cv.wait(lock, [this] { return closed || !q.empty(); });
+                    if (closed && q.empty()) return;
+                    if (q.empty()) continue;
+                    job = std::move(q.front());
+                    q.pop_front();
+                }
+                space_cv.notify_one();
+                if (!job) continue;
+                if (!detached.load(std::memory_order_acquire) && failed != nullptr && failed->failed()) {
+                    job->reject(ErrorCode::Module);
+                    continue;
+                }
+                if (job->is_cancelled()) {
+                    job->reject(ErrorCode::Cancelled);
+                    continue;
+                }
+                running_jobs.fetch_add(1, std::memory_order_relaxed);
+                const bool ok = catch_all([&] { job->run(); });
+                running_jobs.fetch_sub(1, std::memory_order_relaxed);
+                if (!ok) {
+                    if (!detached.load(std::memory_order_acquire) && failed != nullptr) {
+                        const std::string_view meth = job->method();
+                        const detail::PanicText reason(meth);
+                        failed->mark_failed(reason.view());
+                        detail::note_caught(meth);
+                        if (on_panic != nullptr) on_panic(panic_ctx, meth);
+                    }
+                    job->reject(ErrorCode::Module);
+                    drain_failed();
+                }
+            }
+        }
+
+        LaneConfig cfg;
+        FailedState* failed;
+        PanicReportFn on_panic;
+        void* panic_ctx;
+        std::atomic<bool> detached{false};
+        std::mutex m;
+        std::condition_variable work_cv;
+        std::condition_variable space_cv;
+        std::deque<std::shared_ptr<LaneJobBase>> q;
+        std::vector<std::thread> workers;
+        bool started = false;
+        bool closed = false;
+        std::atomic<std::uint64_t> running_jobs{0};
+    };
+
+    std::shared_ptr<State> state_;
+};
+
+LOGOS_SDK_END
+
+#endif  // LOGOS_SDK_RUNTIME_HPP
