@@ -7,6 +7,7 @@
   pkgs,
   common,
   lcnCommon,
+  lcnConform,
   src,
 }:
 let
@@ -77,6 +78,16 @@ let
       lcnCommon
       src
       headers
+      ;
+  };
+
+  c3 = import ./c3.nix {
+    inherit
+      pkgs
+      lcnConform
+      src
+      headers
+      c2
       ;
   };
 
@@ -163,34 +174,40 @@ let
   '';
 in
 {
-  packages = legs // {
-    inherit (c2)
-      descriptions
-      readerHeaders
-      cppGen
-      described
-      rendered
-      renderedExtra
-      stubs
-      goldens
-      schemaCorpus
-      schemaVerdict
-      schemaVerdicts
-      ;
-    inherit
-      headers
-      oracleVectors
-      corpus
-      nimVerdict
-      nimVerdicts
-      layoutRef
-      report
-      ;
-    default = report;
-  };
-  checks = legs // {
-    inherit (c2) cppGen described goldens;
-  };
+  packages =
+    legs
+    // c3.packages
+    // {
+      inherit (c2)
+        descriptions
+        readerHeaders
+        cppGen
+        described
+        rendered
+        renderedExtra
+        stubs
+        goldens
+        schemaCorpus
+        schemaVerdict
+        schemaVerdicts
+        ;
+      inherit
+        headers
+        oracleVectors
+        corpus
+        nimVerdict
+        nimVerdicts
+        layoutRef
+        report
+        ;
+      default = report;
+    };
+  checks =
+    legs
+    // c3.checks
+    // {
+      inherit (c2) cppGen described goldens;
+    };
   devShell = pkgs.mkShell {
     LOGOS_C_HEADERS = "${headers}/include";
     shellHook = ''

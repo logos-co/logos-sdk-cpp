@@ -30,6 +30,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
           common = logos-sdk-common;
           lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
+          lcnConform = logos-sdk-common.packages.${system}.lcn-conform;
           src = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [

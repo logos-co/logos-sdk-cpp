@@ -6,10 +6,12 @@
 #include "coverage_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -514,19 +516,19 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_coverage_module
 
-// The hook each `_CALL_` function of coverage_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_coverage_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_coverage_module_CALL_coverage_Mark(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_coverage_Flag_t* in_flag,
-    const logos_coverage_Level_t* in_level,
-    const logos_coverage_Sign_t* in_sign,
-    const logos_coverage_Widths_t* in_widths,
-    bool* out_accepted
-) noexcept;
+class CoverageModuleBase {
+public:
+    virtual ~CoverageModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::coverage::Mark_response> mark(::logos::sdk::Invocation& inv, const ::coverage::Mark_request& req) = 0;
+};
 
-}  // namespace logos::sdk::gen::desc_coverage_module::calls
+::logos::sdk::Result<std::unique_ptr<CoverageModuleBase>> create_coverage_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_coverage_module_HPP

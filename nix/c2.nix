@@ -21,6 +21,8 @@ let
     "logos_sdk_common/contracts/generated/lcn_NS_storage_fetch.lcnbd"
     "logos_sdk_common/contracts/logos_runtime_control.lcnbd"
     "logos_sdk_common/testing/generated/beacon_module.lcnbd"
+    "logos_sdk_common/testing/generated/conform_probe.lcnbd"
+    "logos_sdk_common/testing/generated/conform_probe_module.lcnbd"
     "logos_sdk_common/testing/generated/coverage_module.lcnbd"
     "logos_sdk_common/testing/generated/fetch_fake_module.lcnbd"
     "logos_sdk_common/testing/generated/ledger_module.lcnbd"

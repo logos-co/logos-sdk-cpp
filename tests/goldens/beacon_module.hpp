@@ -6,10 +6,12 @@
 #include "beacon_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -127,5 +129,25 @@ void for_each_document(F&& f) {
 }
 
 }  // namespace logos::sdk::gen::desc_beacon_module
+
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
+
+class BeaconModuleBase {
+public:
+    virtual ~BeaconModuleBase() = default;
+    virtual void destroy() noexcept {}
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::beacon::Flashed_event& event) {
+        return services.publish("beacon.flashed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::beacon::Flashed_event& event) {
+        return inv.publish_scoped("beacon.flashed_event", event);
+    }
+};
+
+::logos::sdk::Result<std::unique_ptr<BeaconModuleBase>> create_beacon_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_beacon_module_HPP

@@ -6,10 +6,12 @@
 #include "logos_runtime_control_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -6144,272 +6146,82 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_logos_runtime_control
 
-// The hook each `_CALL_` function of logos_runtime_control forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_logos_runtime_control::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Apply_configuration(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_expected_state_revision,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_runtime_control_Apply_configuration_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Close_route(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_reason,
-    logos_logos_NS_runtime_control_Reason_t in_reason,
-    logos_logos_NS_runtime_Route_id_t in_route,
-    logos_logos_NS_runtime_Route_id_t* out_route,
-    logos_logos_NS_runtime_control_Route_state_t* out_state
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Create_module(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    logos_tstr_size_1_128_t in_request_key,
-    logos_logos_NS_runtime_control_Create_module_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Describe_provider(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    logos_logos_NS_runtime_Module_provider_address_t* out_provider,
-    logos_bstr_size_1_8388608_t* out_surface,
-    size_t* out_surface_len
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Establish_route(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_control_Route_access_t* in_access,
-    const logos_logos_NS_runtime_control_Provider_requirement_cardinality_t* in_cardinality,
-    const logos_schema_commitment_t* in_contract,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    logos_tstr_size_1_128_t in_request_key,
-    logos_logos_NS_runtime_control_Route_continuation_t** out_continuations,
-    size_t* out_continuations_count,
-    bool* out_partial,
-    logos_logos_NS_runtime_control_Route_record_t** out_routes,
-    size_t* out_routes_count
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_configuration(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_module_configuration_Configuration_state_t* out_state,
-    logos_logos_NS_runtime_Module_instance_address_t* out_target
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_configuration_schema(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_module_configuration_Schema_binding_t* out_schema,
-    uint64_t* out_state_revision,
-    logos_logos_NS_runtime_Module_instance_address_t* out_target
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_configuration_summary(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_module_configuration_Configuration_state_summary_t* out_state,
-    logos_logos_NS_runtime_Module_instance_address_t* out_target
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_execution_permissions(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_logos_NS_runtime_control_Get_execution_permissions_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_execution_summary(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_runtime_control_Execution_state_t* out_execution,
-    bool* out_has_failure,
-    logos_logos_NS_runtime_control_Failure_code_t* out_failure,
-    logos_logos_NS_runtime_control_Get_execution_summary_response_Realization_t* out_realization,
-    bool* out_has_selection,
-    logos_logos_NS_runtime_control_Execution_selection_t* out_selection,
-    logos_logos_NS_runtime_control_State_t* out_state,
-    logos_logos_NS_runtime_Module_instance_address_t* out_target
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_permission_settings(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_runtime_control_Permission_settings_state_t* out_state,
-    logos_logos_NS_runtime_Module_instance_address_t* out_target
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_readiness(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_instance,
-    logos_logos_NS_runtime_Module_instance_id_t in_instance,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    bool* out_has_execution,
-    logos_logos_NS_runtime_control_Execution_state_t* out_execution,
-    bool* out_has_failure,
-    logos_logos_NS_runtime_control_Failure_code_t* out_failure,
-    bool* out_has_instance,
-    logos_logos_NS_runtime_Module_instance_id_t* out_instance,
-    logos_logos_NS_runtime_Module_name_t* out_module,
-    bool* out_has_provider,
-    logos_logos_NS_runtime_Module_provider_address_t* out_provider,
-    bool* out_has_reason,
-    logos_logos_NS_runtime_control_Reason_t* out_reason,
-    logos_logos_NS_runtime_control_State_t* out_state
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_self(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_logos_NS_runtime_Module_instance_address_t* out_consumer
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_modules(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_cursor,
-    logos_logos_NS_runtime_control_Cursor_t in_cursor,
-    bool in_has_instance,
-    logos_logos_NS_runtime_Module_instance_id_t in_instance,
-    bool in_has_limit,
-    uint16_t in_limit,
-    bool in_has_module,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    logos_logos_NS_runtime_control_Module_record_t** out_modules,
-    size_t* out_modules_count,
-    bool* out_has_next_cursor,
-    logos_logos_NS_runtime_control_Cursor_t* out_next_cursor
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_provider_exports(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_cursor,
-    logos_logos_NS_runtime_control_Cursor_t in_cursor,
-    bool in_has_limit,
-    uint16_t in_limit,
-    bool in_has_listener,
-    const logos_logos_NS_runtime_control_Remote_listener_address_t* in_listener,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    logos_logos_NS_runtime_control_Provider_export_record_t** out_exports,
-    size_t* out_exports_count,
-    bool* out_has_next_cursor,
-    logos_logos_NS_runtime_control_Cursor_t* out_next_cursor
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_remote_listeners(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_cursor,
-    logos_logos_NS_runtime_control_Cursor_t in_cursor,
-    bool in_has_limit,
-    uint16_t in_limit,
-    logos_logos_NS_runtime_control_Remote_listener_record_t** out_listeners,
-    size_t* out_listeners_count,
-    bool* out_has_next_cursor,
-    logos_logos_NS_runtime_control_Cursor_t* out_next_cursor
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_routes(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_cursor,
-    logos_logos_NS_runtime_control_Cursor_t in_cursor,
-    bool in_has_limit,
-    uint16_t in_limit,
-    bool in_has_module,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    bool* out_has_next_cursor,
-    logos_logos_NS_runtime_control_Cursor_t* out_next_cursor,
-    logos_logos_NS_runtime_control_Route_record_t** out_routes,
-    size_t* out_routes_count
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Recover_module(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_expected_execution_revision,
-    logos_logos_NS_runtime_Module_instance_id_t in_instance,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    logos_logos_NS_runtime_control_Recover_module_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Renew_route(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_tstr_size_1_128_t in_request_key,
-    logos_logos_NS_runtime_Route_id_t in_route,
-    logos_logos_NS_runtime_control_Route_record_t* out_route
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Report_failure(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_reason,
-    logos_logos_NS_runtime_control_Reason_t in_reason
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Retire_module(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_expected_execution_revision,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_runtime_control_Retire_module_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Set_provider_export(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_control_Provider_export_record_t* in_export,
-    logos_logos_NS_runtime_control_Provider_export_record_t* out_export
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Set_remote_listener(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_control_Remote_listener_record_t* in_listener,
-    logos_logos_NS_runtime_control_Remote_listener_record_t* out_listener
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Shutdown_runtime(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Start_module(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_expected_execution_revision,
-    uint64_t in_expected_execution_revision,
-    bool in_has_instance,
-    logos_logos_NS_runtime_Module_instance_id_t in_instance,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    logos_logos_NS_runtime_control_Start_module_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Stop_module(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_expected_execution_revision,
-    uint64_t in_expected_execution_revision,
-    bool in_has_instance,
-    logos_logos_NS_runtime_Module_instance_id_t in_instance,
-    logos_logos_NS_runtime_Module_name_t in_module,
-    bool in_has_provider,
-    const logos_logos_NS_runtime_Module_provider_address_t* in_provider,
-    logos_logos_NS_runtime_control_Stop_module_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Update_configuration(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_logos_NS_runtime_control_Update_configuration_request_t* in_request,
-    logos_logos_NS_runtime_control_Update_configuration_response_t* out_response
-) noexcept;
-logos_result_t logos_logos_runtime_control_CALL_logos_NS_runtime_control_Update_permission_settings(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_expected_revision,
-    const logos_logos_NS_runtime_control_Permission_setting_t* in_permissions,
-    size_t in_permissions_count,
-    const logos_logos_NS_runtime_Module_instance_address_t* in_target,
-    logos_logos_NS_runtime_control_Update_permission_settings_response_t* out_response
-) noexcept;
+class LogosRuntimeControlBase {
+public:
+    virtual ~LogosRuntimeControlBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::logos::runtime_control::Apply_configuration_response> apply_configuration(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Apply_configuration_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Close_route_response> close_route(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Close_route_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Create_module_response> create_module(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Create_module_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Describe_provider_response> describe_provider(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Describe_provider_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Establish_route_response> establish_route(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Establish_route_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_configuration_response> get_configuration(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_configuration_schema_response> get_configuration_schema(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_schema_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_configuration_summary_response> get_configuration_summary(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_summary_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_execution_permissions_response> get_execution_permissions(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_execution_permissions_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_execution_summary_response> get_execution_summary(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_execution_summary_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_permission_settings_response> get_permission_settings(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_permission_settings_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_readiness_response> get_readiness(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_readiness_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Get_self_response> get_self(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_self_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::List_modules_response> list_modules(::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_modules_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::List_provider_exports_response> list_provider_exports(::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_provider_exports_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::List_remote_listeners_response> list_remote_listeners(::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_remote_listeners_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::List_routes_response> list_routes(::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_routes_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Recover_module_response> recover_module(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Recover_module_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Renew_route_response> renew_route(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Renew_route_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Report_failure_response> report_failure(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Report_failure_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Retire_module_response> retire_module(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Retire_module_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Set_provider_export_response> set_provider_export(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Set_provider_export_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Set_remote_listener_response> set_remote_listener(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Set_remote_listener_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Shutdown_runtime_response> shutdown_runtime(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Shutdown_runtime_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Start_module_response> start_module(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Start_module_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Stop_module_response> stop_module(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Stop_module_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Update_configuration_response> update_configuration(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Update_configuration_request& req) = 0;
+    virtual ::logos::sdk::Result<::logos::runtime_control::Update_permission_settings_response> update_permission_settings(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Update_permission_settings_request& req) = 0;
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Configuration_state_changed_event& event) {
+        return services.publish("logos.runtime_control.configuration_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Configuration_state_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.configuration_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Execution_state_changed_event& event) {
+        return services.publish("logos.runtime_control.execution_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Execution_state_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.execution_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Inventory_changed_event& event) {
+        return services.publish("logos.runtime_control.inventory_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Inventory_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.inventory_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Module_state_changed_event& event) {
+        return services.publish("logos.runtime_control.module_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Module_state_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.module_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Permission_settings_changed_event& event) {
+        return services.publish("logos.runtime_control.permission_settings_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Permission_settings_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.permission_settings_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::logos::runtime_control::Route_state_changed_event& event) {
+        return services.publish("logos.runtime_control.route_state_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::logos::runtime_control::Route_state_changed_event& event) {
+        return inv.publish_scoped("logos.runtime_control.route_state_changed_event", event);
+    }
+};
 
-}  // namespace logos::sdk::gen::desc_logos_runtime_control::calls
+::logos::sdk::Result<std::unique_ptr<LogosRuntimeControlBase>> create_logos_runtime_control(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_logos_runtime_control_HPP

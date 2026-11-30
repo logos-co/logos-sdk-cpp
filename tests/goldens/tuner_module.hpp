@@ -6,10 +6,12 @@
 #include "tuner_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -218,11 +220,138 @@ inline void Codec<::radio::Now_response>::write(EncWork& w, const ::radio::Now_r
 }  // namespace logos::sdk::gen
 #endif  // LOGOS_CPP_DOCUMENT_radio_DEFINED
 
+// supporting document tuner
+#ifdef LOGOS_CPP_DOCUMENT_tuner_DEFINED
+#if !defined(LOGOS_CPP_DOCUMENT_tuner_ROOT_0) || LOGOS_CPP_DOCUMENT_tuner_ROOT_0 != 0xca6681b6457f66afULL || \
+    !defined(LOGOS_CPP_DOCUMENT_tuner_ROOT_1) || LOGOS_CPP_DOCUMENT_tuner_ROOT_1 != 0x60af322815ca0edaULL || \
+    !defined(LOGOS_CPP_DOCUMENT_tuner_ROOT_2) || LOGOS_CPP_DOCUMENT_tuner_ROOT_2 != 0x0256b7138b632d7fULL || \
+    !defined(LOGOS_CPP_DOCUMENT_tuner_ROOT_3) || LOGOS_CPP_DOCUMENT_tuner_ROOT_3 != 0xbb7d5f405e9253dcULL
+#error "Conflicting Logos schema document tuner"
+#endif
+#else
+#define LOGOS_CPP_DOCUMENT_tuner_DEFINED 1
+#define LOGOS_CPP_DOCUMENT_tuner_ROOT_0 0xca6681b6457f66afULL
+#define LOGOS_CPP_DOCUMENT_tuner_ROOT_1 0x60af322815ca0edaULL
+#define LOGOS_CPP_DOCUMENT_tuner_ROOT_2 0x0256b7138b632d7fULL
+#define LOGOS_CPP_DOCUMENT_tuner_ROOT_3 0xbb7d5f405e9253dcULL
+
+namespace tuner LOGOS_SDK_HIDDEN {
+
+struct Config;
+
+using Station = std::string;
+
+struct Config {
+    std::optional<std::vector<std::uint8_t>> pad;
+    std::optional<std::vector<::tuner::Station>> presets;
+    ::tuner::Station station;
+    std::uint32_t volume{};
+    friend bool operator==(const Config&, const Config&) = default;
+};
+
+}  // namespace tuner
+
+namespace logos::sdk::gen::doc_tuner {
+
+inline constexpr std::array<::logos::sdk::schema::Node, 7> nodes{{
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 0, .count = 4, .order = 0},  // 0
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr},  // 1
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 3},  // 2
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 3
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 4
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint32},  // 5
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 64u},  // 6
+}};
+inline constexpr std::array<::logos::sdk::schema::Field, 4> fields{{
+    {.name = "pad", .optional = true, .node = 1},
+    {.name = "presets", .optional = true, .node = 2},
+    {.name = "station", .optional = false, .node = 4},
+    {.name = "volume", .optional = false, .node = 5},
+}};
+inline constexpr std::array<std::uint32_t, 4> indices{{
+    0,
+    3,
+    1,
+    2,
+}};
+inline constexpr std::array<::logos::sdk::schema::Plan, 0> plans{};
+inline constexpr std::array<::logos::sdk::schema::Branch, 0> branches{};
+inline constexpr std::array<::logos::sdk::schema::Decl, 2> decls{{
+    {.name = "tuner.config", .body = 0},
+    {.name = "tuner.station", .body = 6},
+}};
+inline constexpr std::array<const ::logos::sdk::schema::Document*, 0> imports{};
+inline constexpr ::logos::sdk::schema::Document document{
+    .name_space = "tuner",
+    .root = {0xca, 0x66, 0x81, 0xb6, 0x45, 0x7f, 0x66, 0xaf, 0x60, 0xaf, 0x32, 0x28, 0x15, 0xca, 0x0e, 0xda, 0x02, 0x56, 0xb7, 0x13, 0x8b, 0x63, 0x2d, 0x7f, 0xbb, 0x7d, 0x5f, 0x40, 0x5e, 0x92, 0x53, 0xdc},
+    .nodes = nodes,
+    .fields = fields,
+    .indices = indices,
+    .plans = plans,
+    .branches = branches,
+    .decls = decls,
+    .imports = imports,
+};
+
+// The coder of each declaration this document renders as a C++ type.
+namespace coder {
+using Config = ::logos::sdk::gen::Ref<::tuner::Config>;
+using Station = ::logos::sdk::gen::Tstr;
+}  // namespace coder
+
+// Each declaration this document renders, with its coder and its index in `decls`.
+template <class F>
+void for_each_declaration(F&& f) {
+    (void)f;
+    f.template operator()<coder::Config>(0u);
+    f.template operator()<coder::Station>(1u);
+}
+
+}  // namespace logos::sdk::gen::doc_tuner
+
+namespace logos::sdk::gen {
+
+template <>
+struct Codec<::tuner::Config> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_tuner::document, 0}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::tuner::Config& x);
+    static void write(EncWork& w, const ::tuner::Config& x);
+};
+
+inline void Codec<::tuner::Config>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::tuner::Config& x) {
+    if (const ::logos::sdk::cbor::Value* f = field(v, "pad")) read_member<::logos::sdk::gen::Bstr>(w, *f, x.pad.emplace());
+    if (const ::logos::sdk::cbor::Value* f = field(v, "presets")) read_member<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, *f, x.presets.emplace());
+    read_member<::logos::sdk::gen::Tstr>(w, *field(v, "station"), x.station);
+    read_member<::logos::sdk::gen::Uint<std::uint32_t>>(w, *field(v, "volume"), x.volume);
+}
+
+inline void Codec<::tuner::Config>::write(EncWork& w, const ::tuner::Config& x) {
+    std::uint64_t n = 2;
+    if (x.pad) ++n;
+    if (x.presets) ++n;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::Tstr>(w, "station", x.station);
+    if (x.presets) write_field<::logos::sdk::gen::List<::logos::sdk::gen::Tstr>>(w, "presets", *x.presets);
+    write_field<::logos::sdk::gen::Uint<std::uint32_t>>(w, "volume", x.volume);
+    if (x.pad) write_field<::logos::sdk::gen::Bstr>(w, "pad", *x.pad);
+}
+
+}  // namespace logos::sdk::gen
+#endif  // LOGOS_CPP_DOCUMENT_tuner_DEFINED
+
 namespace logos::sdk::gen::desc_tuner_module {
 
 inline constexpr std::array<const ::logos::sdk::schema::Document*, 1> documents{{
     &::logos::sdk::gen::doc_radio::document,
 }};
+
+inline constexpr ::logos::sdk::ConfigurationRoots configuration_roots{
+    .schema_root = {0xca, 0x66, 0x81, 0xb6, 0x45, 0x7f, 0x66, 0xaf, 0x60, 0xaf, 0x32, 0x28, 0x15, 0xca, 0x0e, 0xda, 0x02, 0x56, 0xb7, 0x13, 0x8b, 0x63, 0x2d, 0x7f, 0xbb, 0x7d, 0x5f, 0x40, 0x5e, 0x92, 0x53, 0xdc},
+    .subtree_root = {0x2d, 0xe5, 0x38, 0x4d, 0x79, 0xf5, 0x51, 0x54, 0x00, 0xe6, 0xca, 0xc6, 0x3b, 0x89, 0x94, 0xfb, 0x97, 0x9a, 0x61, 0xb3, 0x6c, 0xfd, 0xd7, 0xb4, 0xd4, 0x23, 0x99, 0x24, 0x0d, 0xa5, 0x4f, 0x1c},
+};
+inline constexpr ::logos::sdk::schema::At configuration_root{&::logos::sdk::gen::doc_tuner::document, 0u};
+using ConfigurationType = ::tuner::Config;
 
 // Each rendered document: its index, its tables, and a visitor of its declarations.
 template <class F>
@@ -232,22 +361,20 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_tuner_module
 
-// The hook each `_CALL_` function of tuner_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_tuner_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_tuner_module_CALL_radio_Now(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    bool in_has_verbose,
-    bool in_verbose,
-    uint64_t* out_applied,
-    bool* out_has_band,
-    logos_radio_Band_t* out_band,
-    uint64_t* out_revision,
-    const char** out_station,
-    uint32_t* out_volume
-) noexcept;
+class TunerModuleBase {
+public:
+    virtual ~TunerModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<void> apply_configuration(const ::tuner::Config& config) = 0;
+    virtual ::logos::sdk::Result<::radio::Now_response> now(::logos::sdk::Invocation& inv, const ::radio::Now_request& req) = 0;
+};
 
-}  // namespace logos::sdk::gen::desc_tuner_module::calls
+::logos::sdk::Result<std::unique_ptr<TunerModuleBase>> create_tuner_module(const ::logos::sdk::ModuleInit& init, const ::tuner::Config& config);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_tuner_module_HPP

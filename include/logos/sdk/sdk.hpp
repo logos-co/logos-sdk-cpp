@@ -15,6 +15,7 @@
 #include "hooks.hpp"
 #include "owner.hpp"
 #include "payload.hpp"
+#include "provider.hpp"
 #include "resume.hpp"
 #include "schema.hpp"
 #include "utf8.hpp"

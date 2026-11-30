@@ -6,10 +6,12 @@
 #include "shapes_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -1411,84 +1413,21 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_shapes_module
 
-// The hook each `_CALL_` function of shapes_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_shapes_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_shapes_module_CALL_shapes_Pick(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_shapes_Pick_request_t* in_request,
-    logos_shapes_Pick_response_t* out_response
-) noexcept;
-logos_result_t logos_shapes_module_CALL_shapes_Ping(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner
-) noexcept;
-logos_result_t logos_shapes_module_CALL_shapes_Reflect(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_a,
-    int64_t in_b,
-    const char* in_c,
-    const uint8_t (*in_d)[32],
-    const logos_shapes_Reflect_request_E_LI_t* in_e,
-    size_t in_e_count,
-    const logos_shapes_Reflect_request_F_LI_t* in_f,
-    size_t in_f_count,
-    const logos_shapes_Reflect_request_G_t* in_g,
-    bool in_has_h,
-    uint64_t in_h_0,
-    const logos_shapes_Reflect_request_H_TU1_t* in_h_1,
-    const logos_schema_commitment_t* in_i,
-    const logos_tuple_size_0_t* in_j,
-    const logos_bstr_size_0_t* in_l,
-    int8_t in_m,
-    uint16_t in_n,
-    logos_shapes_Counter_t in_o,
-    logos_error_code_t in_p,
-    bool in_has_q,
-    const logos_error_detail_t* in_q,
-    const logos_shapes_Names_t* in_r,
-    const uint8_t* in_s,
-    size_t in_s_len,
-    const logos_shapes_Entry_t* in_t,
-    size_t in_t_count,
-    const logos_shapes_Tree_t* in_u,
-    const logos_shapes_Reflect_request_V_t* in_v,
-    const logos_shapes_Blob_t* in_y,
-    const logos_shapes_Digest_t* in_z,
-    uint64_t* out_a,
-    int64_t* out_b,
-    const char** out_c,
-    uint8_t (*out_d)[32],
-    logos_shapes_Reflect_response_E_LI_t** out_e,
-    size_t* out_e_count,
-    logos_shapes_Reflect_response_F_LI_t** out_f,
-    size_t* out_f_count,
-    logos_shapes_Reflect_response_G_t* out_g,
-    bool* out_has_h,
-    uint64_t* out_h_0,
-    logos_shapes_Reflect_response_H_TU1_t* out_h_1,
-    logos_schema_commitment_t* out_i,
-    logos_tuple_size_0_t* out_j,
-    logos_bstr_size_0_t* out_l,
-    int8_t* out_m,
-    uint16_t* out_n,
-    logos_shapes_Counter_t* out_o,
-    logos_error_code_t* out_p,
-    bool* out_has_q,
-    logos_error_detail_t* out_q,
-    logos_shapes_Names_t* out_r,
-    const uint8_t** out_s,
-    size_t* out_s_len,
-    logos_shapes_Entry_t** out_t,
-    size_t* out_t_count,
-    logos_shapes_Tree_t* out_u,
-    logos_shapes_Reflect_response_V_t* out_v,
-    logos_shapes_Blob_t* out_y,
-    logos_shapes_Digest_t* out_z
-) noexcept;
+class ShapesModuleBase {
+public:
+    virtual ~ShapesModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::shapes::Pick_response> pick(::logos::sdk::Invocation& inv, const ::shapes::Pick_request& req) = 0;
+    virtual ::logos::sdk::Result<::shapes::Ping_response> ping(::logos::sdk::Invocation& inv, const ::shapes::Ping_request& req) = 0;
+    virtual ::logos::sdk::Result<::shapes::Reflect_response> reflect(::logos::sdk::Invocation& inv, const ::shapes::Reflect_request& req) = 0;
+};
 
-}  // namespace logos::sdk::gen::desc_shapes_module::calls
+::logos::sdk::Result<std::unique_ptr<ShapesModuleBase>> create_shapes_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_shapes_module_HPP
