@@ -25,11 +25,11 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1796032254,
-        "narHash": "sha256-DNxQ1J2ZIF5g9txg5YPpNcXDPl4bk2nNhtVkiWU9x0Y=",
+        "lastModified": 1796037027,
+        "narHash": "sha256-b8ARM0PVpbuypb4+buq9lEDW7Mh0akNExgam3fL543s=",
         "owner": "dlipicar",
         "repo": "logos-sdk-common",
-        "rev": "eb32c53dffb48226453629ddfbc28c9abf655368",
+        "rev": "f99f545d8ac485f69cb35db4285f9a51cb19c073",
         "type": "github"
       },
       "original": {
