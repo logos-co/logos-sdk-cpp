@@ -5,8 +5,8 @@
 # export lists. C2's inputs and its own checks are in nix/c2.nix.
 {
   pkgs,
-  core,
-  lcnGen,
+  common,
+  lcnCommon,
   src,
 }:
 let
@@ -17,18 +17,18 @@ let
   corpusCount = 100000;
   corpusSeed = 20261126;
 
-  # INTERFACE §5.2's C types, as core's lcn-gen writes them.
-  headers = pkgs.runCommand "logos-c-headers" { nativeBuildInputs = [ lcnGen ]; } ''
+  # INTERFACE §5.2's C types, as logos-sdk-common's lcn-common writes them.
+  headers = pkgs.runCommand "logos-c-headers" { nativeBuildInputs = [ lcnCommon ]; } ''
     mkdir -p $out/include
-    lcn-gen logos-types --out:$out/include
+    lcn-common logos-types --out:$out/include
     test -s $out/include/logos_types.h
   '';
 
-  # Core's oracle vectors (`oracle/dcbor.py`'s), one `expect<TAB>hex<TAB>note` line each, and how many
+  # Oracle vectors (`oracle/dcbor.py`'s), one `expect<TAB>hex<TAB>note` line each, and how many
   # the JSON holds, so a vector the extraction misses fails the leg.
   oracleVectors = pkgs.runCommand "c1-oracle-vectors" { } ''
     mkdir -p $out
-    json=${core}/sdk/tests/vectors/cbor/decode.json
+    json=${common}/tests/vectors/cbor/decode.json
     awk '
       function val(s) { sub(/^[^:]*: *"/, "", s); sub(/", *$/, "", s); sub(/"$/, "", s); return s }
       /^ *"hex":/ { h = val($0) }
@@ -46,16 +46,16 @@ let
     ./diff_gen ${toString corpusCount} ${toString corpusSeed} > $out/corpus.hex
   '';
 
-  # The Nim kit's decoder on the corpus: the verdict program compiled inside core's own lcn-gen
-  # derivation, with nothing in core changed (as SDK-0's spike 2 was).
-  nimVerdict = lcnGen.overrideAttrs (old: {
+  # The reference decoder on the corpus: the verdict program compiled inside logos-sdk-common's
+  # lcn-common derivation.
+  nimVerdict = lcnCommon.overrideAttrs (old: {
     pname = "c1-cbor-verdict";
     postUnpack = (old.postUnpack or "") + ''
-      cp ${../tests/nim/c1_cbor_verdict.nim} $sourceRoot/sdk/src/c1_cbor_verdict.nim
+      cp ${../tests/nim/c1_cbor_verdict.nim} $sourceRoot/c1_cbor_verdict.nim
     '';
     buildPhase = ''
       runHook preBuild
-      nim c -d:release --outdir:build/bin sdk/src/c1_cbor_verdict.nim
+      nim c -d:release --outdir:build/bin c1_cbor_verdict.nim
       runHook postBuild
     '';
     installPhase = ''
@@ -73,8 +73,8 @@ let
   c2 = import ./c2.nix {
     inherit
       pkgs
-      core
-      lcnGen
+      common
+      lcnCommon
       src
       headers
       ;

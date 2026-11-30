@@ -2,20 +2,19 @@
   description = "logos-sdk-cpp: the C++ SDK for Logos Core modules";
 
   inputs = {
-    # Core's C headers, written by core's own lcn-gen, core's codec vectors and Nim kit for the
-    # differential runs, its `lcn-gen describe` and its committed descriptions, the format's own
-    # among them (C2). At SDK-1's 159ee44 (C1 was at ce16e2e, its ancestor); planning moves the pin.
-    # Re-pinned to logos-sdk-nim after the lift (stepSDK-plan.md §12).
-    logos-core-nim.url = "git+file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim?ref=sdk-1&rev=159ee4446c915bfdc34c2f9f39e761c2a8fd6c77";
-    # [L-1] nixpkgs follows core's.
-    nixpkgs.follows = "logos-core-nim/nixpkgs";
+    # Language-neutral SDK common package (dlipicar/logos-sdk-common): C headers written by
+    # lcn-common, oracle codec vectors, reference decoder & validator for differential runs,
+    # `lcn-common describe`, and committed `.lcnbd` descriptions.
+    logos-sdk-common.url = "github:dlipicar/logos-sdk-common";
+    # [L-1] nixpkgs follows logos-sdk-common's.
+    nixpkgs.follows = "logos-sdk-common/nixpkgs";
   };
 
   outputs =
     {
       self,
       nixpkgs,
-      logos-core-nim,
+      logos-sdk-common,
     }:
     let
       inherit (nixpkgs) lib;
@@ -29,8 +28,8 @@
         system:
         import ./nix/checks.nix {
           pkgs = nixpkgs.legacyPackages.${system};
-          core = logos-core-nim;
-          lcnGen = logos-core-nim.packages.${system}.lcn-gen;
+          common = logos-sdk-common;
+          lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
           src = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
