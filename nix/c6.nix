@@ -20,7 +20,9 @@ let
 
   logosModuleCheck = pkgs.writeShellApplication {
     name = "logos-module-check";
-    runtimeInputs = [ pkgs.python3 ] ++ lib.optionals (!isDarwin) [ pkgs.binutils ];
+    runtimeInputs = [
+      pkgs.python3
+    ] ++ (if isDarwin then [ pkgs.darwin.cctools ] else [ pkgs.binutils ]);
     text = ''
       exec python3 ${../tools/logos-module-check.py} "$@"
     '';

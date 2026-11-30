@@ -272,15 +272,11 @@ public:
     }
 
     void erase(logos_provider_invocation_t* raw) noexcept {
-        bool empty_now = false;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (map_.erase(raw) > 0) {
-                count_.fetch_sub(1, std::memory_order_relaxed);
-                empty_now = map_.empty();
-            }
+        std::lock_guard<std::mutex> lock(m_);
+        if (map_.erase(raw) > 0) {
+            count_.fetch_sub(1, std::memory_order_relaxed);
+            if (map_.empty()) empty_cv_.notify_all();
         }
-        if (empty_now) empty_cv_.notify_all();
     }
 
     std::shared_ptr<InvocationState> find(logos_provider_invocation_t* raw) const noexcept {
@@ -1579,8 +1575,8 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
         std::lock_guard<std::mutex> lock(*mu);
         *out = std::move(r);
         *done = true;
+        cv->notify_one();
     }
-    cv->notify_one();
 }
 
 template <class Req, class Resp, class Base, class CallAsync>

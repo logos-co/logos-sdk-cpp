@@ -891,11 +891,19 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
 
         // 4. Now that `vtable->release` has returned, no more runtime callbacks can fire on this
-        //    route, so retired subscription boxes can be safely dropped.
+        //    route, so retired subscription boxes and end callbacks can be safely dropped
+        //    (breaking any reference cycle when a user callback captures a `Route` handle).
         std::vector<std::shared_ptr<SubShared>> drop_subs;
         {
             std::lock_guard<std::mutex> lock(subs_mu);
             drop_subs.swap(retired_subs);
+        }
+        EndCallback drop_end;
+        SubEndCallback drop_sub_end;
+        {
+            std::lock_guard<std::mutex> lock(end_mu);
+            drop_end = std::move(on_end);
+            drop_sub_end = std::move(on_sub_end);
         }
     }
 
@@ -909,7 +917,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             self->ended_reason = ec;
             if (!self->end_fired && self->on_end) {
                 self->end_fired = true;
-                cb = self->on_end;
+                cb = std::move(self->on_end);
             }
         }
         if (cb) {
@@ -1271,16 +1279,20 @@ public:
     void set_on_end(EndCallback on_end) const noexcept {
         if (!shared_) return;
         std::optional<ErrorCode> already;
+        EndCallback fire_cb;
         {
             std::lock_guard<std::mutex> lock(shared_->end_mu);
-            shared_->on_end = on_end;
             if (shared_->ended_reason.has_value() && !shared_->end_fired && on_end) {
                 shared_->end_fired = true;
                 already = shared_->ended_reason;
+                fire_cb = std::move(on_end);
+                shared_->on_end = {};
+            } else if (!shared_->end_fired) {
+                shared_->on_end = std::move(on_end);
             }
         }
-        if (already.has_value() && on_end) {
-            catch_all([&] { on_end(*already); });
+        if (already.has_value() && fire_cb) {
+            catch_all([&] { fire_cb(*already); });
         }
     }
 

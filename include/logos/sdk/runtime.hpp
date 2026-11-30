@@ -344,10 +344,8 @@ public:
         } sync;
         Closure task([&] {
             catch_all([&] { fn(); });
-            {
-                std::lock_guard<std::mutex> lock(sync.mu);
-                sync.done = true;
-            }
+            std::lock_guard<std::mutex> lock(sync.mu);
+            sync.done = true;
             sync.cv.notify_one();
         });
         const bool ok = system ? post_system(std::move(task)) : post(std::move(task));
@@ -715,10 +713,8 @@ struct PreparedCallEntry final : ReleaseEntry {
     }
 
     void leave_op() noexcept {
-        {
-            std::lock_guard<std::mutex> lock(op_mu);
-            --in_op;
-        }
+        std::lock_guard<std::mutex> lock(op_mu);
+        --in_op;
         op_cv.notify_all();
     }
 

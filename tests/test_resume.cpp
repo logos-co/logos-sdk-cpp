@@ -70,15 +70,22 @@ struct Task {
     std::coroutine_handle<promise_type> h;
 };
 
-// A coroutine that destroys its own frame when it ends.
+// A coroutine that starts lazily (so the ramp function returns before the frame can be resumed
+// and destroyed on another thread) and destroys its own frame when it ends.
 struct Detached {
     struct promise_type {
-        Detached get_return_object() noexcept { return {}; }
-        std::suspend_never initial_suspend() noexcept { return {}; }
+        Detached get_return_object() noexcept {
+            return Detached{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() noexcept { return {}; }
         std::suspend_never final_suspend() noexcept { return {}; }
         void return_void() noexcept {}
         void unhandled_exception() noexcept { std::abort(); }
     };
+    std::coroutine_handle<promise_type> h;
+    void start() noexcept {
+        if (h) std::exchange(h, {}).resume();
+    }
 };
 
 struct Seen {
@@ -335,7 +342,7 @@ TEST(completing_and_awaiting_race) {
     while (g_completer.load() == std::thread::id{}) std::this_thread::yield();
     for (int i = 0; i < kRounds; ++i) {
         const int before = g_finished.load();
-        racer(i);
+        racer(i).start();
         // One round at a time: the next racer waits until this one has finished.
         for (int k = 0; k < 2000000 && g_finished.load() == before; ++k) std::this_thread::yield();
     }

@@ -45,7 +45,7 @@ let
       pkgs.cmake
       logosSdkCpp
       pkgs.python3
-    ] ++ lib.optional isLinux pkgs.binutils ++ extraNativeBuildInputs;
+    ] ++ (if isLinux then [ pkgs.binutils ] else [ pkgs.darwin.cctools ]) ++ extraNativeBuildInputs;
 
     cmakeFlags = [
       "-DCMAKE_BUILD_TYPE=Release"
