@@ -48,6 +48,74 @@ LOGOS_SDK_BEGIN
 // `report_failure` once (Q4(a), Fable P6/S4).
 using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 
+// --- Thread-local execution context guards (§3.3, §3.5, IF l.1480, l.1934-1940, l.2043) ----------
+
+namespace detail {
+
+inline thread_local bool g_on_module_thread = false;
+inline thread_local std::uint64_t g_active_completion_call_id = 0;
+inline thread_local bool g_in_rc_end_callback = false;
+inline thread_local std::uint64_t g_active_route_id = 0;
+inline thread_local std::uint64_t g_active_sub_id = 0;
+
+struct ModuleThreadFlagGuard {
+    bool prev;
+    ModuleThreadFlagGuard() noexcept : prev(g_on_module_thread) { g_on_module_thread = true; }
+    ~ModuleThreadFlagGuard() { g_on_module_thread = prev; }
+    ModuleThreadFlagGuard(const ModuleThreadFlagGuard&) = delete;
+    ModuleThreadFlagGuard& operator=(const ModuleThreadFlagGuard&) = delete;
+};
+
+struct ActiveCompletionGuard {
+    std::uint64_t prev;
+    explicit ActiveCompletionGuard(std::uint64_t id) noexcept : prev(g_active_completion_call_id) {
+        g_active_completion_call_id = id;
+    }
+    ~ActiveCompletionGuard() { g_active_completion_call_id = prev; }
+    ActiveCompletionGuard(const ActiveCompletionGuard&) = delete;
+    ActiveCompletionGuard& operator=(const ActiveCompletionGuard&) = delete;
+};
+
+struct RcEndCallbackGuard {
+    bool prev;
+    RcEndCallbackGuard() noexcept : prev(g_in_rc_end_callback) { g_in_rc_end_callback = true; }
+    ~RcEndCallbackGuard() { g_in_rc_end_callback = prev; }
+    RcEndCallbackGuard(const RcEndCallbackGuard&) = delete;
+    RcEndCallbackGuard& operator=(const RcEndCallbackGuard&) = delete;
+};
+
+struct ActiveRouteHandlerGuard {
+    std::uint64_t prev;
+    explicit ActiveRouteHandlerGuard(std::uint64_t id) noexcept : prev(g_active_route_id) {
+        g_active_route_id = id;
+    }
+    ~ActiveRouteHandlerGuard() { g_active_route_id = prev; }
+    ActiveRouteHandlerGuard(const ActiveRouteHandlerGuard&) = delete;
+    ActiveRouteHandlerGuard& operator=(const ActiveRouteHandlerGuard&) = delete;
+};
+
+struct ActiveSubHandlerGuard {
+    std::uint64_t prev;
+    explicit ActiveSubHandlerGuard(std::uint64_t id) noexcept : prev(g_active_sub_id) { g_active_sub_id = id; }
+    ~ActiveSubHandlerGuard() { g_active_sub_id = prev; }
+    ActiveSubHandlerGuard(const ActiveSubHandlerGuard&) = delete;
+    ActiveSubHandlerGuard& operator=(const ActiveSubHandlerGuard&) = delete;
+};
+
+inline bool is_in_completion_of(std::uint64_t id) noexcept {
+    return id != 0 && g_active_completion_call_id == id;
+}
+
+inline bool is_in_rc_end_callback() noexcept { return g_in_rc_end_callback; }
+
+inline bool is_in_route_handler(std::uint64_t id) noexcept { return id != 0 && g_active_route_id == id; }
+
+inline bool is_in_sub_handler(std::uint64_t id) noexcept { return id != 0 && g_active_sub_id == id; }
+
+}  // namespace detail
+
+inline bool is_on_module_thread() noexcept { return detail::g_on_module_thread; }
+
 // --- Lazy per-instance Service Thread (Fable S8, S10) --------------------------------------------
 
 class LazyServiceThread final : public Executor {
@@ -323,6 +391,7 @@ private:
     };
 
     void run() noexcept {
+        const detail::ModuleThreadFlagGuard mt_guard;
         {
             std::lock_guard<std::mutex> lock(m_);
             thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
@@ -532,7 +601,13 @@ private:
     std::atomic<std::uint32_t> last_publish_refusal_code_{0};
 };
 
-// --- Release Set (Fable S7: one releaser per entry) & Prepared `report_failure` (S4/P6/S10) ------
+// --- Release Set (Fable S7: one releaser per entry) & General PreparedCallEntry (S4/P6/S10) ------
+
+// Sweep phases in `ReleaseSet::sweep_all()`: prepared calls are released BEFORE subscriptions,
+// and subscriptions BEFORE routes, guaranteeing safe teardown even for forgotten handles (IF l.2005).
+inline constexpr int kReleasePhaseCall = 0;
+inline constexpr int kReleasePhaseSubscription = 1;
+inline constexpr int kReleasePhaseRoute = 2;
 
 struct ReleaseEntry {
     virtual ~ReleaseEntry() = default;
@@ -541,11 +616,27 @@ struct ReleaseEntry {
 
 class ReleaseSet {
 public:
-    std::uint64_t insert(std::shared_ptr<ReleaseEntry> entry) {
+    std::uint64_t alloc_id() noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        return ++next_id_;
+    }
+
+    std::uint64_t insert(std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
         std::lock_guard<std::mutex> lock(m_);
         const std::uint64_t id = ++next_id_;
-        entries_.emplace(id, std::move(entry));
+        entries_.emplace(id, Slot{phase, std::move(entry)});
         return id;
+    }
+
+    void insert_with_id(std::uint64_t id, std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
+        std::lock_guard<std::mutex> lock(m_);
+        entries_.emplace(id, Slot{phase, std::move(entry)});
+    }
+
+    std::shared_ptr<ReleaseEntry> lookup(std::uint64_t id) const {
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = entries_.find(id);
+        return it == entries_.end() ? nullptr : it->second.entry;
     }
 
     // [Fable S7] Takes ownership of `id` under lock and releases it outside lock; no-op if already taken.
@@ -555,23 +646,33 @@ public:
             std::lock_guard<std::mutex> lock(m_);
             auto it = entries_.find(id);
             if (it == entries_.end()) return false;
-            entry = std::move(it->second);
+            entry = std::move(it->second.entry);
             entries_.erase(it);
         }
         if (entry) entry->release_now();
         return true;
     }
 
-    // [SPEC INTERFACE l.2005] Destroy step 4 sweep: takes and releases every remaining entry.
+    // [SPEC INTERFACE l.2005] Destroy step 4 sweep: releases calls (phase 0), then subscriptions
+    // (phase 1), then routes (phase 2), repeating until the set is empty.
     void sweep_all() noexcept {
         while (true) {
             std::vector<std::shared_ptr<ReleaseEntry>> batch;
             {
                 std::lock_guard<std::mutex> lock(m_);
                 if (entries_.empty()) return;
-                batch.reserve(entries_.size());
-                for (auto& kv : entries_) batch.push_back(std::move(kv.second));
-                entries_.clear();
+                int min_phase = entries_.begin()->second.phase;
+                for (const auto& kv : entries_) {
+                    if (kv.second.phase < min_phase) min_phase = kv.second.phase;
+                }
+                for (auto it = entries_.begin(); it != entries_.end();) {
+                    if (it->second.phase == min_phase) {
+                        batch.push_back(std::move(it->second.entry));
+                        it = entries_.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
             }
             for (auto& entry : batch) {
                 if (entry) entry->release_now();
@@ -585,20 +686,28 @@ public:
     }
 
 private:
+    struct Slot {
+        int phase = kReleasePhaseCall;
+        std::shared_ptr<ReleaseEntry> entry;
+    };
+
     mutable std::mutex m_;
     std::uint64_t next_id_ = 0;
-    std::unordered_map<std::uint64_t, std::shared_ptr<ReleaseEntry>> entries_;
+    std::unordered_map<std::uint64_t, Slot> entries_;
 };
 
-// Minimal prepared `report_failure` call (Fable S4, P6, S7, S10; IF l.2005, l.2039, l.2043).
-struct PreparedReportEntry final : ReleaseEntry {
+// General prepared async call entry shared by `PreparedCall`, `AsyncCall`, and `report_failure`
+// (Fable S4, S7; §3.5 Cases 1-4; IF l.2005, l.2039, l.2043).
+struct PreparedCallEntry final : ReleaseEntry {
     logos_async_call_t call{};
-    std::shared_ptr<ReleaseSet> set;
-    LazyServiceThread* service = nullptr;
-    std::uint64_t id = 0;
+    std::shared_ptr<void> keepalive;
     std::mutex op_mu;
     std::condition_variable op_cv;
     std::size_t in_op = 0;
+    bool releasing = false;
+    bool submitted = false;
+    bool cancelled = false;
+    bool released = false;
 
     void enter_op() noexcept {
         std::lock_guard<std::mutex> lock(op_mu);
@@ -613,35 +722,85 @@ struct PreparedReportEntry final : ReleaseEntry {
         op_cv.notify_all();
     }
 
+    Result<void> submit_now() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(op_mu);
+            if (releasing || released) {
+                return unexpected(Failure(ErrorCode::NotReady, "async call already released"));
+            }
+            if (submitted) {
+                return unexpected(Failure(ErrorCode::Module, "async call already submitted"));
+            }
+            submitted = true;
+            ++in_op;
+        }
+        if (call.vtable != nullptr && call.vtable->submit != nullptr) {
+            catch_all([&] { call.vtable->submit(&call); });
+        }
+        leave_op();
+        return {};
+    }
+
+    void cancel_now() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(op_mu);
+            if (releasing || released || cancelled) return;
+            cancelled = true;
+            ++in_op;
+        }
+        if (call.vtable != nullptr && call.vtable->cancel != nullptr) {
+            catch_all([&] { call.vtable->cancel(&call); });
+        }
+        leave_op();
+    }
+
+    // [SPEC INTERFACE l.2039] Waits for any active `submit` or `cancel` before calling `release`,
+    // then drops `keepalive` only after `release` returns (guaranteeing `user_data` stays valid
+    // through any in-flight completion callback).
     void release_now() noexcept override {
         {
             std::unique_lock<std::mutex> lock(op_mu);
+            releasing = true;
             op_cv.wait(lock, [this] { return in_op == 0; });
+            if (released) return;
+            released = true;
         }
         if (call.vtable != nullptr && call.vtable->release != nullptr) {
             catch_all([&] { call.vtable->release(&call); });
         }
         call = logos_async_call_t{};
+        keepalive.reset();
     }
+};
 
-    // [SPEC INTERFACE l.2043] Completion callback NEVER calls `release`; it clears the response
-    // owner and hands off release to the service thread. If the post is refused, `id` stays in `set`
-    // for destroy step 4's sweep (IF l.2005).
+namespace detail {
+
+struct ReportFailureBox {
+    std::shared_ptr<ReleaseSet> set;
+    Executor* handoff = nullptr;
+    std::uint64_t id = 0;
+
+    // [SPEC INTERFACE l.2043] Completion callback NEVER calls `release`; clears the response owner
+    // and hands off release to the service thread. If refused (teardown), `id` stays in `set` for
+    // destroy step 4's sweep (IF l.2005).
     static void on_complete(void* user_data, logos_result_t, const std::uint8_t*, std::size_t,
                             logos_response_owner_t owner) noexcept {
         logos_response_owner_clear(&owner);
-        auto* self = static_cast<PreparedReportEntry*>(user_data);
-        if (self == nullptr) return;
-        std::shared_ptr<ReleaseSet> s = self->set;
-        LazyServiceThread* svc = self->service;
-        const std::uint64_t entry_id = self->id;
-        if (svc != nullptr && s != nullptr) {
-            (void)svc->post(Closure([s = std::move(s), entry_id] { s->release_one(entry_id); }));
+        auto* box = static_cast<ReportFailureBox*>(user_data);
+        if (box == nullptr) return;
+        std::shared_ptr<ReleaseSet> s = box->set;
+        Executor* ex = box->handoff;
+        const std::uint64_t entry_id = box->id;
+        if (ex != nullptr && s != nullptr) {
+            (void)ex->post(Closure([s = std::move(s), entry_id] { s->release_one(entry_id); }));
         }
     }
 };
 
-// Submits a prepared `report_failure` call on `rc` without blocking for completion (Fable P6/S4).
+}  // namespace detail
+
+// Submits a prepared `report_failure` call on `rc` using the general `PreparedCallEntry` path
+// without blocking for completion (Fable P6/S4).
 inline void submit_prepared_report_failure(const logos_runtime_control_binding_t* rc, std::shared_ptr<ReleaseSet> set,
                                            LazyServiceThread* svc, std::string_view reason) noexcept {
     if (rc == nullptr || rc->vtable == nullptr || rc->vtable->prepare_call == nullptr || !set) return;
@@ -655,9 +814,14 @@ inline void submit_prepared_report_failure(const logos_runtime_control_binding_t
         } else {
             w.map(0);
         }
-        auto entry = std::make_shared<PreparedReportEntry>();
-        entry->set = set;
-        entry->service = svc;
+        const std::uint64_t id = set->alloc_id();
+        auto box = std::make_shared<detail::ReportFailureBox>();
+        box->set = set;
+        box->handoff = svc;
+        box->id = id;
+
+        auto entry = std::make_shared<PreparedCallEntry>();
+        entry->keepalive = box;
 
         logos_async_options_t opts{};
         opts.abi_version = kAsyncCallAbiVersion;
@@ -668,12 +832,12 @@ inline void submit_prepared_report_failure(const logos_runtime_control_binding_t
         logos_async_callbacks_t cbs{};
         cbs.abi_version = kAsyncCallAbiVersion;
         cbs.struct_size = sizeof(cbs);
-        cbs.complete = &PreparedReportEntry::on_complete;
-        cbs.user_data = entry.get();
+        cbs.complete = &detail::ReportFailureBox::on_complete;
+        cbs.user_data = box.get();
 
         // Register BEFORE prepare_call/submit so `id` is already populated if completion fires inline.
         entry->enter_op();
-        entry->id = set->insert(entry);
+        set->insert_with_id(id, entry, kReleasePhaseCall);
         const logos_result_t pr =
             rc->vtable->prepare_call(rc, "report_failure", req.data(), req.size(), &opts, &cbs, &entry->call);
         if (pr.code != LOGOS_OK || entry->call.vtable == nullptr || entry->call.state == nullptr ||
@@ -683,11 +847,11 @@ inline void submit_prepared_report_failure(const logos_runtime_control_binding_t
             entry->call.vtable->submit == nullptr || entry->call.vtable->release == nullptr) {
             entry->call = logos_async_call_t{};
             entry->leave_op();
-            set->release_one(entry->id);
+            set->release_one(id);
             return;
         }
-        catch_all([&] { entry->call.vtable->submit(&entry->call); });
         entry->leave_op();
+        (void)entry->submit_now();
     });
 }
 

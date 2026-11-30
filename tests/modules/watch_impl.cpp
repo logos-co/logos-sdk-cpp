@@ -1,0 +1,539 @@
+// tests/modules/watch_impl.cpp: C5 consumer conformance fixture (`watch_module`, stepSDK-plan §6.2, §7.1 C5).
+//
+// Consumes `meter_module` through `::logos::sdk::RouteSet` and the generated
+// `::logos::client::MeterModuleClient`, proving all 5 `standin` end-report orders and G339's
+// 1024-event delivery bound under `lcn-conform consumer --delivery-bound`, plus `lcn-conform check`.
+// Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
+#include "watch_module.hpp"
+#include "meter_module_client.hpp"
+
+#include <logos/sdk/consumer.hpp>
+#include <logos/sdk/gen/logos_runtime_control.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace logos::sdk;
+using logos::client::MeterModuleClient;
+using logos::module::WatchModuleBase;
+
+constexpr std::uint32_t kPending = 255u;
+
+std::uint32_t code_of(const Failure& f) noexcept { return static_cast<std::uint32_t>(static_cast<int>(f.code)); }
+
+::watch::Probe_response make_answer(std::uint32_t code, std::uint64_t value, std::string_view note) {
+    ::watch::Probe_response resp;
+    resp.code = code;
+    resp.value = value;
+    std::size_t n = note.size();
+    if (n > 512u) {
+        n = 512u;
+        // Trim back to UTF-8 codepoint boundary so note is always valid UTF-8.
+        while (n > 0 && (static_cast<unsigned char>(note[n]) & 0xc0u) == 0x80u) --n;
+    }
+    resp.note.assign(note.data(), n);
+    return resp;
+}
+
+int hex_nibble(char c) noexcept {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+std::string_view trim_ws(std::string_view s) noexcept {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+Result<std::vector<std::uint8_t>> parse_hex(std::string_view raw) {
+    const std::string_view hex = trim_ws(raw);
+    if (hex.size() % 2 != 0) return unexpected(Failure(ErrorCode::InvalidParams, "odd hex length"));
+    std::vector<std::uint8_t> out;
+    out.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = hex_nibble(hex[i]);
+        const int lo = hex_nibble(hex[i + 1]);
+        if (hi < 0 || lo < 0) return unexpected(Failure(ErrorCode::InvalidParams, "invalid hex digit"));
+        out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
+    }
+    return out;
+}
+
+struct CallSlot {
+    std::mutex call_mu;
+    std::optional<PreparedCall> call;
+    std::atomic<std::uint32_t> code{kPending};
+    std::atomic<std::uint64_t> value{0};
+    std::mutex label_mu;
+    std::string label;
+};
+
+struct Counters {
+    std::atomic<bool> held{false};
+    std::atomic<std::size_t> holding{0};
+    std::atomic<std::size_t> heard{0};
+    std::atomic<std::uint64_t> last{0};
+    std::array<std::atomic<std::size_t>, 16> done{};
+    std::array<std::atomic<std::size_t>, 16> ends{};
+    std::array<std::atomic<std::size_t>, 16> sub_ends{};
+
+    Counters() noexcept {
+        for (auto& a : done) a.store(0, std::memory_order_relaxed);
+        for (auto& a : ends) a.store(0, std::memory_order_relaxed);
+        for (auto& a : sub_ends) a.store(0, std::memory_order_relaxed);
+    }
+
+    static void bump(std::array<std::atomic<std::size_t>, 16>& arr, std::uint32_t code) noexcept {
+        const std::size_t idx = code < 16u ? static_cast<std::size_t>(code) : 15u;
+        arr[idx].fetch_add(1, std::memory_order_seq_cst);
+    }
+
+    static std::string summary(const std::array<std::atomic<std::size_t>, 16>& arr) {
+        std::string s;
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            const std::size_t n = arr[i].load(std::memory_order_seq_cst);
+            if (n > 0) {
+                s += ' ';
+                s += std::to_string(i);
+                s += ':';
+                s += std::to_string(n);
+            }
+        }
+        return s;
+    }
+
+    std::string note() const {
+        std::string s;
+        s += "done";
+        s += summary(done);
+        s += " | heard ";
+        s += std::to_string(heard.load(std::memory_order_seq_cst));
+        s += " | holding ";
+        s += std::to_string(holding.load(std::memory_order_seq_cst));
+        s += " | ends";
+        s += summary(ends);
+        s += " | subends";
+        s += summary(sub_ends);
+        return s;
+    }
+};
+
+struct RouteEntry {
+    std::optional<Route> route;
+    std::string route_id;
+};
+
+class WatchModule final : public WatchModuleBase {
+public:
+    WatchModule(RouteSet set, std::array<std::uint8_t, 32> root, std::vector<std::uint8_t> schema, bool all,
+                std::string state_dir)
+        : set_(std::move(set)),
+          root_(root),
+          schema_(std::move(schema)),
+          all_(all),
+          state_dir_(std::move(state_dir)),
+          counters_(std::make_shared<Counters>()) {}
+
+    Result<std::pair<std::uint64_t, std::string>> open_routes() {
+        RouteRequest req;
+        req.cardinality = all_ ? RouteCardinality::AllRuntimeVisible : RouteCardinality::Single;
+        req.contract_root = root_;
+        req.schema_cbor = schema_;
+
+        auto counters = counters_;
+        auto opened = set_.open_route(req, [counters](ErrorCode ec) {
+            Counters::bump(counters->ends, static_cast<std::uint32_t>(static_cast<int>(ec)));
+        });
+        if (!opened) return unexpected(std::move(opened).error());
+
+        std::vector<std::string> ids;
+        {
+            std::lock_guard<std::mutex> lock(routes_mu_);
+            for (auto& o : opened->routes) {
+                const std::string rid = o.record.route_id;
+                if (o.route) {
+                    ids.push_back(rid);
+                    routes_.push_back(RouteEntry{std::move(*o.route), rid});
+                } else {
+                    ids.push_back(rid + "!" + std::to_string(code_of(o.route.error())));
+                }
+            }
+        }
+        const std::uint64_t count = static_cast<std::uint64_t>(ids.size());
+        if (opened->partial) ids.push_back("partial");
+        std::string joined;
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            if (i > 0) joined += ' ';
+            joined += ids[i];
+        }
+        return std::make_pair(count, std::move(joined));
+    }
+
+    void destroy() noexcept override {
+        {
+            std::lock_guard<std::mutex> lock(calls_mu_);
+            calls_.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(subs_mu_);
+            for (auto& s : subs_) {
+                if (s) (void)s->unsubscribe();
+            }
+            subs_.clear();
+        }
+        set_.close();
+
+        // Write `watch.counts` summary in `state_dir_` (no-throw C stdio).
+        const std::string path = state_dir_ + "/watch.counts";
+        std::string summary = counters_->note();
+        summary += '\n';
+        summary += std::to_string(counters_->last.load(std::memory_order_seq_cst));
+        summary += '\n';
+        if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
+            (void)std::fwrite(summary.data(), 1, summary.size(), f);
+            (void)std::fclose(f);
+        }
+    }
+
+    Result<::watch::Probe_response> probe(Invocation&, const ::watch::Probe_request& req) override {
+        switch (req.op) {
+            case 1u: {
+                auto r = open_routes();
+                if (!r) return make_answer(code_of(r.error()), 0u, r.error().message.value_or(""));
+                return make_answer(0u, r->first, r->second);
+            }
+            case 2u: {
+                auto route = route_at(req.route);
+                if (!route) return unexpected(std::move(route).error());
+                MeterModuleClient client(*route);
+                const std::uint64_t count = req.value > 0 ? req.value : 1u;
+                std::uint64_t last_val = 0;
+                std::string last_label;
+                for (std::uint64_t i = 0; i < count; ++i) {
+                    ::meter::Read_request mr;
+                    mr.channel = req.channel;
+                    auto resp = client.read(mr);
+                    if (!resp) return make_answer(code_of(resp.error()), 0u, resp.error().message.value_or(""));
+                    last_val = resp->reading.value;
+                    last_label = resp->label;
+                }
+                return make_answer(0u, last_val, last_label);
+            }
+            case 3u:
+                return prepared(req, /*cancel_first=*/false);
+            case 4u: {
+                auto slot = slot_at(req.slot);
+                if (!slot) return unexpected(std::move(slot).error());
+                std::lock_guard<std::mutex> lock((*slot)->call_mu);
+                if ((*slot)->call.has_value()) (*slot)->call->cancel();
+                return make_answer(0u, 0u, "");
+            }
+            case 5u: {
+                auto slot = slot_at(req.slot);
+                if (!slot) return unexpected(std::move(slot).error());
+                std::optional<PreparedCall> taken;
+                {
+                    std::lock_guard<std::mutex> lock((*slot)->call_mu);
+                    taken = std::move((*slot)->call);
+                    (*slot)->call.reset();
+                }
+                if (taken.has_value()) taken->release();
+                return make_answer(0u, 0u, "");
+            }
+            case 6u: {
+                auto route = route_at(req.route);
+                if (!route) return unexpected(std::move(route).error());
+                MeterModuleClient client(*route);
+                auto c_ev = counters_;
+                auto c_end = counters_;
+                auto sub = client.subscribe_changed_event(
+                    [c_ev](const ::meter::Changed_event& ev) {
+                        c_ev->heard.fetch_add(1, std::memory_order_seq_cst);
+                        c_ev->last.store(ev.value, std::memory_order_seq_cst);
+                        c_ev->holding.fetch_add(1, std::memory_order_seq_cst);
+                        while (c_ev->held.load(std::memory_order_seq_cst)) {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        }
+                        c_ev->holding.fetch_sub(1, std::memory_order_seq_cst);
+                    },
+                    [c_end](ErrorCode reason) {
+                        Counters::bump(c_end->sub_ends, static_cast<std::uint32_t>(static_cast<int>(reason)));
+                    });
+                if (!sub) return make_answer(code_of(sub.error()), 0u, "");
+                auto box = std::make_shared<Subscription>(std::move(*sub));
+                std::uint64_t idx = 0;
+                {
+                    std::lock_guard<std::mutex> lock(subs_mu_);
+                    idx = static_cast<std::uint64_t>(subs_.size());
+                    subs_.push_back(std::move(box));
+                }
+                return make_answer(0u, idx, "");
+            }
+            case 7u: {
+                std::shared_ptr<Subscription> sub;
+                {
+                    std::lock_guard<std::mutex> lock(subs_mu_);
+                    if (req.slot >= subs_.size()) {
+                        return unexpected(Failure(ErrorCode::InvalidParams, "no subscription"));
+                    }
+                    sub = subs_[req.slot];
+                }
+                auto r = sub ? sub->unsubscribe() : Result<void>{};
+                return make_answer(r ? 0u : code_of(r.error()), 0u, "");
+            }
+            case 8u:
+                counters_->held.store(true, std::memory_order_seq_cst);
+                return make_answer(0u, 0u, "");
+            case 9u:
+                counters_->held.store(false, std::memory_order_seq_cst);
+                return make_answer(0u, 0u, "");
+            case 10u: {
+                auto rid = route_id_at(req.route);
+                if (!rid) return unexpected(std::move(rid).error());
+                auto r = set_.close_route(*rid);
+                return make_answer(r ? 0u : code_of(r.error()), 0u, "");
+            }
+            case 11u: {
+                auto rid = route_id_at(req.route);
+                if (!rid) return unexpected(std::move(rid).error());
+                auto r = set_.renew_route(*rid);
+                if (!r) return make_answer(code_of(r.error()), 0u, "");
+                return make_answer(0u, 0u, r->route_id);
+            }
+            case 12u: {
+                auto reported = std::make_shared<std::atomic<std::uint32_t>>(0u);
+                ::logos::runtime_control::Report_failure_request rreq;
+                rreq.reason = "watch-" + std::to_string(req.value);
+                auto prep = set_.prepare_rc_typed<::logos::runtime_control::Report_failure_request,
+                                                  ::logos::runtime_control::Report_failure_response>(
+                    "report_failure", rreq, std::nullopt,
+                    [reported](Result<::logos::runtime_control::Report_failure_response> out) {
+                        const std::uint32_t c = out ? 0u : code_of(out.error());
+                        reported->store(c + 1u, std::memory_order_seq_cst);
+                    });
+                if (!prep) return make_answer(code_of(prep.error()), 0u, "");
+                (void)prep->submit();
+                while (reported->load(std::memory_order_seq_cst) == 0u) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                const std::uint32_t code = reported->load(std::memory_order_seq_cst) - 1u;
+                prep->release();
+                return make_answer(code, 0u, "");
+            }
+            case 13u:
+                return make_answer(0u, counters_->last.load(std::memory_order_seq_cst), counters_->note());
+            case 14u: {
+                auto slot = slot_at(req.slot);
+                if (!slot) return unexpected(std::move(slot).error());
+                const std::uint32_t c = (*slot)->code.load(std::memory_order_acquire);
+                if (c == kPending) return make_answer(kPending, 0u, "");
+                std::string lbl;
+                {
+                    std::lock_guard<std::mutex> lock((*slot)->label_mu);
+                    lbl = (*slot)->label;
+                }
+                return make_answer(c, (*slot)->value.load(std::memory_order_seq_cst), lbl);
+            }
+            case 15u: {
+                std::optional<Route> taken;
+                {
+                    std::lock_guard<std::mutex> lock(routes_mu_);
+                    if (req.route < routes_.size() && routes_[req.route].route.has_value()) {
+                        taken = std::move(routes_[req.route].route);
+                        routes_[req.route].route.reset();
+                    }
+                }
+                if (!taken.has_value()) return unexpected(Failure(ErrorCode::InvalidParams, "no route"));
+                taken->release();
+                return make_answer(0u, 0u, "");
+            }
+            case 16u:
+                return prepared(req, /*cancel_first=*/true);
+            default:
+                return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));
+        }
+    }
+
+private:
+    Result<Route> route_at(std::uint32_t idx) {
+        std::lock_guard<std::mutex> lock(routes_mu_);
+        if (idx >= routes_.size() || !routes_[idx].route.has_value()) {
+            return unexpected(Failure(ErrorCode::InvalidParams, "no route " + std::to_string(idx)));
+        }
+        return *routes_[idx].route;
+    }
+
+    Result<std::string> route_id_at(std::uint32_t idx) {
+        std::lock_guard<std::mutex> lock(routes_mu_);
+        if (idx >= routes_.size()) {
+            return unexpected(Failure(ErrorCode::InvalidParams, "no route " + std::to_string(idx)));
+        }
+        return routes_[idx].route_id;
+    }
+
+    Result<std::shared_ptr<CallSlot>> slot_at(std::uint32_t idx) {
+        std::lock_guard<std::mutex> lock(calls_mu_);
+        if (idx >= calls_.size()) return unexpected(Failure(ErrorCode::InvalidParams, "no slot"));
+        return calls_[idx];
+    }
+
+    Result<::watch::Probe_response> prepared(const ::watch::Probe_request& req, bool cancel_first) {
+        auto route = route_at(req.route);
+        if (!route) return unexpected(std::move(route).error());
+        MeterModuleClient client(*route);
+        auto slot = std::make_shared<CallSlot>();
+        std::uint64_t slot_idx = 0;
+        {
+            std::lock_guard<std::mutex> lock(calls_mu_);
+            slot_idx = static_cast<std::uint64_t>(calls_.size());
+            calls_.push_back(slot);
+        }
+        const std::optional<std::uint64_t> timeout = req.value > 0 ? std::optional<std::uint64_t>(req.value) : std::nullopt;
+        auto counters = counters_;
+        ::meter::Read_request mr;
+        mr.channel = req.channel;
+        auto prep = client.prepare_read(mr, timeout, [slot, counters](Result<::meter::Read_response> out) {
+            std::uint32_t c = 0;
+            if (out) {
+                slot->value.store(out->reading.value, std::memory_order_seq_cst);
+                {
+                    std::lock_guard<std::mutex> lock(slot->label_mu);
+                    slot->label = out->label;
+                }
+                c = 0u;
+            } else {
+                c = code_of(out.error());
+            }
+            Counters::bump(counters->done, c);
+            slot->code.store(c, std::memory_order_release);
+        });
+        if (!prep) {
+            const std::uint32_t c = code_of(prep.error());
+            slot->code.store(c, std::memory_order_release);
+            return make_answer(c, slot_idx, "");
+        }
+        if (cancel_first) prep->cancel();
+        (void)prep->submit();
+        {
+            std::lock_guard<std::mutex> lock(slot->call_mu);
+            slot->call = std::move(*prep);
+        }
+        return make_answer(0u, slot_idx, "");
+    }
+
+    RouteSet set_;
+    std::array<std::uint8_t, 32> root_{};
+    std::vector<std::uint8_t> schema_;
+    bool all_ = false;
+    std::string state_dir_;
+    std::shared_ptr<Counters> counters_;
+    std::mutex routes_mu_;
+    std::vector<RouteEntry> routes_;
+    std::mutex calls_mu_;
+    std::vector<std::shared_ptr<CallSlot>> calls_;
+    std::mutex subs_mu_;
+    std::vector<std::shared_ptr<Subscription>> subs_;
+};
+
+}  // namespace
+
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
+
+::logos::sdk::Result<std::unique_ptr<WatchModuleBase>> create_watch_module(const ::logos::sdk::ModuleInit& init) {
+    if (!init.state_dir.has_value() || init.state_dir->empty()) {
+        return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "no state directory"));
+    }
+    const std::string state_dir = *init.state_dir;
+    const std::string cmd_path = state_dir + "/watch.cmd";
+
+    std::FILE* f = std::fopen(cmd_path.c_str(), "rb");
+    if (f == nullptr) {
+        return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "watch.cmd: cannot open"));
+    }
+    std::string text;
+    char buf[1024];
+    std::size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    (void)std::fclose(f);
+
+    std::vector<std::string_view> lines;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) {
+            if (pos < text.size()) lines.push_back(trim_ws(std::string_view(text).substr(pos)));
+            break;
+        }
+        lines.push_back(trim_ws(std::string_view(text).substr(pos, nl - pos)));
+        pos = nl + 1;
+    }
+    if (lines.size() < 2) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "watch.cmd: a root and a schema"));
+    }
+
+    auto root_vec = parse_hex(lines[0]);
+    if (!root_vec) return ::logos::sdk::unexpected(std::move(root_vec).error());
+    auto schema = parse_hex(lines[1]);
+    if (!schema) return ::logos::sdk::unexpected(std::move(schema).error());
+    if (root_vec->size() != 32u) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "watch.cmd: a 32-byte root"));
+    }
+    if (schema->empty()) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "watch.cmd: non-empty schema"));
+    }
+
+    std::array<std::uint8_t, 32> root{};
+    std::copy_n(root_vec->begin(), 32u, root.begin());
+
+    bool all = false;
+    bool noopen = false;
+    for (std::size_t i = 2; i < lines.size(); ++i) {
+        if (lines[i] == "all") all = true;
+        if (lines[i] == "noopen") noopen = true;
+    }
+
+    auto set = ::logos::sdk::RouteSet::create(init.services);
+    if (!set) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::Module, "Runtime Control binding unavailable"));
+    }
+
+    auto mod = std::make_unique<WatchModule>(std::move(set), root, std::move(*schema), all, state_dir);
+    if (!noopen) {
+        auto opened = mod->open_routes();
+        if (!opened) {
+            mod->destroy();
+            return ::logos::sdk::unexpected(std::move(opened).error());
+        }
+    }
+    return std::unique_ptr<WatchModuleBase>(std::move(mod));
+}
+
+}  // namespace module
+}  // namespace logos

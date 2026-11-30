@@ -102,6 +102,19 @@ let
       ;
   };
 
+  c5 = import ./c5.nix {
+    inherit
+      pkgs
+      common
+      lcnCommon
+      lcnConform
+      src
+      headers
+      c2
+      c3
+      ;
+  };
+
   # The layout as the default C compiler of this system lays it out; every leg must agree with it.
   layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
     cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
@@ -189,6 +202,7 @@ in
     legs
     // c3.packages
     // c4.packages
+    // c5.packages
     // {
       inherit (c2)
         descriptions
@@ -218,6 +232,7 @@ in
     legs
     // c3.checks
     // c4.checks
+    // c5.checks
     // {
       inherit (c2) cppGen described goldens;
     };

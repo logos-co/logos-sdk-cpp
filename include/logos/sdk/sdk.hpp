@@ -8,6 +8,7 @@
 #include "cbor.hpp"
 #include "codec.hpp"
 #include "config.hpp"
+#include "consumer.hpp"
 #include "executor.hpp"
 #include "expected.hpp"
 #include "failure.hpp"

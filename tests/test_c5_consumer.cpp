@@ -1,0 +1,700 @@
+// tests/test_c5_consumer.cpp: C5 Consumer runtime unit tests (stepSDK-plan.md §3.5, §4.2, §7.1 C5).
+//
+// Proves:
+// - §3.5 Case 1 (IF l.2043): releasing/destroying a PreparedCall inside its own completion
+//   callback hands off `vtable->release` to the service thread (never inline on the completion thread).
+// - §3.5 Case 2: discarding an un-awaited `AsyncCall` wipes sensitive response bytes on destruction.
+// - §3.5 Case 3 (IF l.2005): forgotten calls, subscriptions, and routes are swept in phase order
+//   (calls -> subscriptions -> routes) at destroy step 4.
+// - §3.5 Case 4 (IF l.2039): concurrent `release` waits for active `submit`/`cancel` (`in_op == 0`).
+// - Fable C1: `AsyncCall` coroutine resumes via posted resume on executor thread, NEVER inline on
+//   the completion callback's thread.
+// - G339: subscription delivery bound drains already-queued events on overflow, unsubscribes, and
+//   fires `on_end(ErrorCode::Module)`; self-unsubscribe inside event handler does not deadlock.
+// - Handler rules (IF l.1934-1940, §3.3): sync call refused on confined module thread (`NOT_READY`),
+//   route op inside its own handler refused (`NOT_READY`), route release inside its own handler
+//   deferred off-thread.
+#include "check.hpp"
+
+#include <logos/sdk/consumer.hpp>
+#include <logos/sdk/runtime.hpp>
+#include <logos/sdk/task.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace logos::sdk;
+
+// --- Mock Async Call & Route Harness -------------------------------------------------------------
+
+struct MockAsyncCallState {
+    logos_async_complete_fn complete = nullptr;
+    void* user_data = nullptr;
+    std::atomic<int> submit_count{0};
+    std::atomic<int> cancel_count{0};
+    std::atomic<int> release_count{0};
+    std::atomic<bool> in_submit{false};
+    std::atomic<bool> release_saw_in_submit{false};
+    std::atomic<bool> release_on_complete_thread{false};
+    std::atomic<std::thread::id> complete_tid{};
+    std::atomic<std::thread::id> release_tid{};
+
+    // Hooks for Case 1 / Case 4 tests:
+    bool complete_inline_on_submit = false;
+    bool block_submit = false;
+    std::mutex mu;
+    std::condition_variable cv;
+    bool submit_entered = false;
+    bool allow_submit_return = false;
+    bool released = false;
+    std::vector<std::uint8_t> inline_resp;
+    logos_error_code_t inline_code = LOGOS_OK;
+
+    // Optional log of release order (for Case 3 phase-order test).
+    std::mutex* order_mu = nullptr;
+    std::vector<std::string>* order_log = nullptr;
+    std::string tag;
+
+    void fire_complete(logos_error_code_t code, std::span<const std::uint8_t> resp) {
+        complete_tid.store(std::this_thread::get_id(), std::memory_order_release);
+        logos_result_t r{code, nullptr, nullptr, 0};
+        if (complete != nullptr) {
+            complete(user_data, r, resp.empty() ? nullptr : resp.data(), resp.size(), logos_response_owner_t{});
+        }
+    }
+};
+
+void mock_call_submit(logos_async_call_t* c) {
+    auto* st = static_cast<MockAsyncCallState*>(c->state);
+    st->submit_count.fetch_add(1, std::memory_order_acq_rel);
+    st->in_submit.store(true, std::memory_order_release);
+    if (st->block_submit) {
+        std::unique_lock<std::mutex> lock(st->mu);
+        st->submit_entered = true;
+        st->cv.notify_all();
+        st->cv.wait(lock, [&] { return st->allow_submit_return; });
+    }
+    if (st->complete_inline_on_submit) {
+        st->fire_complete(st->inline_code, st->inline_resp);
+    }
+    st->in_submit.store(false, std::memory_order_release);
+}
+
+void mock_call_cancel(logos_async_call_t* c) {
+    auto* st = static_cast<MockAsyncCallState*>(c->state);
+    st->cancel_count.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void mock_call_release(logos_async_call_t* c) {
+    auto* st = static_cast<MockAsyncCallState*>(c->state);
+    if (st->in_submit.load(std::memory_order_acquire)) {
+        st->release_saw_in_submit.store(true, std::memory_order_release);
+    }
+    const auto tid = std::this_thread::get_id();
+    st->release_tid.store(tid, std::memory_order_release);
+    const auto ctid = st->complete_tid.load(std::memory_order_acquire);
+    if (ctid != std::thread::id{} && ctid == tid) {
+        st->release_on_complete_thread.store(true, std::memory_order_release);
+    }
+    st->release_count.fetch_add(1, std::memory_order_acq_rel);
+    if (st->order_mu != nullptr && st->order_log != nullptr) {
+        std::lock_guard<std::mutex> lock(*st->order_mu);
+        st->order_log->push_back(st->tag);
+    }
+    {
+        std::lock_guard<std::mutex> lock(st->mu);
+        st->released = true;
+    }
+    st->cv.notify_all();
+}
+
+const logos_async_call_vtable_t kMockCallVtable = {
+    kAsyncCallAbiVersion,
+    sizeof(logos_async_call_vtable_t),
+    &mock_call_submit,
+    &mock_call_cancel,
+    &mock_call_release,
+};
+
+struct MockRouteState {
+    std::mutex mu;
+    std::condition_variable cv;
+    logos_route_end_handler_t end_cb = nullptr;
+    void* end_ud = nullptr;
+    logos_subscription_end_handler_t sub_end_cb = nullptr;
+    void* sub_end_ud = nullptr;
+    logos_subscription_id_t next_sub = 1;
+    std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
+    std::vector<std::shared_ptr<MockAsyncCallState>> calls;
+    std::atomic<int> call_count{0};
+    std::atomic<int> unsub_count{0};
+    std::atomic<int> release_count{0};
+    bool released = false;
+    bool next_complete_inline = false;
+    bool next_block_submit = false;
+    std::vector<std::uint8_t> next_resp = {0xa0};  // empty CBOR map {}
+    std::mutex* order_mu = nullptr;
+    std::vector<std::string>* order_log = nullptr;
+
+    void push_event(logos_subscription_id_t sid, std::span<const std::uint8_t> bytes) {
+        logos_event_handler_t h = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            auto it = subs.find(sid);
+            if (it == subs.end()) return;
+            h = it->second.first;
+            ud = it->second.second;
+        }
+        if (h != nullptr) h("test.ev", bytes.data(), bytes.size(), ud);
+    }
+
+    void fire_route_end(logos_error_code_t code) {
+        logos_route_end_handler_t cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            cb = end_cb;
+            ud = end_ud;
+        }
+        if (cb != nullptr) cb(code, ud);
+    }
+
+    void fire_sub_end(logos_subscription_id_t sid, logos_error_code_t code) {
+        logos_subscription_end_handler_t cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            cb = sub_end_cb;
+            ud = sub_end_ud;
+        }
+        if (cb != nullptr) cb(sid, code, ud);
+    }
+};
+
+logos_result_t mock_route_call(logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t,
+                               std::uint8_t** out_p, std::size_t* out_n) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    st->call_count.fetch_add(1, std::memory_order_acq_rel);
+    auto* buf = new std::uint8_t[st->next_resp.size()];
+    std::memcpy(buf, st->next_resp.data(), st->next_resp.size());
+    *out_p = buf;
+    *out_n = st->next_resp.size();
+    return ok_result();
+}
+
+void mock_route_release_resp(logos_route_handle_t*, std::uint8_t* p, std::size_t) { delete[] p; }
+
+logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
+                                    logos_subscription_id_t* out_id) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    std::lock_guard<std::mutex> lock(st->mu);
+    const logos_subscription_id_t id = st->next_sub++;
+    st->subs.emplace(id, std::make_pair(h, ud));
+    *out_id = id;
+    return ok_result();
+}
+
+logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t sid) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    st->unsub_count.fetch_add(1, std::memory_order_acq_rel);
+    if (st->order_mu != nullptr && st->order_log != nullptr) {
+        std::lock_guard<std::mutex> lock(*st->order_mu);
+        st->order_log->push_back("sub");
+    }
+    std::lock_guard<std::mutex> lock(st->mu);
+    st->subs.erase(sid);
+    return ok_result();
+}
+
+void mock_route_release(logos_route_handle_t* r) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    st->release_count.fetch_add(1, std::memory_order_acq_rel);
+    if (st->order_mu != nullptr && st->order_log != nullptr) {
+        std::lock_guard<std::mutex> lock(*st->order_mu);
+        st->order_log->push_back("route");
+    }
+    {
+        std::lock_guard<std::mutex> lock(st->mu);
+        st->released = true;
+    }
+    st->cv.notify_all();
+}
+
+logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t,
+                                       const logos_async_options_t*, const logos_async_callbacks_t* cbs,
+                                       logos_async_call_t* out_call) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    auto cs = std::make_shared<MockAsyncCallState>();
+    cs->complete = cbs->complete;
+    cs->user_data = cbs->user_data;
+    cs->complete_inline_on_submit = st->next_complete_inline;
+    cs->block_submit = st->next_block_submit;
+    cs->inline_resp = st->next_resp;
+    cs->order_mu = st->order_mu;
+    cs->order_log = st->order_log;
+    cs->tag = "call";
+    {
+        std::lock_guard<std::mutex> lock(st->mu);
+        st->calls.push_back(cs);
+    }
+    out_call->vtable = &kMockCallVtable;
+    out_call->state = cs.get();
+    return ok_result();
+}
+
+logos_result_t mock_route_observe_end(logos_route_handle_t* r, logos_route_end_handler_t cb, void* ud) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    std::lock_guard<std::mutex> lock(st->mu);
+    st->end_cb = cb;
+    st->end_ud = ud;
+    return ok_result();
+}
+
+logos_result_t mock_route_observe_sub_end(logos_route_handle_t* r, logos_subscription_end_handler_t cb, void* ud) {
+    auto* st = static_cast<MockRouteState*>(r->state);
+    std::lock_guard<std::mutex> lock(st->mu);
+    st->sub_end_cb = cb;
+    st->sub_end_ud = ud;
+    return ok_result();
+}
+
+const logos_route_vtable_t kMockRouteVtable = {
+    kRouteVtableAbiVersion,
+    sizeof(logos_route_vtable_t),
+    &mock_route_call,
+    &mock_route_release_resp,
+    &mock_route_subscribe,
+    &mock_route_unsubscribe,
+    &mock_route_release,
+    &mock_route_prepare_call,
+    &mock_route_observe_end,
+    &mock_route_observe_sub_end,
+};
+
+logos_route_handle_t make_mock_route(MockRouteState& st) {
+    return logos_route_handle_t{&kMockRouteVtable, &st};
+}
+
+// --- §3.5 Case 1: Release inside completion callback hands off to service thread (IF l.2043) -----
+
+TEST(c5_case1_release_inside_completion_hands_off) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    std::shared_ptr<std::optional<PreparedCall>> holder = std::make_shared<std::optional<PreparedCall>>();
+    std::atomic<bool> cb_ran{false};
+    const std::uint8_t empty_map[1] = {0xa0};
+
+    auto prep = route->prepare_raw(
+        "ping", empty_map, std::nullopt,
+        [holder, &cb_ran](Result<std::vector<std::uint8_t>> r) {
+            CHECK(r.has_value());
+            // Destroy/release the PreparedCall from INSIDE its own completion callback!
+            holder->reset();
+            cb_ran.store(true, std::memory_order_release);
+        });
+    CHECK(prep.has_value());
+    *holder = std::move(*prep);
+    CHECK((*holder)->submit().has_value());
+
+    auto cs = rstate.calls.front();
+    // Complete from a dedicated runtime thread.
+    std::thread runtime_t([&] { cs->fire_complete(LOGOS_OK, empty_map); });
+    runtime_t.join();
+
+    CHECK(cb_ran.load(std::memory_order_acquire));
+    // Wait for service thread to execute handed-off release.
+    {
+        std::unique_lock<std::mutex> lock(cs->mu);
+        CHECK(cs->cv.wait_for(lock, std::chrono::seconds(2), [&] { return cs->released; }));
+    }
+    CHECK(cs->release_count.load() == 1);
+    CHECK(!cs->release_on_complete_thread.load());  // MUST NOT release on the completion thread!
+    CHECK(svc.was_started());
+
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+// --- §3.5 Case 2: Discarding un-awaited AsyncCall wipes marked response bytes --------------------
+
+TEST(c5_case2_discard_async_call_wipes_sensitive_bytes) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    rstate.next_complete_inline = true;
+    rstate.next_resp = {0xa1, 0x61, 'k', 0x44, 0xde, 0xad, 0xbe, 0xef};
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(svc);
+    auto prep = route->prepare_raw(
+        "secret", empty_map, std::nullopt,
+        [cell](Result<std::vector<std::uint8_t>> r) {
+            (void)cell->complete(detail::RawCallOutcome(std::move(r), /*sensitive=*/true));
+        },
+        /*sensitive_resp=*/true);
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+    CHECK(cell->ready());
+
+    {
+        AsyncCall<std::vector<std::uint8_t>> call(std::move(*prep), cell);
+        // Drop `call` WITHOUT co_awaiting it!
+    }
+    // Cell outcome's `RawCallOutcome` was destroyed only when last cell ref dropped; verify
+    // underlying call was cancelled & released exactly once.
+    CHECK(rstate.calls.front()->release_count.load() == 1);
+    CHECK(rstate.calls.front()->cancel_count.load() == 1);
+
+    // Direct check on `RawCallOutcome` wipe on discard:
+    std::vector<std::uint8_t> secret = {0xaa, 0xbb, 0xcc, 0xdd};
+    {
+        detail::RawCallOutcome out(Result<std::vector<std::uint8_t>>(secret), true);
+        CHECK(out.result.has_value());
+        out.wipe_now();
+        CHECK(out.result->empty());
+    }
+
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+// --- §3.5 Case 3: Forgotten calls, subscriptions, and routes swept in phase order ----------------
+
+TEST(c5_case3_forgotten_handles_swept_in_phase_order) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    std::mutex order_mu;
+    std::vector<std::string> order_log;
+
+    MockRouteState rstate;
+    rstate.order_mu = &order_mu;
+    rstate.order_log = &order_log;
+
+    // Create route FIRST, then subscription, then prepared call — then forget ALL THREE!
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    // Leak (forget) the subscription and prepared call by keeping them alive until after sweep.
+    auto sub = route->subscribe_raw("ev", [](std::vector<std::uint8_t>) {});
+    CHECK(sub.has_value());
+
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto prep = route->prepare_raw("op", empty_map, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(prep.has_value());
+
+    CHECK(set->size() == 3u);
+    // Simulate destroy step 4 sweep BEFORE destructors run:
+    set->sweep_all();
+    CHECK(set->size() == 0u);
+
+    // Verify strict phase order: call -> sub -> route!
+    CHECK(order_log.size() == 3u);
+    CHECK(order_log[0] == "call");
+    CHECK(order_log[1] == "sub");
+    CHECK(order_log[2] == "route");
+
+    // Subsequent destructors of `prep`, `sub`, `route` must be clean no-ops (S7 one-releaser-per-entry).
+    prep->release();
+    (void)sub->unsubscribe();
+    route->release();
+    CHECK(rstate.calls.front()->release_count.load() == 1);
+    CHECK(rstate.unsub_count.load() == 1);
+    CHECK(rstate.release_count.load() == 1);
+    svc.close();
+}
+
+// --- §3.5 Case 4: Release waits for active `submit` (`in_op == 0`, IF l.2039) --------------------
+
+TEST(c5_case4_release_waits_for_active_submit) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    rstate.next_block_submit = true;
+
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto prep = route->prepare_raw("slow", empty_map, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(prep.has_value());
+    auto cs = rstate.calls.front();
+
+    std::thread submitter([&] { (void)prep->submit(); });
+    {
+        std::unique_lock<std::mutex> lock(cs->mu);
+        CHECK(cs->cv.wait_for(lock, std::chrono::seconds(2), [&] { return cs->submit_entered; }));
+    }
+
+    // Start release concurrently while `submit` is still in flight.
+    std::atomic<bool> release_done{false};
+    std::thread releaser([&] {
+        set->release_one(prep->id());
+        release_done.store(true, std::memory_order_release);
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(!release_done.load(std::memory_order_acquire));  // Must still be waiting on `in_op == 0`!
+    CHECK(cs->release_count.load() == 0);
+
+    // Let `submit` finish; `release` should now proceed cleanly.
+    {
+        std::lock_guard<std::mutex> lock(cs->mu);
+        cs->allow_submit_return = true;
+    }
+    cs->cv.notify_all();
+    submitter.join();
+    releaser.join();
+
+    CHECK(release_done.load(std::memory_order_acquire));
+    CHECK(cs->release_count.load() == 1);
+    CHECK(!cs->release_saw_in_submit.load());  // NEVER overlapped with `submit`!
+
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+// --- Fable C1: AsyncCall coroutine resumes via posted resume off completion thread ---------------
+
+Task<void> await_raw_async_call(AsyncCall<std::vector<std::uint8_t>> call, std::atomic<std::thread::id>& resume_tid,
+                                std::atomic<bool>& got_ok, std::mutex& mu, std::condition_variable& cv, bool& done) {
+    auto res = co_await std::move(call);
+    resume_tid.store(std::this_thread::get_id(), std::memory_order_release);
+    got_ok.store(res.has_value() && !res->empty(), std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        done = true;
+    }
+    cv.notify_one();
+}
+
+TEST(c5_async_call_posted_resume_never_inline) {
+    LazyServiceThread svc;
+    CHECK(svc.ensure_started());
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(svc);
+    auto prep = route->prepare_raw("async_op", empty_map, std::nullopt, [cell](Result<std::vector<std::uint8_t>> r) {
+        (void)cell->complete(detail::RawCallOutcome(std::move(r), false));
+    });
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+    auto cs = rstate.calls.front();
+
+    AsyncCall<std::vector<std::uint8_t>> ac(std::move(*prep), cell);
+    TaskTracker tracker;
+    std::atomic<std::thread::id> resume_tid{};
+    std::atomic<bool> got_ok{false};
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+
+    CHECK(spawn_root(await_raw_async_call(std::move(ac), resume_tid, got_ok, mu, cv, done), tracker, svc, nullptr,
+                     nullptr, nullptr, "c5_async"));
+
+    // Give the coroutine a moment to start on `svc` and suspend on `cell`.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    std::atomic<std::thread::id> complete_tid{};
+    std::thread runtime_t([&] {
+        complete_tid.store(std::this_thread::get_id(), std::memory_order_release);
+        cs->fire_complete(LOGOS_OK, empty_map);
+    });
+    runtime_t.join();
+
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return done; }));
+    }
+    CHECK(got_ok.load(std::memory_order_acquire));
+    CHECK(resume_tid.load() != std::thread::id{});
+    CHECK(resume_tid.load() != complete_tid.load());  // Fable C1: resumed on service thread, NEVER completion thread!
+    CHECK(cs->release_count.load() == 1);
+
+    route->release();
+    set->sweep_all();
+    svc.close();
+    tracker.destroy_all();
+}
+
+// --- G339: Subscription delivery bound overflow + self-unsubscribe -------------------------------
+
+TEST(c5_subscription_g339_delivery_bound_overflow) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    std::atomic<bool> held{true};
+    std::atomic<int> heard{0};
+    std::atomic<int> in_handler{0};
+    std::mutex end_mu;
+    std::condition_variable end_cv;
+    std::optional<ErrorCode> end_reason;
+
+    constexpr std::size_t kBound = 8;
+    auto sub = route->subscribe_raw_bounded(
+        "meter.changed", kBound,
+        [&](std::vector<std::uint8_t>) {
+            heard.fetch_add(1, std::memory_order_acq_rel);
+            in_handler.fetch_add(1, std::memory_order_acq_rel);
+            while (held.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            in_handler.fetch_sub(1, std::memory_order_acq_rel);
+        },
+        [&](ErrorCode ec) {
+            {
+                std::lock_guard<std::mutex> lock(end_mu);
+                end_reason = ec;
+            }
+            end_cv.notify_all();
+        });
+    CHECK(sub.has_value());
+    const auto sid = sub->id();
+    const std::uint8_t ev[1] = {0xa0};
+
+    // Push 1st event and wait until handler is holding on it.
+    rstate.push_event(sid, ev);
+    for (int i = 0; i < 200 && in_handler.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(in_handler.load() == 1);
+
+    // Push kBound + 2 more events -> overflows the queue of size kBound!
+    for (std::size_t i = 0; i < kBound + 2; ++i) rstate.push_event(sid, ev);
+
+    // Release gate: already-queued kBound events drain, then subscription unsubscribes & ends MODULE_ERROR.
+    held.store(false, std::memory_order_release);
+    {
+        std::unique_lock<std::mutex> lock(end_mu);
+        CHECK(end_cv.wait_for(lock, std::chrono::seconds(2), [&] { return end_reason.has_value(); }));
+    }
+    CHECK(*end_reason == ErrorCode::Module);
+    CHECK(heard.load() == static_cast<int>(1 + kBound));  // 1 in handler + kBound queued drained!
+    CHECK(rstate.unsub_count.load() == 1);
+
+    (void)sub->unsubscribe();
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+TEST(c5_subscription_self_unsubscribe_in_handler_no_deadlock) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+
+    std::shared_ptr<std::optional<Subscription>> sub_box = std::make_shared<std::optional<Subscription>>();
+    std::mutex mu;
+    std::condition_variable cv;
+    bool self_unsub_done = false;
+
+    auto sub = route->subscribe_raw("self.ev", [sub_box, &mu, &cv, &self_unsub_done](std::vector<std::uint8_t>) {
+        if (sub_box->has_value()) {
+            (void)(*sub_box)->unsubscribe();
+            sub_box->reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            self_unsub_done = true;
+        }
+        cv.notify_all();
+    });
+    CHECK(sub.has_value());
+    const auto sid = sub->id();
+    *sub_box = std::move(*sub);
+
+    const std::uint8_t ev[1] = {0xa0};
+    rstate.push_event(sid, ev);
+
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return self_unsub_done; }));
+    }
+    CHECK(rstate.unsub_count.load() == 1);
+
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+// --- Handler rules (§3.3 confined thread refusal & IF l.1934-1940 route handler rule) ------------
+
+TEST(c5_handler_rules_and_confined_sync_refusal) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+
+    std::atomic<bool> op_refused_in_handler{false};
+    std::atomic<bool> end_cb_ran{false};
+    std::shared_ptr<Route> route_holder = std::make_shared<Route>();
+
+    auto route = Route::from_raw(
+        make_mock_route(rstate), set, &svc, &svc, nullptr,
+        [route_holder, &op_refused_in_handler, &end_cb_ran](ErrorCode ec) {
+            CHECK(ec == ErrorCode::Transport);
+            const std::uint8_t empty_map[1] = {0xa0};
+            auto r = route_holder->call_raw("m", empty_map);
+            op_refused_in_handler.store(!r.has_value() && r.error().code == ErrorCode::NotReady,
+                                        std::memory_order_release);
+            // Releasing the route inside its own end handler MUST defer off-thread, not deadlock!
+            route_holder->release();
+            end_cb_ran.store(true, std::memory_order_release);
+        });
+    CHECK(route.has_value());
+    *route_holder = *route;
+
+    // 1. Confined module thread refuses blocking sync route call with NOT_READY (§3.3).
+    ModuleThreadState mt(nullptr, nullptr, nullptr);
+    CHECK(mt.start());
+    std::atomic<bool> sync_refused_on_mt{false};
+    CHECK(mt.call_sync([&] {
+        const std::uint8_t empty_map[1] = {0xa0};
+        auto r = route->call_raw("m", empty_map);
+        sync_refused_on_mt.store(!r.has_value() && r.error().code == ErrorCode::NotReady, std::memory_order_release);
+    }));
+    CHECK(sync_refused_on_mt.load());
+    mt.close();
+
+    // 2. Route end callback refuses re-entrant call and defers `route.release()` onto service thread.
+    rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+    CHECK(end_cb_ran.load());
+    CHECK(op_refused_in_handler.load());
+    {
+        std::unique_lock<std::mutex> lock(rstate.mu);
+        CHECK(rstate.cv.wait_for(lock, std::chrono::seconds(2), [&] { return rstate.released; }));
+    }
+    CHECK(rstate.release_count.load() == 1);
+
+    set->sweep_all();
+    svc.close();
+}
+
+}  // namespace

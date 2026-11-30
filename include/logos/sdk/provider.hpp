@@ -655,22 +655,25 @@ class PublishAsyncAwaitable {
 public:
     explicit PublishAsyncAwaitable(Result<void> immediate) noexcept : immediate_(std::move(immediate)) {}
     explicit PublishAsyncAwaitable(std::shared_ptr<CompletionCell<Result<void>>> cell) noexcept
-        : cell_(std::move(cell)) {}
+        : cell_(std::move(cell)) {
+        if (cell_) inner_.emplace(cell_->operator co_await());
+    }
 
-    bool await_ready() const noexcept { return !cell_ || cell_->ready(); }
+    bool await_ready() const noexcept { return !inner_.has_value() || inner_->await_ready(); }
 
     bool await_suspend(std::coroutine_handle<> h) noexcept {
-        if (!cell_) return false;
-        return cell_->operator co_await().await_suspend(h);
+        if (!inner_.has_value()) return false;
+        return inner_->await_suspend(h);
     }
 
     Result<void> await_resume() {
-        if (!cell_) return std::move(*immediate_);
-        return cell_->operator co_await().await_resume();
+        if (!inner_.has_value()) return std::move(*immediate_);
+        return inner_->await_resume();
     }
 
 private:
     std::shared_ptr<CompletionCell<Result<void>>> cell_;
+    std::optional<CompletionCell<Result<void>>::Awaiter> inner_;
     std::optional<Result<void>> immediate_;
 };
 
@@ -690,18 +693,20 @@ public:
         std::lock_guard<std::mutex> lock(state_->cancel_mu);
         if (state_->is_cancelled()) return false;
         cell_ = std::make_shared<CompletionCell<bool>>(*ex);
+        inner_.emplace(cell_->operator co_await());
         state_->cancel_cells.push_back(cell_);
-        return cell_->operator co_await().await_suspend(h);
+        return inner_->await_suspend(h);
     }
 
     bool await_resume() noexcept {
-        if (cell_) return cell_->operator co_await().await_resume();
+        if (inner_.has_value()) return inner_->await_resume();
         return state_ ? state_->is_teardown_cancelled() : true;
     }
 
 private:
     std::shared_ptr<detail::InvocationState> state_;
     std::shared_ptr<CompletionCell<bool>> cell_;
+    std::optional<CompletionCell<bool>::Awaiter> inner_;
 };
 
 // Runtime bindings & instance services received at `_MODULE_init` (INTERFACE §2.6, §2.9.3, §5.2).

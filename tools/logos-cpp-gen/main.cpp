@@ -26,7 +26,8 @@
 namespace {
 
 int usage() {
-    std::cerr << "usage: logos-cpp-gen render DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api]\n"
+    std::cerr << "usage: logos-cpp-gen render DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api] [--client]\n"
+                 "       logos-cpp-gen client DESCRIPTION.lcnbd --out:DIR\n"
                  "       logos-cpp-gen stubs DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api]\n"
                  "       logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR\n";
     return 2;
@@ -118,12 +119,15 @@ int main(int argc, char** argv) {
             opts.confined = true;
         } else if (arg == "--async-api") {
             opts.async_api = true;
+        } else if (arg == "--client") {
+            opts.client = true;
         } else {
             return usage();
         }
     }
     if (out.empty()) return usage();
-    if (command == "sources" && (opts.confined || opts.async_api)) return usage();
+    if ((command == "sources" || command == "client") && (opts.confined || opts.async_api || opts.client))
+        return usage();
     try {
         const std::vector<std::uint8_t> bytes = read_file(input);
         const lcg::Description d = lcg::read(bytes);
@@ -133,6 +137,9 @@ int main(int argc, char** argv) {
             if (r.map_name) write_file(out + "/" + *r.map_name, *r.map);
             if (r.exp_name) write_file(out + "/" + *r.exp_name, *r.exp);
             if (r.module_name) write_file(out + "/" + *r.module_name, *r.module);
+            if (r.client_name) write_file(out + "/" + *r.client_name, *r.client);
+        } else if (command == "client") {
+            write_file(out + "/" + d.c.stem + "_client.hpp", lcg::Renderer(d, base_name(input), opts).client_only());
         } else if (command == "stubs") {
             write_file(out + "/" + d.c.stem + "_stubs.cpp", lcg::Renderer(d, base_name(input), opts).stubs());
         } else if (command == "sources") {
