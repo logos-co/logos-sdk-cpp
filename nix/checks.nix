@@ -115,6 +115,20 @@ let
       ;
   };
 
+  c6 = import ./c6.nix {
+    inherit
+      pkgs
+      lcnCommon
+      lcnConform
+      src
+      headers
+      c2
+      c3
+      c4
+      c5
+      ;
+  };
+
   # The layout as the default C compiler of this system lays it out; every leg must agree with it.
   layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
     cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
@@ -198,11 +212,15 @@ let
   '';
 in
 {
+  lib = {
+    inherit (c6) mkLogosCppModule;
+  };
   packages =
     legs
     // c3.packages
     // c4.packages
     // c5.packages
+    // c6.packages
     // {
       inherit (c2)
         descriptions
@@ -233,6 +251,7 @@ in
     // c3.checks
     // c4.checks
     // c5.checks
+    // c6.checks
     // {
       inherit (c2) cppGen described goldens;
     };

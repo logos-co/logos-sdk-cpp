@@ -34,18 +34,31 @@
           src = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
+              ./cmake
               ./include
+              ./template
               ./tests
               ./tools
             ];
           };
         };
+      bySystem = forAllSystems perSystem;
     in
     {
-      packages = forAllSystems (system: (perSystem system).packages);
-      checks = forAllSystems (system: (perSystem system).checks);
+      lib =
+        forAllSystems (system: bySystem.${system}.lib)
+        // {
+          mkLogosCppModule =
+            {
+              system,
+              ...
+            }@args:
+            bySystem.${system}.lib.mkLogosCppModule (builtins.removeAttrs args [ "system" ]);
+        };
+      packages = forAllSystems (system: bySystem.${system}.packages);
+      checks = forAllSystems (system: bySystem.${system}.checks);
       devShells = forAllSystems (system: {
-        default = (perSystem system).devShell;
+        default = bySystem.${system}.devShell;
       });
     };
 }

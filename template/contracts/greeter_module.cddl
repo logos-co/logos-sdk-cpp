@@ -1,0 +1,10 @@
+; -- metadata --
+_module = "greeter_module"
+
+greeter.greet_request = {
+  name: tstr .size (1..64),
+}
+
+greeter.greet_response = {
+  greeting: tstr .size (1..128),
+}
