@@ -13,6 +13,8 @@
 #include "lcn_NS_description.hpp"
 
 #include "beacon_module.hpp"
+#include "conform_probe.hpp"
+#include "conform_probe_module.hpp"
 #include "coverage_module.hpp"
 #include "fetch_fake_module.hpp"
 #include "ledger_module.hpp"
@@ -37,6 +39,8 @@
     X(lcn_NS_storage_fetch, "lcn_NS_storage_fetch.lcnbd")     \
     X(logos_runtime_control, "logos_runtime_control.lcnbd")   \
     X(beacon_module, "beacon_module.lcnbd")                   \
+    X(conform_probe, "conform_probe.lcnbd")                   \
+    X(conform_probe_module, "conform_probe_module.lcnbd")     \
     X(coverage_module, "coverage_module.lcnbd")               \
     X(fetch_fake_module, "fetch_fake_module.lcnbd")           \
     X(ledger_module, "ledger_module.lcnbd")                   \

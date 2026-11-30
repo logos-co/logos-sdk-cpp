@@ -6,10 +6,12 @@
 #include "ledger_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -440,45 +442,28 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_ledger_module
 
-// The hook each `_CALL_` function of ledger_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_ledger_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_ledger_module_CALL_ledger_Post(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t in_amount,
-    logos_tstr_size_1_64_t in_key,
-    uint64_t* out_thread,
-    uint64_t* out_total
-) noexcept;
-logos_result_t logos_ledger_module_CALL_ledger_Probe(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint32_t in_channel,
-    uint64_t in_value,
-    logos_tstr_size_0_256_t* out_note,
-    uint64_t* out_thread,
-    uint64_t* out_value
-) noexcept;
-logos_result_t logos_ledger_module_CALL_ledger_Seal(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_bstr_size_1_256_t in_secret,
-    size_t in_secret_len,
-    logos_bstr_size_1_256_t* out_sealed,
-    size_t* out_sealed_len
-) noexcept;
-logos_result_t logos_ledger_module_CALL_ledger_Wait(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint32_t in_channel,
-    uint32_t in_millis,
-    uint64_t in_value,
-    logos_tstr_size_0_256_t* out_note,
-    uint64_t* out_thread,
-    uint64_t* out_value
-) noexcept;
+class LedgerModuleBase {
+public:
+    virtual ~LedgerModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::ledger::Post_response> post(::logos::sdk::Invocation& inv, const ::ledger::Post_request& req) = 0;
+    virtual ::logos::sdk::Result<::ledger::Probe_response> probe(::logos::sdk::Invocation& inv, const ::ledger::Probe_request& req) = 0;
+    virtual ::logos::sdk::Result<::ledger::Seal_response> seal(::logos::sdk::Invocation& inv, const ::ledger::Seal_request& req) = 0;
+    virtual ::logos::sdk::Result<::ledger::Wait_response> wait(::logos::sdk::Invocation& inv, const ::ledger::Wait_request& req) = 0;
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::ledger::Posted_event& event) {
+        return services.publish("ledger.posted_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::ledger::Posted_event& event) {
+        return inv.publish_scoped("ledger.posted_event", event);
+    }
+};
 
-}  // namespace logos::sdk::gen::desc_ledger_module::calls
+::logos::sdk::Result<std::unique_ptr<LedgerModuleBase>> create_ledger_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_ledger_module_HPP

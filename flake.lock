@@ -1,27 +1,5 @@
 {
   "nodes": {
-    "logos-core-nim": {
-      "inputs": {
-        "logos-lips": "logos-lips",
-        "nixpkgs": "nixpkgs",
-        "nixpkgs-nph": "nixpkgs-nph"
-      },
-      "locked": {
-        "lastModified": 1795735348,
-        "narHash": "sha256-aRJCKyTqHDjUa9hjmvI7EJhMaUdNS+DKamVI4m0E/oY=",
-        "ref": "sdk-1",
-        "rev": "159ee4446c915bfdc34c2f9f39e761c2a8fd6c77",
-        "revCount": 832,
-        "type": "git",
-        "url": "file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim"
-      },
-      "original": {
-        "ref": "sdk-1",
-        "rev": "159ee4446c915bfdc34c2f9f39e761c2a8fd6c77",
-        "type": "git",
-        "url": "file:///Users/dlipicar/repos/logos-new-workspace/logos-core-nim"
-      }
-    },
     "logos-lips": {
       "flake": false,
       "locked": {
@@ -38,6 +16,26 @@
         "rev": "6cac8335af8cea0e5d4e2f9ccb2e584c5b27a7c2",
         "type": "git",
         "url": "https://github.com/logos-co/logos-lips"
+      }
+    },
+    "logos-sdk-common": {
+      "inputs": {
+        "logos-lips": "logos-lips",
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-nph": "nixpkgs-nph"
+      },
+      "locked": {
+        "lastModified": 1796032254,
+        "narHash": "sha256-DNxQ1J2ZIF5g9txg5YPpNcXDPl4bk2nNhtVkiWU9x0Y=",
+        "owner": "dlipicar",
+        "repo": "logos-sdk-common",
+        "rev": "eb32c53dffb48226453629ddfbc28c9abf655368",
+        "type": "github"
+      },
+      "original": {
+        "owner": "dlipicar",
+        "repo": "logos-sdk-common",
+        "type": "github"
       }
     },
     "nixpkgs": {
@@ -74,9 +72,9 @@
     },
     "root": {
       "inputs": {
-        "logos-core-nim": "logos-core-nim",
+        "logos-sdk-common": "logos-sdk-common",
         "nixpkgs": [
-          "logos-core-nim",
+          "logos-sdk-common",
           "nixpkgs"
         ]
       }

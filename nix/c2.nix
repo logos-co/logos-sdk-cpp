@@ -5,40 +5,43 @@
 # the differential's C++ side.
 {
   pkgs,
-  core,
-  lcnGen,
+  common,
+  lcnCommon,
   src,
   headers,
 }:
 let
   inherit (pkgs) lib;
 
-  # [IMPL] The descriptions core packages (sdk/src): their renders are the committed goldens. The
+  # [IMPL] The descriptions logos-sdk-common packages: their renders are the committed goldens. The
   # format's own description renders the renderer's description reader (G602).
   packaged = [
-    "sdk/src/logos_sdk/codegen/logos_common.lcnbd"
-    "sdk/src/logos_sdk/codegen/lcn_NS_description.lcnbd"
-    "sdk/src/logos_sdk/contracts/generated/lcn_NS_storage_fetch.lcnbd"
-    "sdk/src/logos_sdk/kit/logos_runtime_control.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/beacon_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/coverage_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/fetch_fake_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/ledger_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/meter_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/sensor_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/shapes_module.lcnbd"
-    "sdk/src/logos_sdk/testing/generated/tuner_module.lcnbd"
+    "logos_sdk_common/codegen/logos_common.lcnbd"
+    "logos_sdk_common/codegen/lcn_NS_description.lcnbd"
+    "logos_sdk_common/contracts/generated/lcn_NS_storage_fetch.lcnbd"
+    "logos_sdk_common/contracts/logos_runtime_control.lcnbd"
+    "logos_sdk_common/testing/generated/beacon_module.lcnbd"
+    "logos_sdk_common/testing/generated/conform_probe.lcnbd"
+    "logos_sdk_common/testing/generated/conform_probe_module.lcnbd"
+    "logos_sdk_common/testing/generated/coverage_module.lcnbd"
+    "logos_sdk_common/testing/generated/fetch_fake_module.lcnbd"
+    "logos_sdk_common/testing/generated/ledger_module.lcnbd"
+    "logos_sdk_common/testing/generated/meter_module.lcnbd"
+    "logos_sdk_common/testing/generated/sensor_module.lcnbd"
+    "logos_sdk_common/testing/generated/shapes_module.lcnbd"
+    "logos_sdk_common/testing/generated/tuner_module.lcnbd"
   ];
-  # The SDK's own test descriptions (sdk/tests): rendered and checked as extra coverage, not goldens.
+  # The test descriptions in logos-sdk-common (tests/generated): rendered and checked as extra
+  # coverage, not goldens.
   sdkOnly = [
-    "sdk/tests/generated/demo.lcnbd"
-    "sdk/tests/generated/gauge_module.lcnbd"
-    "sdk/tests/generated/idle_module.lcnbd"
-    "sdk/tests/generated/metrics_only_module.lcnbd"
-    "sdk/tests/generated/metrics_provider.lcnbd"
-    "sdk/tests/generated/quiet_module.lcnbd"
-    "sdk/tests/generated/recursive.lcnbd"
-    "sdk/tests/generated/tally_module.lcnbd"
+    "tests/generated/demo.lcnbd"
+    "tests/generated/gauge_module.lcnbd"
+    "tests/generated/idle_module.lcnbd"
+    "tests/generated/metrics_only_module.lcnbd"
+    "tests/generated/metrics_provider.lcnbd"
+    "tests/generated/quiet_module.lcnbd"
+    "tests/generated/recursive.lcnbd"
+    "tests/generated/tally_module.lcnbd"
   ];
   # Where a packaged render is committed: the system contracts' headers ship with the SDK, the
   # format's own is the renderer's reader, and the rest are test goldens.
@@ -47,16 +50,16 @@ let
     "lcn_NS_storage_fetch.hpp"
     "logos_runtime_control.hpp"
   ];
-  copyAll = ps: lib.concatMapStrings (p: "cp ${core}/${p} $out/\n") ps;
+  copyAll = ps: lib.concatMapStrings (p: "cp ${common}/${p} $out/\n") ps;
 
-  # Every description, flat; the two lists must name every .lcnbd core commits.
+  # Every description, flat; the two lists must name every .lcnbd logos-sdk-common commits.
   descriptions = pkgs.runCommand "c2-descriptions" { } ''
     mkdir -p $out
     ${copyAll (packaged ++ sdkOnly)}
-    (cd ${core} && find . -name '*.lcnbd' -not -path './build/*' | sed 's|.*/||' | sort) > all.txt
+    (cd ${common} && find . -name '*.lcnbd' -not -path './build/*' | sed 's|.*/||' | sort) > all.txt
     ls $out | sort > listed.txt
     if ! diff all.txt listed.txt; then
-      echo "the lists of descriptions differ from what core commits" >&2
+      echo "the lists of descriptions differ from what logos-sdk-common commits" >&2
       exit 1
     fi
   '';
@@ -69,13 +72,14 @@ let
     ${copyAll sdkOnly}
   '';
 
-  # The C header of the format's own description, which the renderer's reader includes: `lcn-gen
-  # describe` on core's description.cddl, which must write the committed description unchanged.
-  readerHeaders = pkgs.runCommand "c2-reader-headers" { nativeBuildInputs = [ lcnGen ]; } ''
+  # The C header of the format's own description, which the renderer's reader includes: `lcn-common
+  # describe` on logos-sdk-common's description.cddl, which must write the committed description
+  # unchanged.
+  readerHeaders = pkgs.runCommand "c2-reader-headers" { nativeBuildInputs = [ lcnCommon ]; } ''
     mkdir -p $out/include o
-    cp ${core}/sdk/src/logos_sdk/codegen/description.cddl .
-    lcn-gen describe --out:o description.cddl
-    cmp o/lcn_NS_description.lcnbd ${core}/sdk/src/logos_sdk/codegen/lcn_NS_description.lcnbd
+    cp ${common}/logos_sdk_common/codegen/description.cddl .
+    lcn-common describe --out:o description.cddl
+    cmp o/lcn_NS_description.lcnbd ${common}/logos_sdk_common/codegen/lcn_NS_description.lcnbd
     cp o/lcn_NS_description_types.h $out/include/
   '';
 
@@ -106,9 +110,9 @@ let
   };
 
   # Each description described again from the sources it carries (the arguments `logos-cpp-gen
-  # sources` gives): byte for byte the same, as `lcn-gen describe --check` holds as well; and the C
-  # headers describe writes beside it, which the goldens include.
-  described = pkgs.runCommand "c2-described" { nativeBuildInputs = [ lcnGen cppGen ]; } ''
+  # sources` gives): byte for byte the same, as `lcn-common describe --check` holds as well; and the
+  # C headers describe writes beside it, which the goldens include.
+  described = pkgs.runCommand "c2-described" { nativeBuildInputs = [ lcnCommon cppGen ]; } ''
     mkdir -p $out/include
     for d in ${descriptions}/*.lcnbd; do
       f=$(basename $d)
@@ -116,12 +120,12 @@ let
       mkdir s o
       logos-cpp-gen sources $d --out:s
       mapfile -t args < s/describe.args
-      (cd s && lcn-gen describe --out:../o "''${args[@]}")
+      (cd s && lcn-common describe --out:../o "''${args[@]}")
       if ! cmp o/$f $d; then
         echo "$f: describe writes another description for the sources it carries" >&2
         exit 1
       fi
-      lcn-gen describe --check:$d
+      lcn-common describe --check:$d
       for h in o/*.h; do
         n=$(basename $h)
         if [ -e $out/include/$n ]; then
@@ -186,16 +190,16 @@ let
     ./schema_check gen ${descriptions} $out/corpus.tsv $out/descriptions.txt
   '';
 
-  # The Nim kit's verdicts on it: the verdict program compiled inside core's own lcn-gen derivation,
-  # with nothing in core changed, as C1's decoder verdicts are.
-  schemaVerdict = lcnGen.overrideAttrs (old: {
+  # The reference validator's verdicts on it: compiled inside logos-sdk-common's lcn-common
+  # derivation, as C1's decoder verdicts are.
+  schemaVerdict = lcnCommon.overrideAttrs (old: {
     pname = "c2-schema-verdict";
     postUnpack = (old.postUnpack or "") + ''
-      cp ${../tests/nim/c2_schema_verdict.nim} $sourceRoot/sdk/src/c2_schema_verdict.nim
+      cp ${../tests/nim/c2_schema_verdict.nim} $sourceRoot/c2_schema_verdict.nim
     '';
     buildPhase = ''
       runHook preBuild
-      nim c -d:release --outdir:build/bin sdk/src/c2_schema_verdict.nim
+      nim c -d:release --outdir:build/bin c2_schema_verdict.nim
       runHook postBuild
     '';
     installPhase = ''

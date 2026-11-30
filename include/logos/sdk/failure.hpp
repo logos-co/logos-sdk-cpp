@@ -164,6 +164,21 @@ inline std::vector<std::uint8_t> invalid_params_detail(InvalidParamsReason reaso
     return invalid_params_detail(reason);
 }
 
+// [SPEC INTERFACE §5.1] Encodes `logos.invalid_params_detail` directly from a validator's CBOR
+// path, matching the kit's `invalidParamsDetail` byte for byte.
+inline std::vector<std::uint8_t> invalid_params_detail(InvalidParamsReason reason,
+                                                       const std::vector<cbor::Value>& path) {
+    std::vector<cbor::Entry> entries;
+    entries.push_back(cbor::Entry{cbor::Value::text("reason"), cbor::Value::text(reason_text(reason))});
+    entries.push_back(cbor::Entry{cbor::Value::text("path"), cbor::Value::array(path)});
+    cbor::Value v = cbor::Value::map(std::move(entries));
+    std::vector<std::uint8_t> full = cbor::encode(v);
+    wipe(v);
+    if (full.size() <= kMaxDetailBytes) return full;
+    wipe(full);
+    return invalid_params_detail(reason);
+}
+
 inline Failure invalid_params(InvalidParamsReason reason, std::string message) {
     return Failure(ErrorCode::InvalidParams, std::move(message), invalid_params_detail(reason));
 }

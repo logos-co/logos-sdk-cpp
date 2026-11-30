@@ -6,10 +6,12 @@
 #include "fetch_fake_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -885,44 +887,29 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_fetch_fake_module
 
-// The hook each `_CALL_` function of fetch_fake_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_fetch_fake_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_fetch_fake_module_CALL_fetch_fake_Set_fault(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint32_t in_delay_ms,
-    logos_bstr_size_1_4096_t in_object,
-    size_t in_object_len,
-    uint32_t in_unavailable
-) noexcept;
-logos_result_t logos_fetch_fake_module_CALL_fetch_fake_Set_readiness(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_fetch_fake_Set_readiness_request_Held_LI_t* in_held,
-    size_t in_held_count,
-    const logos_fetch_fake_Set_readiness_request_Readiness_t* in_readiness
-) noexcept;
-logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_fetch_Fetch_readiness(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    logos_lcn_NS_storage_fetch_Readiness_t* out_readiness
-) noexcept;
-logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_fetch_Read_object(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint32_t in_length,
-    const logos_lcn_NS_storage_fetch_Locator_t* in_object,
-    uint64_t in_offset,
-    logos_lcn_NS_storage_fetch_Read_object_response_t* out_response
-) noexcept;
-logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_fetch_Stat_object(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_lcn_NS_storage_fetch_Locator_t* in_object,
-    logos_lcn_NS_storage_fetch_Stat_object_response_t* out_response
-) noexcept;
+class FetchFakeModuleBase {
+public:
+    virtual ~FetchFakeModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::lcn::storage_fetch::Fetch_readiness_response> fetch_readiness(::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Fetch_readiness_request& req) = 0;
+    virtual ::logos::sdk::Result<::lcn::storage_fetch::Read_object_response> read_object(::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Read_object_request& req) = 0;
+    virtual ::logos::sdk::Result<::fetch_fake::Set_fault_response> set_fault(::logos::sdk::Invocation& inv, const ::fetch_fake::Set_fault_request& req) = 0;
+    virtual ::logos::sdk::Result<::fetch_fake::Set_readiness_response> set_readiness(::logos::sdk::Invocation& inv, const ::fetch_fake::Set_readiness_request& req) = 0;
+    virtual ::logos::sdk::Result<::lcn::storage_fetch::Stat_object_response> stat_object(::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Stat_object_request& req) = 0;
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::lcn::storage_fetch::Fetch_readiness_changed_event& event) {
+        return services.publish("lcn.storage_fetch.fetch_readiness_changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Fetch_readiness_changed_event& event) {
+        return inv.publish_scoped("lcn.storage_fetch.fetch_readiness_changed_event", event);
+    }
+};
 
-}  // namespace logos::sdk::gen::desc_fetch_fake_module::calls
+::logos::sdk::Result<std::unique_ptr<FetchFakeModuleBase>> create_fetch_fake_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_fetch_fake_module_HPP

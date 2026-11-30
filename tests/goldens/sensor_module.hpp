@@ -6,10 +6,12 @@
 #include "sensor_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -390,20 +392,20 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_sensor_module
 
-// The hook each `_CALL_` function of sensor_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_sensor_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_sensor_module_CALL_sensor_NS_control_Configure(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    const logos_sensor_NS_control_Settings_t* in_settings
-) noexcept;
-logos_result_t logos_sensor_module_CALL_metrics_provider_Snapshot(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint64_t* out_count
-) noexcept;
+class SensorModuleBase {
+public:
+    virtual ~SensorModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::sensor::control::Configure_response> configure(::logos::sdk::Invocation& inv, const ::sensor::control::Configure_request& req) = 0;
+    virtual ::logos::sdk::Result<::metrics_provider::Snapshot_response> snapshot(::logos::sdk::Invocation& inv, const ::metrics_provider::Snapshot_request& req) = 0;
+};
 
-}  // namespace logos::sdk::gen::desc_sensor_module::calls
+::logos::sdk::Result<std::unique_ptr<SensorModuleBase>> create_sensor_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_sensor_module_HPP

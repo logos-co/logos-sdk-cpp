@@ -5,8 +5,9 @@
 # export lists. C2's inputs and its own checks are in nix/c2.nix.
 {
   pkgs,
-  core,
-  lcnGen,
+  common,
+  lcnCommon,
+  lcnConform,
   src,
 }:
 let
@@ -17,18 +18,18 @@ let
   corpusCount = 100000;
   corpusSeed = 20261126;
 
-  # INTERFACE §5.2's C types, as core's lcn-gen writes them.
-  headers = pkgs.runCommand "logos-c-headers" { nativeBuildInputs = [ lcnGen ]; } ''
+  # INTERFACE §5.2's C types, as logos-sdk-common's lcn-common writes them.
+  headers = pkgs.runCommand "logos-c-headers" { nativeBuildInputs = [ lcnCommon ]; } ''
     mkdir -p $out/include
-    lcn-gen logos-types --out:$out/include
+    lcn-common logos-types --out:$out/include
     test -s $out/include/logos_types.h
   '';
 
-  # Core's oracle vectors (`oracle/dcbor.py`'s), one `expect<TAB>hex<TAB>note` line each, and how many
+  # Oracle vectors (`oracle/dcbor.py`'s), one `expect<TAB>hex<TAB>note` line each, and how many
   # the JSON holds, so a vector the extraction misses fails the leg.
   oracleVectors = pkgs.runCommand "c1-oracle-vectors" { } ''
     mkdir -p $out
-    json=${core}/sdk/tests/vectors/cbor/decode.json
+    json=${common}/tests/vectors/cbor/decode.json
     awk '
       function val(s) { sub(/^[^:]*: *"/, "", s); sub(/", *$/, "", s); sub(/"$/, "", s); return s }
       /^ *"hex":/ { h = val($0) }
@@ -46,16 +47,16 @@ let
     ./diff_gen ${toString corpusCount} ${toString corpusSeed} > $out/corpus.hex
   '';
 
-  # The Nim kit's decoder on the corpus: the verdict program compiled inside core's own lcn-gen
-  # derivation, with nothing in core changed (as SDK-0's spike 2 was).
-  nimVerdict = lcnGen.overrideAttrs (old: {
+  # The reference decoder on the corpus: the verdict program compiled inside logos-sdk-common's
+  # lcn-common derivation.
+  nimVerdict = lcnCommon.overrideAttrs (old: {
     pname = "c1-cbor-verdict";
     postUnpack = (old.postUnpack or "") + ''
-      cp ${../tests/nim/c1_cbor_verdict.nim} $sourceRoot/sdk/src/c1_cbor_verdict.nim
+      cp ${../tests/nim/c1_cbor_verdict.nim} $sourceRoot/c1_cbor_verdict.nim
     '';
     buildPhase = ''
       runHook preBuild
-      nim c -d:release --outdir:build/bin sdk/src/c1_cbor_verdict.nim
+      nim c -d:release --outdir:build/bin c1_cbor_verdict.nim
       runHook postBuild
     '';
     installPhase = ''
@@ -73,10 +74,58 @@ let
   c2 = import ./c2.nix {
     inherit
       pkgs
-      core
-      lcnGen
+      common
+      lcnCommon
       src
       headers
+      ;
+  };
+
+  c3 = import ./c3.nix {
+    inherit
+      pkgs
+      lcnConform
+      src
+      headers
+      c2
+      ;
+  };
+
+  c4 = import ./c4.nix {
+    inherit
+      pkgs
+      lcnConform
+      src
+      headers
+      c2
+      c3
+      ;
+  };
+
+  c5 = import ./c5.nix {
+    inherit
+      pkgs
+      common
+      lcnCommon
+      lcnConform
+      src
+      headers
+      c2
+      c3
+      ;
+  };
+
+  c6 = import ./c6.nix {
+    inherit
+      pkgs
+      lcnCommon
+      lcnConform
+      src
+      headers
+      c2
+      c3
+      c4
+      c5
       ;
   };
 
@@ -163,34 +212,49 @@ let
   '';
 in
 {
-  packages = legs // {
-    inherit (c2)
-      descriptions
-      readerHeaders
-      cppGen
-      described
-      rendered
-      renderedExtra
-      stubs
-      goldens
-      schemaCorpus
-      schemaVerdict
-      schemaVerdicts
-      ;
-    inherit
-      headers
-      oracleVectors
-      corpus
-      nimVerdict
-      nimVerdicts
-      layoutRef
-      report
-      ;
-    default = report;
+  lib = {
+    inherit (c6) mkLogosCppModule;
   };
-  checks = legs // {
-    inherit (c2) cppGen described goldens;
-  };
+  packages =
+    legs
+    // c3.packages
+    // c4.packages
+    // c5.packages
+    // c6.packages
+    // {
+      inherit (c2)
+        descriptions
+        readerHeaders
+        cppGen
+        described
+        rendered
+        renderedExtra
+        stubs
+        goldens
+        schemaCorpus
+        schemaVerdict
+        schemaVerdicts
+        ;
+      inherit
+        headers
+        oracleVectors
+        corpus
+        nimVerdict
+        nimVerdicts
+        layoutRef
+        report
+        ;
+      default = report;
+    };
+  checks =
+    legs
+    // c3.checks
+    // c4.checks
+    // c5.checks
+    // c6.checks
+    // {
+      inherit (c2) cppGen described goldens;
+    };
   devShell = pkgs.mkShell {
     LOGOS_C_HEADERS = "${headers}/include";
     shellHook = ''

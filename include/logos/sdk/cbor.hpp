@@ -120,6 +120,7 @@ public:
 
     // The value under a text key of a map, or null.
     const Value* find(std::string_view key) const noexcept;
+    Value* find_mut(std::string_view key) noexcept;
 
     // [G276] Zeroes every byte and text string in the tree, then empties it (`wipe(Value&)`).
     void wipe_tree() noexcept;
@@ -149,7 +150,26 @@ inline Value::Value(const Value&) = default;
 inline Value::Value(Value&&) noexcept = default;
 inline Value& Value::operator=(const Value&) = default;
 inline Value& Value::operator=(Value&&) noexcept = default;
-inline Value::~Value() = default;
+inline Value::~Value() {
+    if (items_.empty() && entries_.empty()) return;
+    std::vector<Value> stack;
+    auto push_children = [&](Value& node) {
+        for (Value& i : node.items_)
+            if (!i.items_.empty() || !i.entries_.empty()) stack.push_back(std::move(i));
+        node.items_.clear();
+        for (Entry& e : node.entries_) {
+            if (!e.key.items_.empty() || !e.key.entries_.empty()) stack.push_back(std::move(e.key));
+            if (!e.value.items_.empty() || !e.value.entries_.empty()) stack.push_back(std::move(e.value));
+        }
+        node.entries_.clear();
+    };
+    push_children(*this);
+    while (!stack.empty()) {
+        Value cur = std::move(stack.back());
+        stack.pop_back();
+        push_children(cur);
+    }
+}
 
 inline Value Value::uint(std::uint64_t n) { return Value(Kind::Uint, n); }
 inline Value Value::nint(std::uint64_t n) { return Value(Kind::Nint, n); }
@@ -201,6 +221,14 @@ inline const Value* Value::find(std::string_view key) const noexcept {
     return nullptr;
 }
 
+inline Value* Value::find_mut(std::string_view key) noexcept {
+    if (kind_ != Kind::Map) return nullptr;
+    for (Entry& e : entries_) {
+        if (e.key.kind_ == Kind::Text && e.key.text_view() == key) return &e.value;
+    }
+    return nullptr;
+}
+
 inline bool operator==(const Value& a, const Value& b) {
     if (a.kind_ != b.kind_ || a.num_ != b.num_ || a.data_ != b.data_) return false;
     if (a.kind_ == Kind::Text && a.valid_utf8_ != b.valid_utf8_) return false;
@@ -215,14 +243,43 @@ inline bool operator==(const Value& a, const Value& b) {
 
 inline void Value::wipe_tree() noexcept {
     wipe(data_);
-    for (Value& i : items_) i.wipe_tree();
-    items_.clear();
-    for (Entry& e : entries_) {
-        e.key.wipe_tree();
-        e.value.wipe_tree();
-    }
-    entries_.clear();
     num_ = 0;
+    if (items_.empty() && entries_.empty()) return;
+    std::vector<Value> stack;
+    auto drain = [&](Value& node) {
+        wipe(node.data_);
+        node.num_ = 0;
+        for (Value& i : node.items_) {
+            if (i.items_.empty() && i.entries_.empty()) {
+                wipe(i.data_);
+                i.num_ = 0;
+            } else {
+                stack.push_back(std::move(i));
+            }
+        }
+        node.items_.clear();
+        for (Entry& e : node.entries_) {
+            if (e.key.items_.empty() && e.key.entries_.empty()) {
+                wipe(e.key.data_);
+                e.key.num_ = 0;
+            } else {
+                stack.push_back(std::move(e.key));
+            }
+            if (e.value.items_.empty() && e.value.entries_.empty()) {
+                wipe(e.value.data_);
+                e.value.num_ = 0;
+            } else {
+                stack.push_back(std::move(e.value));
+            }
+        }
+        node.entries_.clear();
+    };
+    drain(*this);
+    while (!stack.empty()) {
+        Value cur = std::move(stack.back());
+        stack.pop_back();
+        drain(cur);
+    }
 }
 
 inline void wipe(Value& v) noexcept { v.wipe_tree(); }

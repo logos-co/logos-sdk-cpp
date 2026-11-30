@@ -1,0 +1,178 @@
+# Logos C++ Module Kit (`MODULE-KIT`) Guide
+
+This guide explains how to author, build, test, and package Logos native modules using `logos-sdk-cpp`
+(stepSDK-plan §4, §6, §7.1 C6).
+
+## 1. Claimed Compilers & Standard Floor (§4.1)
+
+- **Standard floor:** C++20 (`-std=c++20`). `include/logos/sdk/config.hpp` checks `__cplusplus >= 202002L`
+  and refuses older standards.
+- **Claimed compilers (tested on every CI run):**
+  - Linux (`x86_64`): **GCC 13, GCC 14, GCC 15** and **Clang 18, Clang 21** — C++20, C++23, and `-fno-exceptions`.
+  - macOS (`arm64`): **Clang 18, Clang 21** — C++20, C++23, and `-fno-exceptions`.
+- **Not claimed means not tested, not refused:** `config.hpp` refuses `< C++20` and nothing else.
+  Other compilers or versions are not rejected by `#error`, but are outside the tested matrix.
+- **Dependencies:** `logos-sdk-cpp` is header-only and depends only on the C++20 standard library,
+  POSIX threads (`-pthread`), and the generated C ABI headers (`logos_types.h`).
+
+## 2. Generating Bindings (`logos-cpp-gen`)
+
+1. Describe your CDDL contract with `lcn-common describe` (from `logos-sdk-common`):
+   ```sh
+   lcn-common describe --out:generated contracts/my_module.cddl
+   ```
+2. Render C++ bindings with `logos-cpp-gen`:
+   ```sh
+   # Shared-mode provider (default):
+   logos-cpp-gen render generated/my_module.lcnbd --out:generated
+
+   # Confined-mode + deferred async provider (`_MODULE_async_api`):
+   logos-cpp-gen render generated/my_module.lcnbd --out:generated --confined --async-api
+
+   # Typed consumer client (`<stem>_client.hpp`) for a provider you consume:
+   logos-cpp-gen client generated/meter_module.lcnbd --out:generated
+   ```
+   `render` writes:
+   - `<stem>.hpp`: C++ types, deterministic CBOR codec, schema validators, and `::logos::module::<Module>Base`
+     + factory declaration `create_<module>(...)`.
+   - `<stem>_module.cpp`: C ABI entry points (`_MODULE_name`, `_MODULE_init`, `_MODULE_destroy`,
+     `_MODULE_dispatch`, `_MODULE_free`, `_MODULE_call_surface`, typed `_CALL_*`, and optional
+     `_MODULE_async_api`).
+   - `<stem>.map` (GNU linker version script) and `<stem>.exp` (macOS exported symbols list).
+   - `<stem>_client.hpp` (when `--client` or `logos-cpp-gen client` is used): `::logos::client::<Module>Client`.
+
+## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
+
+### Default: Static C++ Runtime (`direct_dynamic` and `hosted_dynamic`)
+On Linux, `libstdc++.so.6` is matched by SONAME across the entire process — every library that
+dynamically links it shares whichever copy loaded first. To isolate modules built by different
+compilers or toolchains inside one `logosd` process, every direct C++ module links the C++ runtime
+**statically** and hides all symbols except its C ABI:
+
+- Compile with `-fPIC -fvisibility=hidden -fvisibility-inlines-hidden` (and **`-fno-gnu-unique` on
+  GCC only** — Clang does not emit `STB_GNU_UNIQUE` and rejects `-fno-gnu-unique`).
+- Link on Linux with:
+  ```
+  -shared -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL \
+    -Wl,--version-script=<stem>.map -Wl,-z,defs
+  ```
+  - **The export list (`.map` / `.exp`) is mandatory.** `--exclude-libs,ALL` only hides symbols from
+    static archives; `std::` template instantiations emitted in the module's own object files retain
+    default visibility and would otherwise bind across modules under `RTLD_GLOBAL`.
+  - **Never call `std::locale::global(...)` with a named locale.** A static C++ runtime has its own
+    C++ streams and locale objects, but `std::locale::global` calls libc `setlocale`, mutating
+    process-wide locale state for `logosd` and every other module. Imbue a named locale onto the
+    specific stream that needs it instead.
+- On macOS, link against the system `/usr/lib/libc++.1.dylib` with `-Wl,-exported_symbols_list,<stem>.exp`.
+
+### Shared Runtime Switch (Fable P2 — Process Placement Only)
+If your module wraps an external **shared C++ library**, you must not link a second static C++
+runtime alongside it (exceptions, `std::string`, and thread-local exception state cannot safely
+cross two copies of `libstdc++`). Instead:
+- Link the shared runtime (`SHARED_RUNTIME` in CMake / `sharedRuntime = true` in `mkLogosCppModule`),
+  **and**
+- Declare process isolation (`PLACEMENT process` / `hosted_dynamic`).
+
+Both `logos_configure_module_target`, `lib.mkLogosCppModule`, and `logos-module-check` **refuse**
+`--shared-runtime` unless `--placement process` is declared.
+
+### Sanitizer Builds (Test Builds Only)
+ASan's `__cxa_throw` interception requires a dynamically linked `libstdc++`. Sanitizer builds
+(ASan/UBSan/TSan) link the shared C++ runtime and are strictly test builds — never shipped as module
+artifacts, and `logos-module-check` does not run on them.
+
+## 4. Threading Modes, C++20 Coroutines & Blocking Lanes (§4.2, §4.3)
+
+### Shared Mode (default)
+- Handlers run concurrently on caller threads (`Result<Resp> method(Invocation& inv, const Req& req)`).
+  Your module class must be thread-safe.
+- **Re-entrancy rule (INTERFACE l.1924):** Direct event subscribers may re-enter your module on the
+  publishing thread. **Never call `services.publish(...)` while holding a plain `std::mutex`.**
+- The per-instance **lazy service thread** (`LazyServiceThread`, Fable S8) starts only on first need
+  (shared-mode coroutine resumes, handed-off prepared-call releases, deferred `report_failure`). A
+  purely synchronous provider spawns zero SDK threads.
+
+### Confined Mode (`--confined --async-api`)
+- Each instance owns one **module thread** (`ModuleThreadState`). Your module is created, invoked,
+  and destroyed exclusively on that thread, so module state need not be thread-safe.
+- Use `services.poster()` (copyable, thread-safe) to post work back from external threads. Posts
+  after destroy are refused and closures are dropped on the posting thread (G440).
+- **G337 Publish Departure:** `services.publish(...)` enqueues onto a dedicated confined publisher
+  thread bounded at **64 events or 1 MiB** of queued payload bytes, returning `Ok` on enqueue or
+  `NOT_READY` when full. Use `co_await services.publish_async(...)` when you need the Runtime's
+  actual delivery return code.
+- **No blocking consumer/RC calls on the module thread:** Synchronous `Route::call_*` and
+  `RouteSet::call_rc_*` return `NOT_READY` on a confined module thread to prevent deadlocks. Use
+  `co_await client.<method>_async(...)` or `client.prepare_<method>(...)`.
+
+### C++20 Coroutines & Posted-Resume Warning (§4.2, Fable C1)
+- Every SDK awaitable (`AsyncCall<Resp>`, `PublishAsyncAwaitable`, `CancelledAwaitable`) resumes
+  awaiting coroutines **only via posted resume** (to the module thread in confined mode, or the
+  lazy service thread in shared mode) — never inline inside a Runtime completion callback.
+- **Serial executor warning:** In confined mode (and on the shared-mode service thread), coroutine
+  continuations run serially on one thread. Never block inside a coroutine with mutex waits, file
+  I/O, or CPU-heavy loops — offload blocking work to a **blocking lane**.
+- **No capturing coroutine lambdas (CP.51):** Always write free or member coroutine functions taking
+  state by value; lambda captures are destroyed before the coroutine's first suspension point resumes.
+
+### Blocking Lanes
+Create named worker pools with `services.add_lane(LaneConfig{...})`:
+- Configure `workers`, `queue_bound`, `full_policy` (`FullQueuePolicy::Wait` or `Refuse`), and
+  `destroy_policy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception under
+  process isolation).
+- Periodically check `inv.is_cancelled()` in long-running jobs so drains finish cleanly.
+- Queued jobs cancelled before pickup are removed and answered `CANCELLED`.
+
+## 5. Exception / Panic Policy (Q4(a)) & `-fno-exceptions`
+
+- **With exceptions enabled (default):** Every ABI entry point, callback trampoline, module thread,
+  service thread, and lane worker runs under `catch_all`. On the first caught exception in a ready
+  instance:
+  1. The failing call returns `MODULE_ERROR`.
+  2. The instance transitions to the **failed** state (all subsequent calls return `MODULE_ERROR`,
+     queued lane jobs drain as `MODULE_ERROR`, running lane results are replaced with `MODULE_ERROR`,
+     and non-system module-thread posts are dropped).
+  3. The SDK submits one prepared `report_failure` call to Runtime Control with fixed text
+     `"panic in \`<method>\`"` — never the `what()` message (preventing sensitive data leaks).
+- **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under
+  `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
+  aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code
+  or abort-on-failure should run under `hosted_dynamic` (`placement = "process"`).
+- Marked sensitive fields should be wrapped in `Sensitive<T>` (or wiped via `wipe(...)`).
+
+## 6. Unified 5-Step Destroy Order (Fable S6 / S9)
+
+Before `_MODULE_destroy` returns, both shared and confined modes execute:
+1. Signal teardown cancellation on every outstanding async invocation (G338).
+2. Run the author's `destroy()` (on the module thread in confined mode while completions and the
+   publisher thread are still active — stop any external library here).
+3. Close all blocking lanes (queued jobs answered `NOT_READY`, running workers joined/detached),
+   then wait up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
+4. Sweep remaining entries in `ReleaseSet` in strict phase order (prepared calls -> subscriptions ->
+   routes), drain and join the confined publisher thread (G337/destroy_order), close and join the
+   module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all remaining suspended
+   coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
+5. Destroy the author's module object (`instance.reset()`).
+
+## 7. Consumers (`RouteSet` & Typed Clients)
+
+- Construct a `RouteSet` via `RouteSet::create(init.services)`.
+- Open routes with `set.open_route(req, on_route_end)` and wrap each `Route` in the generated
+  `::logos::client::<Module>Client(route)`.
+- Every `Subscription` enforces G339's **1024-event** delivery bound on a dedicated delivery worker:
+  exceeding 1024 queued events drains already-queued events, unsubscribes, and fires
+  `on_end(ErrorCode::Module)`. Self-unsubscribing inside an event handler is safe and avoids
+  self-join deadlock.
+- `PreparedCall` and `AsyncCall<Resp>` enforce all four INTERFACE §2.9.1 release cases (Case 1
+  completion-thread release hand-off, Case 2 wipe on discard, Case 3 phased sweep at destroy step 4,
+  Case 4 `in_op` synchronization with active `submit`/`cancel`).
+
+## 8. Packaging & CMake / Nix Integration
+
+- **CMake:** `find_package(LogosSdk REQUIRED)` provides `LogosSdk::sdk`, `LOGOS_CPP_GEN`,
+  `LOGOS_MODULE_CHECK`, and `logos_configure_module_target(...)`. See `template/CMakeLists.txt`.
+- **Nix:** Use `logos-sdk-cpp.lib.mkLogosCppModule` to build a CMake module against `logos-sdk-cpp`,
+  verify its binary with `logos-module-check`, and expose `passthru.conformCheck`.
+- **Binary checker:** Run `logos-module-check <lib> --exports <map|exp> --lang cpp --placement direct`
+  to verify zero shared C++ runtime dependencies, exact exports, zero `STB_GNU_UNIQUE`, glibc floor,
+  versioned undefineds, no `STATIC_TLS`/`TEXTREL`, `/nix/store` `RUNPATH`, and non-exec `GNU_STACK`.

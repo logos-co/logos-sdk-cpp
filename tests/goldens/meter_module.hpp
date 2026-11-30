@@ -6,10 +6,12 @@
 #include "meter_module_types.h"
 #include "logos_types.h"
 #include <logos/sdk/codec.hpp>
+#include <logos/sdk/provider.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -235,17 +237,25 @@ void for_each_document(F&& f) {
 
 }  // namespace logos::sdk::gen::desc_meter_module
 
-// The hook each `_CALL_` function of meter_module forwards to, under the symbol's name (logos/sdk/hooks.hpp).
-namespace logos::sdk::gen::desc_meter_module::calls {
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
 
-logos_result_t logos_meter_module_CALL_meter_Read(
-    logos_module_context_t* module,
-    logos_response_owner_t* response_owner,
-    uint32_t in_channel,
-    logos_tstr_size_1_64_t* out_label,
-    logos_meter_Reading_t* out_reading
-) noexcept;
+class MeterModuleBase {
+public:
+    virtual ~MeterModuleBase() = default;
+    virtual void destroy() noexcept {}
+    virtual ::logos::sdk::Result<::meter::Read_response> read(::logos::sdk::Invocation& inv, const ::meter::Read_request& req) = 0;
+    static ::logos::sdk::Result<void> publish(const ::logos::sdk::Services& services, const ::meter::Changed_event& event) {
+        return services.publish("meter.changed_event", event);
+    }
+    static ::logos::sdk::Result<void> publish_scoped(::logos::sdk::Invocation& inv, const ::meter::Changed_event& event) {
+        return inv.publish_scoped("meter.changed_event", event);
+    }
+};
 
-}  // namespace logos::sdk::gen::desc_meter_module::calls
+::logos::sdk::Result<std::unique_ptr<MeterModuleBase>> create_meter_module(const ::logos::sdk::ModuleInit& init);
+
+}  // namespace module
+}  // namespace logos
 
 #endif  // LOGOS_CPP_GEN_meter_module_HPP

@@ -11,7 +11,7 @@
 
 import std/[os, strutils]
 import results
-import logos_sdk/cbor/decode
+import logos_sdk_common/cbor/decode
 
 func kindName(k: CborErrorKind): string =
   case k
