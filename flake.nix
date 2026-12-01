@@ -2,10 +2,10 @@
   description = "logos-sdk-cpp: the C++ SDK for Logos Core modules";
 
   inputs = {
-    # Language-neutral SDK common package (dlipicar/logos-sdk-common): C headers written by
+    # Language-neutral SDK common package (logos-co/logos-sdk-common): C headers written by
     # lcn-common, oracle codec vectors, reference decoder & validator for differential runs,
     # `lcn-common describe`, and committed `.lcnbd` descriptions.
-    logos-sdk-common.url = "github:dlipicar/logos-sdk-common";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common";
     # [L-1] nixpkgs follows logos-sdk-common's.
     nixpkgs.follows = "logos-sdk-common/nixpkgs";
   };
