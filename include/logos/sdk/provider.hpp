@@ -1501,10 +1501,12 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
         ModuleInit init = copy_init_input(*input, core.get());
         if (!init.configuration.has_value())
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares a configuration"));
+        const WipeAtEnd<std::vector<std::uint8_t>> wipe_bytes(*init.configuration, true);
         auto checked = check_configuration_input(*init.configuration, roots, root_at);
         if (!checked) return failure_result(std::move(checked).error());
         init.configuration_revision = checked->second;
         ConfigT cfg = from_checked<ConfigT>(checked->first);
+        const WipeAtEnd<ConfigT> wipe_cfg(cfg, true);
         checked->first.wipe_tree();
         if (confined && !core->start_confined())
             return failure_result(module_error("failed to start confined module threads"));
@@ -1597,6 +1599,7 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
         auto checked = check_configuration_input(bytes_view(cfg_cbor, cfg_len), roots, root_at);
         if (!checked) return failure_result(std::move(checked).error());
         ConfigT cfg = from_checked<ConfigT>(checked->first);
+        const WipeAtEnd<ConfigT> wipe_cfg(cfg, true);
         checked->first.wipe_tree();
         Result<void> r;
         if (ctx->core->confined && ctx->core->module_thread) {

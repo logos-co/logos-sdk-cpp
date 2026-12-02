@@ -676,6 +676,74 @@ TEST(entry_marked_request_is_erased_after_dispatch) {
     }
 }
 
+// --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
+
+struct ConfiguredBase {
+    std::size_t seen = 0;
+    virtual ~ConfiguredBase() = default;
+    virtual void destroy() {}
+    virtual Result<void> apply_configuration(const Detail& cfg) {
+        seen = std::get<0>((*cfg.path)[1].arm).size();
+        return {};
+    }
+};
+
+// A `configuration_input` for an all-zero schema.
+std::vector<std::uint8_t> configuration_input(const Detail& cfg) {
+    const std::vector<std::uint8_t> zero(32);
+    std::vector<std::uint8_t> out;
+    cbor::Writer w(out);
+    w.map(3);
+    w.text("value");
+    w.bytes(encode_unchecked(cfg));
+    w.text("value_revision");
+    w.uint(1);
+    w.text("schema_commitment");
+    w.map(5);
+    w.text("hash_suite");
+    w.text(LOGOS_SCHEMA_COMMITMENT_HASH_SUITE_LITERAL);
+    w.text("schema_root");
+    w.bytes(zero);
+    w.text("hash_profile");
+    w.text(LOGOS_SCHEMA_COMMITMENT_HASH_PROFILE_LITERAL);
+    w.text("commitment_model");
+    w.text(LOGOS_SCHEMA_COMMITMENT_COMMITMENT_MODEL_LITERAL);
+    w.text("schema_subtree_root");
+    w.bytes(zero);
+    return out;
+}
+
+TEST(entry_configuration_is_erased_after_init_and_apply) {
+    const std::vector<std::uint8_t> input = configuration_input(secret_detail());
+    for (const bool confined : {false, true}) {
+        Host host;
+        logos_module_init_input_t in = make_input(host);
+        in.configuration_cbor = input.data();
+        in.configuration_cbor_len = input.size();
+        logos_module_context_t* raw = nullptr;
+        std::size_t seen = 0;
+        secret_scan::start();
+        const logos_result_t r = provider::init_configured_impl<ConfiguredBase, Detail>(
+            &in, &raw, /*declares_events=*/false, confined, ConfigurationRoots{}, kDetailAt,
+            [&](const ModuleInit&, const Detail& cfg) -> Result<std::unique_ptr<ConfiguredBase>> {
+                seen = std::get<0>((*cfg.path)[1].arm).size();
+                return std::make_unique<ConfiguredBase>();
+            });
+        CHECK_EQ(secret_scan::stop(), 0);
+        CHECK(r.code == LOGOS_OK);
+        CHECK_EQ(seen, secret_scan::long_secret().size());
+        if (raw == nullptr) continue;
+        secret_scan::start();
+        const logos_result_t a = provider::shared_apply_configuration<ConfiguredBase, Detail>(
+            raw, input.data(), input.size(), ConfigurationRoots{}, kDetailAt);
+        CHECK_EQ(secret_scan::stop(), 0);
+        CHECK(a.code == LOGOS_OK);
+        auto& ctx = *reinterpret_cast<provider::ProviderContext<ConfiguredBase>*>(raw);
+        CHECK_EQ(ctx.instance->seen, secret_scan::long_secret().size());
+        provider::shared_destroy<ConfiguredBase>(raw);
+    }
+}
+
 TEST(entry_marked_response_is_erased_after_dispatch) {
     const std::vector<std::uint8_t> params = encode_unchecked(Reason{});
     for (const bool confined : {false, true}) {
