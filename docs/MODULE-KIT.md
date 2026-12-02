@@ -174,7 +174,9 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
   `::logos::client::<Module>Client(route)`.
 - Every `Subscription` enforces G339's **1024-event** delivery bound: exceeding 1024 queued events drains
   already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. Self-unsubscribing inside
-  an event handler is safe and avoids self-join deadlock.
+  an event handler is safe and avoids self-join deadlock. Another subscription of the same route is not
+  the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as it was, and
+  a `Subscription` dropped there is ended later, on the service thread.
 - In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
   on the Runtime's thread. In confined mode event handlers, end reports and completions all run on the
   module thread. One that still waits there when its subscription, call or route is released never runs.

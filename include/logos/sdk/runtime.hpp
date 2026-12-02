@@ -132,7 +132,10 @@ inline bool is_in_route_handler(std::uint64_t id) noexcept {
     return id != 0 && (g_active_route_id == id || is_on_handle(id));
 }
 
-inline bool is_in_sub_handler(std::uint64_t id) noexcept { return id != 0 && g_active_sub_id == id; }
+// A subscription's identifier is its route's, so both are looked at.
+inline bool is_in_sub_handler(std::uint64_t route_id, std::uint64_t id) noexcept {
+    return id != 0 && g_active_sub_id == id && g_active_route_id == route_id;
+}
 
 }  // namespace detail
 

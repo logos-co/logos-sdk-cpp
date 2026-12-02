@@ -24,6 +24,7 @@
 #include <logos/sdk/runtime.hpp>
 #include <logos/sdk/task.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -161,6 +162,8 @@ struct MockRouteState {
     std::atomic<int> uses_after_release{0};
     std::atomic<std::thread::id> end_callback_tid{};
     std::atomic<int> ops_in_end_callback{0};
+    std::mutex tids_mu;
+    std::vector<std::thread::id> op_tids;
     std::function<void()> on_call;
     std::function<void(logos_subscription_id_t)> on_subscribed;
 
@@ -170,9 +173,16 @@ struct MockRouteState {
             if (st.in_op.fetch_add(1) > 0) st.overlaps.fetch_add(1);
             if (st.release_count.load() > 0) st.uses_after_release.fetch_add(1);
             if (st.end_callback_tid.load() == std::this_thread::get_id()) st.ops_in_end_callback.fetch_add(1);
+            std::lock_guard<std::mutex> lock(st.tids_mu);
+            st.op_tids.push_back(std::this_thread::get_id());
         }
         ~Op() { st.in_op.fetch_sub(1); }
     };
+
+    int ops_on_thread(std::thread::id tid) {
+        std::lock_guard<std::mutex> lock(tids_mu);
+        return static_cast<int>(std::count(op_tids.begin(), op_tids.end(), tid));
+    }
 
     void push_event(logos_subscription_id_t sid, std::span<const std::uint8_t> bytes) {
         logos_event_handler_t h = nullptr;
@@ -1179,6 +1189,81 @@ TEST(c5_end_during_subscribe_ends_the_new_subscription) {
     route->release();
     set->sweep_all();
     svc.close();
+}
+
+// --- What a handler may end (IF l.1937-1940) --------------------------------------------------------
+
+// A handler ends its own subscription only. Another one's `unsubscribe` is refused and leaves it as it
+// was; a `Subscription` dropped there is ended from the service thread.
+TEST(c5_handler_ends_no_other_subscription_of_its_route) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> heard{0};
+        auto kept = route->subscribe_raw("kept", [&](std::vector<std::uint8_t>) { heard.fetch_add(1); });
+        auto dropped = route->subscribe_raw("dropped", [](std::vector<std::uint8_t>) {});
+        CHECK(kept.has_value() && dropped.has_value());
+        std::atomic<int> code{-1};
+        std::atomic<int> in_handler{-1};
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+            auto r = kept->unsubscribe();
+            code.store(r ? 0 : static_cast<int>(r.error().code));
+            { const Subscription gone = std::move(*dropped); }
+            in_handler.store(c.rstate.ops_on_thread(std::this_thread::get_id()));
+        });
+        CHECK(sub.has_value());
+        c.rstate.push_event(sub->id(), ev);
+        CHECK(eventually([&] { return in_handler.load() != -1; }));
+        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::NotReady));
+        CHECK_EQ(in_handler.load(), 0);
+        CHECK(eventually([&] { return c.rstate.unsub_count.load() == 1; }));  // `dropped`
+        CHECK(static_cast<bool>(*kept));
+        c.rstate.push_event(kept->id(), ev);
+        CHECK(eventually([&] { return heard.load() == 1; }));
+        CHECK(kept->unsubscribe().has_value());
+        CHECK(sub->unsubscribe().has_value());
+        CHECK_EQ(c.rstate.unsub_count.load(), 3);
+        route->release();
+        c.close();
+    }
+}
+
+// A subscription's identifier is its route's: one with the same number on another route is not the
+// handler's own, so its running handler is waited for (IF l.1436).
+TEST(c5_handler_waits_for_the_handler_of_another_route) {
+    const std::uint8_t ev[1] = {0xa0};
+    ConfinedConsumer a(/*confined=*/false);
+    MockRouteState other;
+    auto ra = a.open();
+    auto rb = Route::from_raw(make_mock_route(other), a.core->release_set, &a.core->service_thread, nullptr,
+                              a.core.get());
+    CHECK(ra.has_value() && rb.has_value());
+    std::atomic<bool> in{false};
+    std::atomic<bool> left{false};
+    auto sb = rb->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        in.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        left.store(true);
+    });
+    CHECK(sb.has_value());
+    std::atomic<int> waited{-1};
+    auto sa = ra->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        const bool ok = sb->unsubscribe().has_value();
+        waited.store(ok && left.load() ? 1 : 0);
+    });
+    CHECK(sa.has_value());
+    CHECK_EQ(sa->id(), sb->id());
+    other.push_event(sb->id(), ev);
+    CHECK(eventually([&] { return in.load(); }));
+    a.rstate.push_event(sa->id(), ev);
+    CHECK(eventually([&] { return waited.load() != -1; }));
+    CHECK_EQ(waited.load(), 1);
+    (void)sa->unsubscribe();
+    ra->release();
+    rb->release();
+    a.close();
 }
 
 // --- What a failed instance still runs (plan §3.4 l.797; G612) -------------------------------------

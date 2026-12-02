@@ -1110,7 +1110,7 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
             res = r->raw_unsubscribe(sid);
         }
     }
-    const bool self_unsub = sid != 0 && is_in_sub_handler(sid);
+    const bool self_unsub = is_in_sub_handler(route_id, sid);
     {
         std::lock_guard<std::mutex> lock(q_mu);
         closed = true;
@@ -1364,31 +1364,30 @@ public:
     Subscription(Subscription&& o) noexcept : shared_(std::move(o.shared_)) {}
     Subscription& operator=(Subscription&& o) noexcept {
         if (this != &o) {
-            (void)unsubscribe();
+            end();
             shared_ = std::move(o.shared_);
         }
         return *this;
     }
 
-    ~Subscription() { (void)unsubscribe(); }
+    // Dropped where `unsubscribe` is refused, the subscription is ended from the service thread.
+    ~Subscription() { end(); }
 
     logos_subscription_id_t id() const noexcept { return shared_ ? shared_->id() : 0u; }
     explicit operator bool() const noexcept { return shared_ != nullptr; }
 
     // Inside an end callback or an operation of its own route the unsubscription is made later, on the
     // service thread (IF l.1468), and reports OK here.
+    // [SPEC INTERFACE l.1937-1940] An event handler ends its own subscription only: for another one of its
+    // route this answers NOT_READY and changes nothing.
     Result<void> unsubscribe() noexcept {
+        if (shared_ && !detail::is_on_handle(shared_->route_id) && in_handler_of_another()) {
+            return unexpected(
+                Failure(ErrorCode::NotReady, "cannot end another subscription from inside route's own handler"));
+        }
         auto s = std::move(shared_);
         if (!s) return {};
-        if (detail::is_on_handle(s->route_id) && s->release_set && s->release_entry_id != 0) {
-            auto route = s->route_weak.lock();
-            Executor* ex = route ? route->effective_handoff_exec() : nullptr;
-            // Refused (teardown): the entry stays in the release set for destroy step 4.
-            if (ex != nullptr) {
-                (void)ex->post(Closure([set = s->release_set, eid = s->release_entry_id] { set->release_one(eid); }));
-            }
-            return {};
-        }
+        if (detail::is_on_handle(s->route_id) && hand_off(*s)) return {};
         auto res = s->unsubscribe_and_stop();
         if (s->release_set && s->release_entry_id != 0) {
             s->release_set->release_one(s->release_entry_id);
@@ -1397,6 +1396,30 @@ public:
     }
 
 private:
+    bool in_handler_of_another() const noexcept {
+        return detail::is_in_route_handler(shared_->route_id) &&
+               !detail::is_in_sub_handler(shared_->route_id, shared_->id());
+    }
+
+    static bool hand_off(detail::SubShared& s) noexcept {
+        if (!s.release_set || s.release_entry_id == 0) return false;
+        auto route = s.route_weak.lock();
+        Executor* ex = route ? route->effective_handoff_exec() : nullptr;
+        // Refused (teardown): the entry stays in the release set for destroy step 4.
+        if (ex != nullptr) {
+            (void)ex->post(Closure([set = s.release_set, eid = s.release_entry_id] { set->release_one(eid); }));
+        }
+        return true;
+    }
+
+    void end() noexcept {
+        if (shared_ && in_handler_of_another() && hand_off(*shared_)) {
+            shared_.reset();
+            return;
+        }
+        (void)unsubscribe();
+    }
+
     std::shared_ptr<detail::SubShared> shared_;
 };
 
