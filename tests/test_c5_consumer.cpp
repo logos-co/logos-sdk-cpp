@@ -25,6 +25,7 @@
 #include <logos/sdk/task.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -33,6 +34,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #if LOGOS_SDK_EXCEPTIONS
 #include <stdexcept>
 #endif
@@ -1450,6 +1453,105 @@ TEST(c5_marked_payloads_are_erased_after_an_awaited_call) {
     CHECK_EQ(secret_scan::stop(), 0);
     CHECK_EQ(outcome.load(), 1);
     set->sweep_all();
+}
+
+// --- Releases inside a completion (IF l.2043) and the identifiers behind the checks ----------------
+
+// A Runtime Control binding that prepares mock calls and gives one mock route.
+struct MockRc {
+    MockRouteState calls;
+    MockRouteState* route = nullptr;
+    logos_runtime_control_binding_t binding{};
+
+    static const logos_runtime_control_vtable_t* vtable() {
+        static const logos_runtime_control_vtable_t v = {
+            kRuntimeControlVtableAbiVersion,
+            sizeof(logos_runtime_control_vtable_t),
+            [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
+               std::size_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+            [](const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {},
+            [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
+               logos_subscription_id_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+            [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return ok_result(); },
+            [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t[32], const std::uint8_t*,
+               std::size_t, logos_route_handle_t* out) {
+                *out = make_mock_route(*static_cast<MockRc*>(b->state)->route);
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
+               logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+            [](logos_runtime_control_binding_t*) {},
+            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
+               const logos_async_options_t* o, const logos_async_callbacks_t* c, logos_async_call_t* out) {
+                logos_route_handle_t h = make_mock_route(static_cast<MockRc*>(b->state)->calls);
+                return mock_route_prepare_call(&h, m, p, n, o, c, out);
+            },
+            [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
+        };
+        return &v;
+    }
+    explicit MockRc(MockRouteState& r) : route(&r), binding{vtable(), this} {}
+};
+
+// A route set over it, with one route.
+struct RcConsumer {
+    LazyServiceThread svc;
+    std::shared_ptr<ReleaseSet> set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    MockRc rc{rstate};
+    std::shared_ptr<RouteSet> routes = std::make_shared<RouteSet>(RouteSet::from_raw(&rc.binding, set, &svc, &svc));
+    Result<Route> route = routes->materialize("r", std::array<std::uint8_t, 32>{}, {});
+
+    // Completes `call` on a thread of the Runtime's, and waits for its release. It must not come from there.
+    void complete(MockAsyncCallState& call) {
+        std::thread([&] { call.fire_complete(LOGOS_OK, std::array<std::uint8_t, 1>{0xa0}); }).join();
+        CHECK(eventually([&] { return call.release_count.load() == 1; }));
+        CHECK(!call.release_on_complete_thread.load());
+        CHECK_EQ(rstate.ops_on_thread(call.complete_tid.load()), 0);
+    }
+    ~RcConsumer() {
+        set->sweep_all();
+        svc.close();
+        set->sweep_all();
+    }
+};
+
+const std::uint8_t kEmptyMap[1] = {0xa0};
+
+// The checks above and the handler rules go by identifier, so it is one of the library's, not of an
+// instance's: a callback of one instance uses what is another's.
+TEST(c5_identifiers_are_not_shared_by_two_instances) {
+    RcConsumer a;
+    RcConsumer b;
+    CHECK(a.route.has_value() && b.route.has_value());
+    auto other = b.route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(other.has_value());
+    std::atomic<int> code{-1};
+    std::atomic<int> unsubscribed{-1};
+    auto sub = a.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        unsubscribed.store(other->unsubscribe().has_value() ? b.rstate.unsub_count.load() : -2);
+        auto r = b.route->call_raw("m", kEmptyMap);
+        code.store(r ? 0 : static_cast<int>(r.error().code));
+    });
+    CHECK(sub.has_value());
+    a.rstate.push_event(sub->id(), kEmptyMap);
+    CHECK(eventually([&] { return code.load() != -1; }));
+    CHECK_EQ(code.load(), 0);
+    CHECK_EQ(unsubscribed.load(), 1);
+    (void)sub->unsubscribe();
+
+    auto theirs = b.route->prepare_raw("m", kEmptyMap, std::nullopt, {});
+    CHECK(theirs.has_value());
+    int released = -1;
+    auto mine = a.route->prepare_raw("m", kEmptyMap, std::nullopt, [&](Result<std::vector<std::uint8_t>>) {
+        theirs->release();
+        released = b.rstate.calls.back()->release_count.load();
+    });
+    CHECK(mine.has_value());
+    CHECK(mine->submit().has_value());
+    a.rstate.calls.back()->fire_complete(LOGOS_OK, kEmptyMap);
+    CHECK_EQ(released, 1);
+    mine->release();
 }
 
 }  // namespace

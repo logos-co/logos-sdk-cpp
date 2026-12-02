@@ -700,15 +700,16 @@ struct ReleaseEntry {
 
 class ReleaseSet {
 public:
-    std::uint64_t alloc_id() noexcept {
-        std::lock_guard<std::mutex> lock(m_);
-        return ++next_id_;
+    // Routes and calls of every instance in the library count on: a thread's handler and completion checks
+    // go by these alone, and a thread may be in callbacks of two instances.
+    static std::uint64_t alloc_id() noexcept {
+        static std::atomic<std::uint64_t> last{0};
+        return last.fetch_add(1, std::memory_order_relaxed) + 1;
     }
 
     std::uint64_t insert(std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
-        std::lock_guard<std::mutex> lock(m_);
-        const std::uint64_t id = ++next_id_;
-        entries_.emplace(id, Slot{phase, std::move(entry)});
+        const std::uint64_t id = alloc_id();
+        insert_with_id(id, std::move(entry), phase);
         return id;
     }
 
@@ -776,7 +777,6 @@ private:
     };
 
     mutable std::mutex m_;
-    std::uint64_t next_id_ = 0;
     std::unordered_map<std::uint64_t, Slot> entries_;
 };
 
