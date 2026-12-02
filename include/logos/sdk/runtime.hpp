@@ -330,7 +330,9 @@ public:
         return true;
     }
 
-    // Runs `fn` on the module thread synchronously (inline if already on it).
+    // Runs `fn` on the module thread synchronously (inline if already on it). False when `fn` did not
+    // run: the post was refused, or the queued closure was dropped, because the instance has failed
+    // [G612] or the thread closed [G440]. The waiting call is answered either way.
     template <class F>
     bool call_sync(F&& fn, bool system = false) noexcept {
         if (runs_on_this_thread()) {
@@ -341,18 +343,34 @@ public:
             std::mutex mu;
             std::condition_variable cv;
             bool done = false;
+            bool ran = false;
         } sync;
-        Closure task([&] {
+        // Held by the closure: it ends the wait when the closure is gone, run or dropped.
+        struct Ticket {
+            Sync* sync;
+            bool ran = false;
+            explicit Ticket(Sync* s) noexcept : sync(s) {}
+            Ticket(Ticket&& o) noexcept : sync(std::exchange(o.sync, nullptr)), ran(o.ran) {}
+            Ticket(const Ticket&) = delete;
+            Ticket& operator=(const Ticket&) = delete;
+            Ticket& operator=(Ticket&&) = delete;
+            ~Ticket() {
+                if (sync == nullptr) return;
+                std::lock_guard<std::mutex> lock(sync->mu);
+                sync->done = true;
+                sync->ran = ran;
+                sync->cv.notify_one();
+            }
+        };
+        Closure task([&fn, ticket = Ticket(&sync)]() mutable {
+            ticket.ran = true;
             catch_all([&] { fn(); });
-            std::lock_guard<std::mutex> lock(sync.mu);
-            sync.done = true;
-            sync.cv.notify_one();
         });
         const bool ok = system ? post_system(std::move(task)) : post(std::move(task));
         if (!ok) return false;
         std::unique_lock<std::mutex> lock(sync.mu);
         sync.cv.wait(lock, [&] { return sync.done; });
-        return true;
+        return sync.ran;
     }
 
     bool runs_on_this_thread() const noexcept override {

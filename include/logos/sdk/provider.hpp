@@ -1302,6 +1302,13 @@ inline logos_result_t confined_init_configured(const logos_module_init_input_t* 
                                                std::forward<CreateFn>(create_fn));
 }
 
+// What a call answers whose handler never ran on the module thread: the instance failed before its
+// turn came [G612], or it is stopping.
+inline Failure not_run_failure(const detail::InstanceCore& core) {
+    if (core.failed.failed()) return Failure(ErrorCode::Module, std::string(kFailedInstanceText));
+    return Failure(ErrorCode::NotReady, "module instance is stopping");
+}
+
 template <class Base, class ConfigT>
 inline logos_result_t shared_apply_configuration(logos_module_context_t* module, const std::uint8_t* cfg_cbor,
                                                  std::size_t cfg_len, const ConfigurationRoots& roots,
@@ -1327,7 +1334,7 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
                 ctx->core->mark_failed_and_report("apply_configuration");
                 return text_result(ErrorCode::Module, {reason.view()});
             }
-            if (!ran) return failure_result(Failure(ErrorCode::NotReady, "module instance is stopping"));
+            if (!ran) return failure_result(not_run_failure(*ctx->core));
         } else {
             r = ctx->instance->apply_configuration(cfg);
         }
@@ -1417,7 +1424,7 @@ inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& r
             return unexpected(module_error("panic"));
 #endif
         }
-        if (!ran) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        if (!ran) return unexpected(not_run_failure(*ctx.core));
         return resp;
     }
     Invocation inv(ctx.services, cap);
@@ -1456,7 +1463,7 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& 
             return unexpected(module_error("panic"));
 #endif
         }
-        if (!ran) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+        if (!ran) return unexpected(not_run_failure(*ctx.core));
     } else {
         Invocation inv(ctx.services, cap);
         resp = call_handler(inv, req);
