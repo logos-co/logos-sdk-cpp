@@ -1671,6 +1671,11 @@ public:
         {
             const detail::RouteShared::Operation op(*shared_);
             if (!shared_->closing && shared_->handle.vtable != nullptr) {
+                {
+                    // An end kept from before this call is of no subscription that can still begin.
+                    std::lock_guard<std::mutex> lock(shared_->subs_mu);
+                    shared_->pending_sub_ends.clear();
+                }
                 logos_route_handle_t& h = shared_->handle;
                 st = abi_check::read_status(
                     h.vtable->subscribe(&h, ev.c_str(), &detail::SubShared::event_trampoline, sub.get(), &sid));

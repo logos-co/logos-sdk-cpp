@@ -162,6 +162,7 @@ struct MockRouteState {
     std::atomic<std::thread::id> end_callback_tid{};
     std::atomic<int> ops_in_end_callback{0};
     std::function<void()> on_call;
+    std::function<void(logos_subscription_id_t)> on_subscribed;
 
     struct Op {
         MockRouteState& st;
@@ -234,10 +235,14 @@ logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_
                                     logos_subscription_id_t* out_id) {
     auto* st = static_cast<MockRouteState*>(r->state);
     const MockRouteState::Op op(*st);
-    std::lock_guard<std::mutex> lock(st->mu);
-    const logos_subscription_id_t id = st->next_sub++;
-    st->subs.emplace(id, std::make_pair(h, ud));
-    *out_id = id;
+    logos_subscription_id_t id = 0;
+    {
+        std::lock_guard<std::mutex> lock(st->mu);
+        id = st->next_sub++;
+        st->subs.emplace(id, std::make_pair(h, ud));
+        *out_id = id;
+    }
+    if (st->on_subscribed) st->on_subscribed(id);
     return ok_result();
 }
 
@@ -1128,6 +1133,50 @@ TEST(c5_self_unsubscribed_worker_is_joined_by_the_sweep) {
     svc.close();
     if (!gone->load()) (void)gone.release();  // the worker still uses it
     holder->reset();
+}
+
+// --- F15: an end that was reported for no subscription does not end a later one ----------------------
+
+TEST(c5_stale_end_does_not_end_a_later_subscription) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    rstate.fire_sub_end(rstate.next_sub, LOGOS_ERR_MODULE);
+    std::atomic<int> ended{0};
+    std::atomic<int> heard{0};
+    auto sub = route->subscribe_raw(
+        "e", [&](std::vector<std::uint8_t>) { heard.fetch_add(1); }, [&](ErrorCode) { ended.fetch_add(1); });
+    CHECK(sub.has_value());
+    const std::uint8_t ev[1] = {0xa0};
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    rstate.push_event(sub->id(), ev);
+    CHECK(eventually([&] { return heard.load() == 1; }));
+    CHECK_EQ(ended.load(), 0);
+    (void)sub->unsubscribe();
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
+
+// An end reported while `subscribe` is still in progress is the new subscription's.
+TEST(c5_end_during_subscribe_ends_the_new_subscription) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    rstate.on_subscribed = [&](logos_subscription_id_t sid) { rstate.fire_sub_end(sid, LOGOS_ERR_NOT_AUTHORISED); };
+    std::atomic<int> ended{-1};
+    auto sub = route->subscribe_raw(
+        "e", [](std::vector<std::uint8_t>) {}, [&](ErrorCode ec) { ended.store(static_cast<int>(ec)); });
+    CHECK(sub.has_value());
+    CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
+    (void)sub->unsubscribe();
+    route->release();
+    set->sweep_all();
+    svc.close();
 }
 
 // --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
