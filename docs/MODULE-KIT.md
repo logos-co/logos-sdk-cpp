@@ -181,7 +181,8 @@ SDK's threads are joined. `destroy()` is not called.
 - Open routes with `set.open_route(req, on_route_end)` and wrap each `Route` in the generated
   `::logos::client::<Module>Client(route)`.
 - Every `Subscription` enforces G339's **1024-event** delivery bound: exceeding 1024 queued events drains
-  already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. Self-unsubscribing inside
+  already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. An event that there is no
+  memory for ends it in the same way. Self-unsubscribing inside
   an event handler is safe and avoids self-join deadlock. Another subscription of the same route is not
   the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as it was, and
   a `Subscription` dropped there is ended later, on the service thread.

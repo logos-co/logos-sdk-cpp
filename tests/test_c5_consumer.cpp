@@ -1728,4 +1728,55 @@ TEST(c5_awaited_call_whose_callback_cannot_be_allocated_is_answered) {
     }
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+
+// [IMPL] An event is delivered or the subscription ends, as INTERFACE l.1472 has it for the binding: one whose
+// copy or whose place in the queue cannot be allocated ends it as the bound does (G339). It leaves no copy.
+TEST(c5_event_that_cannot_be_kept_ends_the_subscription) {
+    for (const bool confined : {false, true}) {
+        for (const int failing : {1, 2}) {  // the copy; the queue's next block
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<bool> go{false};
+            std::atomic<int> seen{0};
+            std::atomic<int> ended{-1};
+            auto sub = route->subscribe_raw(
+                "e",
+                [&](std::vector<std::uint8_t> ev) {
+                    while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    wipe(ev);
+                    seen.fetch_add(1);
+                },
+                [&](ErrorCode code) { ended.store(static_cast<int>(code)); });
+            CHECK(sub.has_value());
+            const std::string secret = secret_scan::long_secret();
+            const std::span<const std::uint8_t> ev(reinterpret_cast<const std::uint8_t*>(secret.data()), secret.size());
+            c.rstate.push_event(sub->id(), ev);
+            int pushed = 1;
+            int failed = 0;
+            secret_scan::start();
+            // The queue takes a block only now and then, so the second `new` is tried for each event.
+            for (; pushed < 200 && failed == 0; ++pushed) {
+                secret_scan::fail_new(failing);
+                c.rstate.push_event(sub->id(), ev);
+                if (secret_scan::fail_new(0) == 0) ++failed;
+            }
+            CHECK_EQ(failed, 1);
+            c.rstate.push_event(sub->id(), ev);  // not after the one that was lost
+            ++pushed;
+            go.store(true);
+            CHECK(eventually([&] { return ended.load() != -1; }));
+            CHECK_EQ(ended.load(), static_cast<int>(ErrorCode::Module));
+            CHECK_EQ(secret_scan::stop(), 0);
+            CHECK_EQ(seen.load(), pushed - 2);  // those before it
+            CHECK(eventually([&] { return c.rstate.unsub_count.load() == 1; }));
+            (void)sub->unsubscribe();
+            route->release();
+            c.close();
+        }
+    }
+}
+#endif
+
 }  // namespace

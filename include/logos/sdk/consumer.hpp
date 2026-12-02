@@ -861,14 +861,23 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
                 wipe(bytes);
                 return;
             }
-            if (events.size() >= delivery_bound) {
-                // [G339] Exceeded delivery bound: stop accepting, let already-queued events drain,
-                // then unsubscribe and fire `on_end(ErrorCode::Module)`.
+            if (events.size() >= delivery_bound ||
+                !catch_all([&] { events.push_back(std::move(bytes)); })) {
                 wipe(bytes);
                 overflowed = true;
-            } else if (!catch_all([&] { events.push_back(std::move(bytes)); })) {
-                overflowed = true;
             }
+        }
+        schedule();
+    }
+
+    // [G339] An event past the delivery bound, and [IMPL] one there is no memory for: none is lost in silence
+    // (as the binding's, IF l.1472). Stops accepting, lets the already-queued events drain, then unsubscribes
+    // and fires `on_end(ErrorCode::Module)`.
+    void overflow() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(q_mu);
+            if (closed || overflowed || runtime_end.has_value()) return;
+            overflowed = true;
         }
         schedule();
     }
@@ -919,10 +928,9 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
                                  void* user_data) noexcept {
         auto* sub = static_cast<SubShared*>(user_data);
         if (sub == nullptr || cbor_data == nullptr || cbor_data_len == 0) return;
-        catch_all([&] {
-            std::vector<std::uint8_t> bytes(cbor_data, cbor_data + cbor_data_len);
-            sub->push_event(std::move(bytes));
-        });
+        std::vector<std::uint8_t> bytes;
+        if (!catch_all([&] { bytes.assign(cbor_data, cbor_data + cbor_data_len); })) return sub->overflow();
+        sub->push_event(std::move(bytes));
     }
 };
 
