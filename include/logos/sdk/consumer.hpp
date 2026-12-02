@@ -1747,6 +1747,11 @@ public:
                     early_end = pit->second;
                     shared_->pending_sub_ends.erase(pit);
                 }
+            } else if (st) {
+                // [SPEC INTERFACE l.1436] OK without an identifier: the handler may be registered, and nothing
+                // can unregister it.
+                std::lock_guard<std::mutex> lock(shared_->subs_mu);
+                shared_->retired_subs.push_back(sub);
             }
         }
         if (!st || sid == 0) {

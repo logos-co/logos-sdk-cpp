@@ -143,6 +143,7 @@ struct MockRouteState {
     logos_subscription_end_handler_t sub_end_cb = nullptr;
     void* sub_end_ud = nullptr;
     logos_subscription_id_t next_sub = 1;
+    logos_error_code_t unsub_code = LOGOS_OK;
     std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
     std::vector<std::shared_ptr<MockAsyncCallState>> calls;
     std::atomic<int> call_count{0};
@@ -264,6 +265,7 @@ logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscriptio
         std::lock_guard<std::mutex> lock(*st->order_mu);
         st->order_log->push_back("sub");
     }
+    if (st->unsub_code != LOGOS_OK) return logos_result_t{st->unsub_code, nullptr, nullptr, 0};
     std::lock_guard<std::mutex> lock(st->mu);
     st->subs.erase(sid);
     return ok_result();
@@ -1336,6 +1338,31 @@ TEST(c5_failed_instance_answers_an_awaited_call) {
     CHECK(eventually([&] { return c.core->task_tracker.live_tasks() == 0; }));
     route->release();
     c.close();
+}
+
+// [SPEC INTERFACE l.1436] The callback state lives until an unsubscription returned OK or the route's
+// release did: not shorter when the handle's `subscribe` or `unsubscribe` breaks its word.
+TEST(c5_callback_state_outlives_a_registration_that_may_remain) {
+    for (const bool zero_id : {false, true}) {
+        ConfinedConsumer c(/*confined=*/false);
+        auto route = c.open();
+        CHECK(route.has_value());
+        auto state = std::make_shared<int>(0);
+        const std::weak_ptr<int> alive = state;
+        if (zero_id) c.rstate.next_sub = 0;
+        if (!zero_id) c.rstate.unsub_code = LOGOS_ERR_TRANSPORT;
+        {
+            auto sub = route->subscribe_raw("e", [state = std::move(state)](std::vector<std::uint8_t>) {});
+            CHECK(sub.has_value() == !zero_id);
+            if (sub) CHECK(!sub->unsubscribe().has_value());
+        }
+        CHECK(!alive.expired());
+        const std::uint8_t ev[1] = {0xa0};
+        c.rstate.push_event(zero_id ? 0 : 1, ev);  // the Runtime may still do this
+        route->release();
+        CHECK(alive.expired());
+        c.close();
+    }
 }
 
 // --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
