@@ -452,11 +452,9 @@ Expected<T, CodecError> decode(std::span<const std::uint8_t> data, bool marked =
         return unexpected(std::move(e));
     }
     T x = from_checked<T>(*v);
-    if (!marked) return x;
-    v->wipe_tree();
-    Expected<T, CodecError> r(std::move(x));
-    wipe_typed(x);
-    return r;
+    if (marked) v->wipe_tree();
+    const WipeAtEnd<T> wipe_x(x, marked);  // moved from, but its own buffers may keep bytes
+    return x;
 }
 
 // `x` as Logos deterministic CBOR, without the schema check.
