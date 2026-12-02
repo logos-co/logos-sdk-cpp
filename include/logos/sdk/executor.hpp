@@ -147,6 +147,7 @@ public:
 
 private:
     void run() noexcept {
+        const detail::GuardedScope guarded;
         thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
         while (true) {
             Closure fn;

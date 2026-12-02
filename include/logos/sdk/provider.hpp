@@ -1361,6 +1361,7 @@ template <class Base, class F>
     requires std::is_invocable_r_v<logos_result_t, F&>
 inline logos_result_t guarded_report(ProviderContext<Base>& ctx, std::string_view method, F&& body) noexcept {
     if (ctx.core->failed.failed()) return text_result(ErrorCode::Module, {kFailedInstanceText});
+    const ::logos::sdk::detail::GuardedScope in_guarded;
 #if LOGOS_SDK_EXCEPTIONS
     try {
         return body();
@@ -1450,6 +1451,7 @@ inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* in
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
+    (void)install_terminate_handler();
     return guarded_init([&]() -> logos_result_t {
         if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
             return failure_result(std::move(chk).error());
@@ -1502,6 +1504,7 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
+    (void)install_terminate_handler();
     return guarded_init([&]() -> logos_result_t {
         if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
             return failure_result(std::move(chk).error());
@@ -1631,6 +1634,7 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
 
 template <class Base>
 inline void shared_destroy(logos_module_context_t* module) noexcept {
+    const ::logos::sdk::detail::GuardedScope guarded;
     clear_last_failure();
     if (module == nullptr) return;
     auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
@@ -1945,6 +1949,7 @@ inline Result<std::vector<std::uint8_t>> dispatch_async_method_sync(ProviderCont
 template <class Base, class AsyncRouteFn>
 inline void async_submit(logos_module_context_t* module, logos_provider_invocation_t* raw_inv,
                          AsyncRouteFn&& route_fn) noexcept {
+    const ::logos::sdk::detail::GuardedScope guarded;
     clear_last_failure();
     abi_check::check_provider_invocation(raw_inv);
     LOGOS_SDK_REQUIRE(module != nullptr, "async_provider: null module context");
@@ -1981,6 +1986,7 @@ inline void async_submit(logos_module_context_t* module, logos_provider_invocati
 // Entry point for `logos_async_provider_api_t::request_cancel`.
 template <class Base>
 inline void async_request_cancel(logos_module_context_t* module, logos_provider_invocation_t* raw_inv) noexcept {
+    const ::logos::sdk::detail::GuardedScope guarded;
     clear_last_failure();
     if (module == nullptr || raw_inv == nullptr) return;
     auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);

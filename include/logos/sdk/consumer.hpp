@@ -456,6 +456,7 @@ struct ConsumerCallBox {
     // catches any exception thrown by the user callback.
     static void on_complete(void* user_data, logos_result_t result, const std::uint8_t* response_cbor,
                             std::size_t response_cbor_len, logos_response_owner_t owner) noexcept {
+        const GuardedScope guarded;
         ResponseOwner guard_owner(owner);
         auto* box = static_cast<ConsumerCallBox*>(user_data);
         if (box == nullptr) return;
@@ -1021,6 +1022,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     }
 
     static void route_end_trampoline(logos_error_code_t reason, void* user_data) noexcept {
+        const GuardedScope guarded;
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
         const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
@@ -1058,6 +1060,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
 
     static void sub_end_trampoline(logos_subscription_id_t sub_id, logos_error_code_t reason,
                                    void* user_data) noexcept {
+        const GuardedScope guarded;
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
         const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
@@ -1162,6 +1165,7 @@ inline void SubShared::keep_worker_for_join(std::thread t) noexcept {
 }
 
 inline void SubShared::delivery_loop() noexcept {
+    const GuardedScope guarded;
     do {
         std::unique_lock<std::mutex> lock(q_mu);
         q_cv.wait(lock, [this] { return !events.empty() || closed || overflowed || runtime_end.has_value(); });

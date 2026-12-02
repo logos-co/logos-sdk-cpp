@@ -250,6 +250,7 @@ public:
 
 private:
     void run() noexcept {
+        const detail::GuardedScope guarded;
         {
             std::lock_guard<std::mutex> lock(m_);
             thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
@@ -465,6 +466,7 @@ private:
     };
 
     void run() noexcept {
+        const detail::GuardedScope guarded;
         const detail::ModuleThreadFlagGuard mt_guard;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -638,6 +640,7 @@ private:
     };
 
     void run() noexcept {
+        const detail::GuardedScope guarded;
         while (true) {
             Item item;
             {
@@ -1133,6 +1136,7 @@ private:
         }
 
         void worker_loop() noexcept {
+            const detail::GuardedScope guarded;
             while (true) {
                 // Taken with the job, under the lock `close` takes: the owner is alive then, and the job
                 // is gone before it. `close` clears the pointers, so the worker uses its own copies.

@@ -27,7 +27,9 @@ typedef struct {
 c1probe_t* c1probe_create(void) C1PROBE_NOEXCEPT;
 void c1probe_destroy(c1probe_t* p) C1PROBE_NOEXCEPT;
 /* op: "echo" (decode the params and answer them re-encoded), "long" (a 600-byte message), "nul" (a
- * message holding a NUL), "throw" (with exceptions on), anything else METHOD_NOT_FOUND. */
+ * message holding a NUL); with exceptions on "throw", "terminate" and "terminate_own_thread" (an
+ * exception with the params as its text meets a noexcept, here or on a thread the SDK knows nothing
+ * of); anything else METHOD_NOT_FOUND. */
 logos_result_t c1probe_call(c1probe_t* p, const char* op, const uint8_t* params, size_t params_len,
                             uint8_t** out_response, size_t* out_response_len) C1PROBE_NOEXCEPT;
 void c1probe_free(c1probe_t* p, void* response) C1PROBE_NOEXCEPT;

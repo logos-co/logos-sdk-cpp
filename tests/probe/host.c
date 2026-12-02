@@ -9,7 +9,10 @@
  *   and an arena that failed leaves no block behind;
  * - with exceptions on, a throw answers MODULE_ERROR with fixed text, fails the instance, leaves one
  *   report due, and every later call answers MODULE_ERROR (G611, G612);
- * - 8 threads x 1000 calls on one instance.
+ * - 8 threads x 1000 calls on one instance;
+ * - with exceptions on, one that meets std::terminate in guarded code ends the process with fixed text,
+ *   never its own (IF l.375), with both copies loaded and after the second is closed; on a thread of the
+ *   module's own the handler before the SDK's runs.
  * The first copy is loaded RTLD_GLOBAL, the worst case for symbol binding; the second RTLD_LOCAL.
  *
  * Usage: host LIB_A LIB_B */
@@ -17,9 +20,12 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef c1probe_t* (*create_fn)(void);
 typedef void (*destroy_fn)(c1probe_t*);
@@ -322,6 +328,43 @@ static void stress(const lib_t* l) {
     l->destroy(p);
 }
 
+/* What a child that calls `op` with a planted text writes to standard error; it must end by SIGABRT. */
+static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
+    static const char token[] = "PLANTED-TOKEN";
+    int fds[2];
+    int status = 0;
+    size_t n = 0;
+    ssize_t got;
+    CHECK(pipe(fds) == 0);
+    fflush(stdout);
+    const pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        uint8_t* out;
+        size_t out_len;
+        close(fds[0]);
+        dup2(fds[1], 2);
+        call(l, l->create(), op, (const uint8_t*)token, sizeof token - 1, &out, &out_len);
+        _exit(0);
+    }
+    close(fds[1]);
+    while (n + 1 < err_size && (got = read(fds[0], err + n, err_size - 1 - n)) > 0) n += (size_t)got;
+    err[n] = '\0';
+    close(fds[0]);
+    waitpid(pid, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+}
+
+static void terminates(const lib_t* l) {
+    char err[4096];
+    if (!l->exceptions()) return;
+    ends(l, "terminate", err, sizeof err);
+    CHECK(strstr(err, "logos-sdk-cpp: fatal: ") != NULL);
+    CHECK(strstr(err, "PLANTED-TOKEN") == NULL);
+    ends(l, "terminate_own_thread", err, sizeof err);
+    CHECK(strstr(err, "PLANTED-TOKEN") != NULL);
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: host LIB_A LIB_B\n");
@@ -338,6 +381,10 @@ int main(int argc, char** argv) {
     }
     separate(&a, &b);
     separate(&b, &a);
+    terminates(&a);
+    terminates(&b);
+    CHECK(dlclose(b.handle) == 0);
+    terminates(&a);
     printf("%s host: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
     return failures == 0 ? 0 : 1;
 }

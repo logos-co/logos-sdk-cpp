@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -223,6 +224,12 @@ Task<Result<Reason>> hold(Base&, Invocation inv, Reason r) {
     sh->started.set();
     (void)co_await *sh->cell;
     co_return r;
+}
+
+// [SPEC INTERFACE l.375] What an exception says does not reach standard error (`tests/test_fatal.cpp`).
+TEST(entry_init_sets_the_terminate_handler) {
+    const Instance inst(/*confined=*/false);
+    CHECK(std::get_terminate() == &detail::on_terminate);
 }
 
 // --- F9: the borrow of an invocation ends with it ------------------------------------------------

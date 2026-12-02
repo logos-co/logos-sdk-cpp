@@ -145,6 +145,10 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
      one on a lane.
   3. The SDK submits one prepared `report_failure` call to Runtime Control with fixed text
      `"panic in \`<method>\`"` — never the `what()` message (preventing sensitive data leaks).
+- **`std::terminate`** (an exception that meets a `noexcept`, one thrown while another unwinds) ends the
+  process. In code the SDK runs, its handler writes fixed text in place of the exception's `what()` (IF
+  l.375). It leaves every other thread to the handler that was there before, so on a thread you start
+  yourself, catch everything: what escapes there is written to standard error, `what()` included.
 - **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under
   `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
   aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code
