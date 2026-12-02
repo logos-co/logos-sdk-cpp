@@ -1610,7 +1610,7 @@ public:
     static RouteSet create(const Services& services) {
         detail::InstanceCore* core = services.core_ptr();
         if (core == nullptr) return RouteSet{};
-        return RouteSet(core->runtime_control, core->release_set, &core->service_thread, nullptr, core);
+        return RouteSet(core->live_runtime_control(), core->release_set, &core->service_thread, nullptr, core);
     }
 
     static RouteSet from_raw(const logos_runtime_control_binding_t* rc,
@@ -1667,6 +1667,8 @@ public:
             return unexpected(
                 Failure(ErrorCode::NotReady, "cannot call Runtime Control from inside its own end callback"));
         }
+        const detail::InstanceCore::BindingUse use(state_->core);
+        if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
         std::string m(method);
         std::uint8_t* out_ptr = nullptr;
@@ -1714,6 +1716,8 @@ public:
             return unexpected(
                 Failure(ErrorCode::NotReady, "cannot prepare Runtime Control call from inside its own end callback"));
         }
+        const detail::InstanceCore::BindingUse use(state_->core);
+        if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
 
         const std::uint64_t call_id = state_->release_set->alloc_id();
@@ -1816,6 +1820,8 @@ public:
             return unexpected(
                 Failure(ErrorCode::NotReady, "cannot materialize route from inside Runtime Control end callback"));
         }
+        const detail::InstanceCore::BindingUse use(state_->core);
+        if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
         std::string rid(route_id);
         logos_route_handle_t raw{};

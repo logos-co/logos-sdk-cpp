@@ -1,5 +1,5 @@
 // tests/fake_host.hpp: what a module's init needs from a Runtime: a Runtime Control binding that counts
-// the failure reports and refuses the rest, and the invocation access.
+// the failure reports and refuses the rest, the invocation access, and a publish callback if asked for.
 #ifndef LOGOS_TESTS_FAKE_HOST_HPP
 #define LOGOS_TESTS_FAKE_HOST_HPP
 
@@ -21,6 +21,9 @@ struct ReportCall {
 struct Host {
     std::atomic<int> reports{0};
     std::atomic<int> report_releases{0};
+    std::atomic<int> calls{0};      // Runtime Control calls
+    std::atomic<int> accesses{0};   // uses of the invocation access
+    std::atomic<int> publishes{0};
     std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
     logos_runtime_control_binding_t rc{};
     ReportCall report{&report_releases};
@@ -38,8 +41,11 @@ inline const logos_async_call_vtable_t kReportVtable = {
 inline const logos_runtime_control_vtable_t kRcVtable = {
     kRuntimeControlVtableAbiVersion,
     sizeof(logos_runtime_control_vtable_t),
-    [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
-       std::size_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+    [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
+       std::size_t*) {
+        static_cast<Host*>(b->state)->calls.fetch_add(1);
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    },
     [](const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {},
     [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*, logos_subscription_id_t*) {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
@@ -61,7 +67,7 @@ inline const logos_runtime_control_vtable_t kRcVtable = {
     [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
 };
 
-inline logos_module_init_input_t make_input(Host& h) {
+inline logos_module_init_input_t make_input(Host& h, bool publishes = false) {
     h.rc = logos_runtime_control_binding_t{&kRcVtable, &h};
     logos_module_init_input_t in{};
     in.abi_version = kModuleInitAbiVersion;
@@ -69,8 +75,16 @@ inline logos_module_init_input_t make_input(Host& h) {
     in.runtime_control = &h.rc;
     in.invocation_access.state = &h;
     in.invocation_access.current = [](void* s) -> const logos_invocation_context_t* {
+        static_cast<Host*>(s)->accesses.fetch_add(1);
         return static_cast<Host*>(s)->current.load();
     };
+    if (publishes) {
+        in.publish_user_data = &h;
+        in.publish = [](void* user_data, const char*, const std::uint8_t*, std::size_t) {
+            static_cast<Host*>(user_data)->publishes.fetch_add(1);
+            return LOGOS_OK;
+        };
+    }
     return in;
 }
 

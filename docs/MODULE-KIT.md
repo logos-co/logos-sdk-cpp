@@ -123,6 +123,9 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
 - Configure `workers`, `queue_bound`, `full_policy` (`FullQueuePolicy::Wait` or `Refuse`), and
   `destroy_policy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception under
   process isolation).
+- A `Detach` job that outlives destroy is cut off: its invocation is answered, and `publish`, Runtime
+  Control, the context and `add_lane` answer `NOT_READY` or nothing. Destroy waits for a use of those that
+  has already begun. The job must not touch the module object, which is gone.
 - Periodically check `inv.is_cancelled()` in long-running jobs so drains finish cleanly.
 - Queued jobs cancelled before pickup are removed and answered `CANCELLED`.
 

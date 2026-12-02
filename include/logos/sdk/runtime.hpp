@@ -984,8 +984,11 @@ struct LaneJobBase {
 
 class Lane {
 public:
-    Lane(LaneConfig cfg, FailedState* failed, PanicReportFn on_panic, void* panic_ctx)
-        : state_(std::make_shared<State>(std::move(cfg), failed, on_panic, panic_ctx)) {}
+    // `owner` holds what the three pointers point to. A worker keeps it while a job runs, so one that
+    // outlives destroy (`DestroyPolicy::Detach`) uses nothing freed.
+    Lane(LaneConfig cfg, FailedState* failed, PanicReportFn on_panic, void* panic_ctx,
+         std::weak_ptr<void> owner = {})
+        : state_(std::make_shared<State>(std::move(cfg), failed, on_panic, panic_ctx, std::move(owner))) {}
     Lane(const Lane&) = delete;
     Lane& operator=(const Lane&) = delete;
     ~Lane() { close(); }
@@ -1002,8 +1005,8 @@ public:
 
 private:
     struct State : std::enable_shared_from_this<State> {
-        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc) noexcept
-            : cfg(std::move(c)), failed(f), on_panic(p), panic_ctx(pc) {
+        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc, std::weak_ptr<void> o) noexcept
+            : cfg(std::move(c)), owner(std::move(o)), failed(f), on_panic(p), panic_ctx(pc) {
             if (cfg.workers == 0) cfg.workers = 1;
             if (cfg.queue_bound == 0) cfg.queue_bound = 1;
         }
@@ -1127,18 +1130,28 @@ private:
 
         void worker_loop() noexcept {
             while (true) {
+                // Taken with the job, under the lock `close` takes: the owner is alive then, and the job
+                // is gone before it. `close` clears the pointers, so the worker uses its own copies.
+                std::shared_ptr<void> hold;
+                FailedState* failing = nullptr;
+                PanicReportFn report = nullptr;
+                void* report_ctx = nullptr;
                 std::shared_ptr<LaneJobBase> job;
                 {
                     std::unique_lock<std::mutex> lock(m);
                     work_cv.wait(lock, [this] { return closed || !q.empty(); });
                     if (closed && q.empty()) return;
                     if (q.empty()) continue;
+                    hold = owner.lock();
+                    failing = failed;
+                    report = on_panic;
+                    report_ctx = panic_ctx;
                     job = std::move(q.front());
                     q.pop_front();
                 }
                 space_cv.notify_one();
                 if (!job) continue;
-                if (!detached.load(std::memory_order_acquire) && failed != nullptr && failed->failed()) {
+                if (!detached.load(std::memory_order_acquire) && failing != nullptr && failing->failed()) {
                     job->reject(ErrorCode::Module);
                     continue;
                 }
@@ -1150,12 +1163,12 @@ private:
                 const bool ok = catch_all([&] { job->run(); });
                 running_jobs.fetch_sub(1, std::memory_order_relaxed);
                 if (!ok) {
-                    if (!detached.load(std::memory_order_acquire) && failed != nullptr) {
+                    if (!detached.load(std::memory_order_acquire) && failing != nullptr) {
                         const std::string_view meth = job->method();
                         const detail::PanicText reason(meth);
-                        failed->mark_failed(reason.view());
+                        failing->mark_failed(reason.view());
                         detail::note_caught(meth);
-                        if (on_panic != nullptr) on_panic(panic_ctx, meth);
+                        if (report != nullptr) report(report_ctx, meth);
                     }
                     job->reject(ErrorCode::Module);
                     drain_failed();
@@ -1164,7 +1177,8 @@ private:
         }
 
         LaneConfig cfg;
-        FailedState* failed;
+        std::weak_ptr<void> owner;
+        FailedState* failed;  // with the next two, under `m`
         PanicReportFn on_panic;
         void* panic_ctx;
         std::atomic<bool> detached{false};

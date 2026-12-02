@@ -315,7 +315,7 @@ private:
 };
 
 // Shared state of one module instance (both shared and confined modes; unified 5-step destroy).
-struct InstanceCore {
+struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
     const logos_runtime_control_binding_t* runtime_control = nullptr;
     logos_publish_fn publish_fn = nullptr;
     void* publish_user_data = nullptr;
@@ -339,6 +339,13 @@ struct InstanceCore {
     // Blocking lanes (shared and confined modes):
     mutable std::mutex lanes_mu;
     std::vector<std::shared_ptr<Lane>> lanes;
+    bool lanes_closed = false;
+
+    // The uses of the Runtime's bindings (`BindingUse`):
+    mutable std::mutex uses_mu;
+    mutable std::condition_variable uses_cv;
+    mutable std::size_t binding_uses = 0;
+    bool bindings_ended = false;
 
     // Shared-mode publish refusal counters (confined mode reads from `publisher`):
     std::atomic<std::uint64_t> shared_publish_refusals{0};
@@ -356,16 +363,21 @@ struct InstanceCore {
         if (ctx != nullptr) static_cast<InstanceCore*>(ctx)->on_panic_reported(method, false);
     }
 
+    void submit_report_once(bool deferred) noexcept {
+        if (!failed.take_report()) return;
+        const BindingUse use(this);
+        if (!use) return;
+        if (deferred) {
+            submit_prepared_report_failure_deferred(runtime_control, release_set, &service_thread, failed.reason());
+        } else {
+            submit_prepared_report_failure(runtime_control, release_set, &service_thread, failed.reason());
+        }
+    }
+
     void on_panic_reported(std::string_view method, bool deferred) noexcept {
         const detail::PanicText reason(method);
         failed.mark_failed(reason.view());
-        if (failed.take_report()) {
-            if (deferred) {
-                submit_prepared_report_failure_deferred(runtime_control, release_set, &service_thread, failed.reason());
-            } else {
-                submit_prepared_report_failure(runtime_control, release_set, &service_thread, failed.reason());
-            }
-        }
+        submit_report_once(deferred);
         drain_lanes_failed();
         answer_waiting_calls();
     }
@@ -374,13 +386,7 @@ struct InstanceCore {
         const detail::PanicText reason(method);
         failed.mark_failed(reason.view());
         detail::note_caught(method);
-        if (failed.take_report()) {
-            if (deferred) {
-                submit_prepared_report_failure_deferred(runtime_control, release_set, &service_thread, failed.reason());
-            } else {
-                submit_prepared_report_failure(runtime_control, release_set, &service_thread, failed.reason());
-            }
-        }
+        submit_report_once(deferred);
         drain_lanes_failed();
         answer_waiting_calls();
     }
@@ -423,9 +429,9 @@ struct InstanceCore {
     }
 
     std::shared_ptr<Lane> add_lane(LaneConfig cfg) {
-        auto lane = std::make_shared<Lane>(std::move(cfg), &failed, &InstanceCore::panic_hook, this);
-        if (!lane->start()) return nullptr;
+        auto lane = std::make_shared<Lane>(std::move(cfg), &failed, &InstanceCore::panic_hook, this, weak_from_this());
         std::lock_guard<std::mutex> lock(lanes_mu);
+        if (lanes_closed || !lane->start()) return nullptr;
         lanes.push_back(lane);
         return lane;
     }
@@ -456,6 +462,7 @@ struct InstanceCore {
         std::vector<std::shared_ptr<Lane>> snap;
         {
             std::lock_guard<std::mutex> lock(lanes_mu);
+            lanes_closed = true;
             snap = lanes;
         }
         for (auto& l : snap) {
@@ -472,8 +479,50 @@ struct InstanceCore {
         return total;
     }
 
+    // [SPEC INTERFACE l.1956-1958; plan §3.3] One use of the Runtime's bindings: Runtime Control, publish
+    // and the invocation access. Destroy waits for those in progress, and none begins after it, so a job
+    // left running (`DestroyPolicy::Detach`) is cut off from them.
+    class BindingUse {
+    public:
+        explicit BindingUse(const InstanceCore* core) noexcept : core_(core) {
+            if (core_ == nullptr) return;
+            std::lock_guard<std::mutex> lock(core_->uses_mu);
+            if (core_->bindings_ended) {
+                refused_ = true;
+            } else {
+                ++core_->binding_uses;
+            }
+        }
+        BindingUse(const BindingUse&) = delete;
+        BindingUse& operator=(const BindingUse&) = delete;
+        ~BindingUse() {
+            if (core_ == nullptr || refused_) return;
+            std::lock_guard<std::mutex> lock(core_->uses_mu);
+            if (--core_->binding_uses == 0) core_->uses_cv.notify_all();
+        }
+        explicit operator bool() const noexcept { return !refused_; }
+
+        static Failure refusal() { return Failure(ErrorCode::NotReady, "module instance is stopping"); }
+
+    private:
+        const InstanceCore* core_;
+        bool refused_ = false;
+    };
+
+    void end_bindings() noexcept {
+        std::unique_lock<std::mutex> lock(uses_mu);
+        bindings_ended = true;
+        uses_cv.wait(lock, [this] { return binding_uses == 0; });
+    }
+
+    const logos_runtime_control_binding_t* live_runtime_control() const noexcept {
+        return BindingUse(this) ? runtime_control : nullptr;
+    }
+
     const logos_invocation_context_t* current_invocation_sync() const noexcept {
         if (invocation_access.current == nullptr) return nullptr;
+        const BindingUse use(this);
+        if (!use) return nullptr;
         return invocation_access.current(invocation_access.state);
     }
 
@@ -921,7 +970,7 @@ public:
     explicit Services(detail::InstanceCore* core) noexcept : core_(core) {}
 
     const logos_runtime_control_binding_t* runtime_control() const noexcept {
-        return core_ != nullptr ? core_->runtime_control : nullptr;
+        return core_ != nullptr ? core_->live_runtime_control() : nullptr;
     }
     bool has_publish() const noexcept { return core_ != nullptr && core_->publish_fn != nullptr; }
     bool is_confined() const noexcept { return core_ != nullptr && core_->confined; }
@@ -954,6 +1003,8 @@ public:
             return core_->publisher->enqueue(std::string(event_id), std::move(copy));
         }
         std::string id(event_id);
+        const detail::InstanceCore::BindingUse use(core_);
+        if (!use) return unexpected(use.refusal());
         const logos_error_code_t rc = core_->publish_fn(core_->publish_user_data, id.c_str(), data.data(), data.size());
         const int code = static_cast<int>(rc);
         if (!is_allocated(code)) {
@@ -1027,7 +1078,8 @@ public:
 
     // [G611, G612, Fable S4/P6] Reports an unrecoverable failure once via minimal prepared call.
     void report_failure(std::string_view reason) const noexcept {
-        if (core_ == nullptr) return;
+        const detail::InstanceCore::BindingUse use(core_);
+        if (core_ == nullptr || !use) return;
         submit_prepared_report_failure(core_->runtime_control, core_->release_set, &core_->service_thread, reason);
     }
 
@@ -1233,11 +1285,11 @@ inline constexpr std::size_t kMaxTypedCount = static_cast<std::size_t>(std::nume
 
 template <class Base>
 struct ProviderContext {
-    std::unique_ptr<detail::InstanceCore> core;
+    std::shared_ptr<detail::InstanceCore> core;  // a lane job left running may hold it longer
     Services services;
     std::unique_ptr<Base> instance;
 
-    ProviderContext(std::unique_ptr<detail::InstanceCore> c, std::unique_ptr<Base> inst) noexcept
+    ProviderContext(std::shared_ptr<detail::InstanceCore> c, std::unique_ptr<Base> inst) noexcept
         : core(std::move(c)), services(core.get()), instance(std::move(inst)) {}
 
     FailedState& failed() noexcept { return core->failed; }
@@ -1282,6 +1334,7 @@ struct ProviderContext {
             if (core->module_thread) core->module_thread->close();
         }
         core->service_thread.close();
+        core->end_bindings();
         // Sweep once more in case a completion arrived just before service thread joined.
         if (core->release_set) core->release_set->sweep_all();
         core->task_tracker.destroy_all();
@@ -1394,7 +1447,7 @@ inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* in
             return failure_result(std::move(chk).error());
         if (input->configuration_cbor != nullptr)
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares no configuration"));
-        auto core = std::make_unique<detail::InstanceCore>(*input, confined);
+        auto core = std::make_shared<detail::InstanceCore>(*input, confined);
         if (confined && !core->start_confined())
             return failure_result(module_error("failed to start confined module threads"));
         const ModuleInit init = copy_init_input(*input, core.get());
@@ -1414,6 +1467,7 @@ inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* in
             if (core->publisher) core->publisher->drain_and_close();
             if (core->module_thread) core->module_thread->close();
             core->service_thread.close();
+            core->end_bindings();
             detail::note_caught("init", "init fails");
             return text_result(ErrorCode::Module, {"panic in `init`"});
         }
@@ -1422,6 +1476,7 @@ inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* in
             if (core->publisher) core->publisher->drain_and_close();
             if (core->module_thread) core->module_thread->close();
             core->service_thread.close();
+            core->end_bindings();
             return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
         }
         auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));
@@ -1442,7 +1497,7 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
     return guarded_init([&]() -> logos_result_t {
         if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
             return failure_result(std::move(chk).error());
-        auto core = std::make_unique<detail::InstanceCore>(*input, confined);
+        auto core = std::make_shared<detail::InstanceCore>(*input, confined);
         ModuleInit init = copy_init_input(*input, core.get());
         if (!init.configuration.has_value())
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares a configuration"));
@@ -1469,6 +1524,7 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
             if (core->publisher) core->publisher->drain_and_close();
             if (core->module_thread) core->module_thread->close();
             core->service_thread.close();
+            core->end_bindings();
             detail::note_caught("init", "init fails");
             return text_result(ErrorCode::Module, {"panic in `init`"});
         }
@@ -1477,6 +1533,7 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
             if (core->publisher) core->publisher->drain_and_close();
             if (core->module_thread) core->module_thread->close();
             core->service_thread.close();
+            core->end_bindings();
             return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
         }
         auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));

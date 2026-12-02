@@ -7,6 +7,7 @@
 #include "fake_host.hpp"
 #include "secret_scan.hpp"
 
+#include <logos/sdk/consumer.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/provider.hpp>
 
@@ -53,8 +54,8 @@ struct Instance {
     Host host;
     logos_module_context_t* raw = nullptr;
 
-    explicit Instance(bool confined) {
-        logos_module_init_input_t in = make_input(host);
+    explicit Instance(bool confined, bool publishes = false) {
+        logos_module_init_input_t in = make_input(host, publishes);
         const logos_result_t r = provider::init_unconfigured_impl<Base>(
             &in, &raw, /*declares_events=*/false, confined,
             [](const ModuleInit&) -> Result<std::unique_ptr<Base>> { return std::make_unique<Base>(); });
@@ -568,6 +569,76 @@ TEST(entry_confined_failure_answers_a_reentry) {
     CHECK_EQ(inv->completions.load(), 1);
     g_shared.reset();
 }
+
+// --- F6: a lane job left running is cut off from the instance (IF l.1956-1958; plan §3.3) ----------
+
+struct LateUse {
+    std::shared_ptr<Shared> sh = g_shared;
+    Gate finished;
+    std::atomic<int> code{-1};
+    std::atomic<bool> bindings{true};
+};
+std::shared_ptr<LateUse> g_late;
+
+Task<Result<Reason>> lane_outlives(Base&, Invocation inv, Reason r) {
+    // Opens the gate when the last owner of the job is gone, the worker included.
+    struct Token {
+        std::shared_ptr<LateUse> late;
+        explicit Token(std::shared_ptr<LateUse> l) : late(std::move(l)) {}
+        Token(const Token&) = delete;
+        Token& operator=(const Token&) = delete;
+        ~Token() { late->finished.set(); }
+    };
+    auto token = std::make_shared<Token>(g_late);
+    co_return co_await run_on_lane<Reason>(
+        g_shared->lane, std::move(inv), "lane_outlives", [r, t = std::move(token)](Invocation& view) -> Result<Reason> {
+            LateUse& late = *t->late;
+            const Services& sv = view.services();
+            const RouteSet opened = RouteSet::create(sv);
+            late.sh->started.set();
+            (void)late.sh->go.wait(20s);
+            static constexpr std::uint8_t kEmptyMap[] = {0xa0};
+            const auto pub = sv.publish_encoded("coverage_module.ticked", kEmptyMap);
+            late.code.store(pub ? 0 : static_cast<int>(pub.error().code));
+            (void)opened.call_rc_raw("describe", kEmptyMap);
+            (void)sv.publish_scoped_encoded("coverage_module.ticked", kEmptyMap);
+            (void)view.caller();
+            (void)view.is_cancelled();
+            sv.report_failure("late");
+            late.bindings.store(static_cast<bool>(RouteSet::create(sv)));
+            return r;
+        });
+}
+
+void left_running(bool confined) {
+    g_shared = std::make_shared<Shared>();
+    g_late = std::make_shared<LateUse>();
+    Instance inst(confined, /*publishes=*/true);
+    LaneConfig cfg;
+    cfg.destroy_policy = DestroyPolicy::Detach;
+    g_shared->lane = inst.ctx().services.add_lane(cfg);
+    FakeInvocation inv("lane_outlives");
+    submit(inst, inv, &lane_outlives);
+    CHECK(g_shared->started.wait());
+    g_shared->lane.reset();
+    inst.destroy();
+    CHECK_EQ(inv.completions.load(), 1);
+    const int accesses = inst.host.accesses.load();
+    g_shared->go.set();
+    CHECK(g_late->finished.wait());
+    CHECK_EQ(g_late->code.load(), static_cast<int>(ErrorCode::NotReady));
+    CHECK(!g_late->bindings.load());
+    CHECK_EQ(inst.host.publishes.load(), 0);
+    CHECK_EQ(inst.host.calls.load(), 0);
+    CHECK_EQ(inst.host.reports.load(), 0);
+    CHECK_EQ(inst.host.accesses.load(), accesses);
+    CHECK_EQ(inv.late_uses.load(), 0);
+    g_late.reset();
+    g_shared.reset();
+}
+
+TEST(entry_shared_detached_job_is_cut_off) { left_running(/*confined=*/false); }
+TEST(entry_confined_detached_job_is_cut_off) { left_running(/*confined=*/true); }
 
 // --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
 
