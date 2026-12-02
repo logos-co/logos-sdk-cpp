@@ -93,8 +93,11 @@ artifacts, and `logos-module-check` does not run on them.
   purely synchronous provider spawns zero SDK threads.
 
 ### Confined Mode (`--confined --async-api`)
-- Each instance owns one **module thread** (`ModuleThreadState`). Your module is created, invoked,
-  and destroyed exclusively on that thread, so module state need not be thread-safe.
+- Each instance owns one **module thread** (`ModuleThreadState`). Your module is created and invoked on
+  that thread only, so module state need not be thread-safe.
+- `destroy()` is the last of your code on the module thread. Your class's destructor, coroutine frames still
+  suspended and closures still queued are destroyed later, on the thread that called `_MODULE_destroy`:
+  release what is bound to the module thread in `destroy()`.
 - Use `services.poster()` (copyable, thread-safe) to post work back from external threads. Posts
   after destroy are refused and closures are dropped on the posting thread (G440).
 - **G337 Publish Departure:** `services.publish(...)` enqueues onto a dedicated confined publisher
