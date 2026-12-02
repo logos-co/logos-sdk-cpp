@@ -11,6 +11,7 @@
 #include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/provider.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -695,9 +696,124 @@ void left_running(bool confined) {
 TEST(entry_shared_detached_job_is_cut_off) { left_running(/*confined=*/false); }
 TEST(entry_confined_detached_job_is_cut_off) { left_running(/*confined=*/true); }
 
-// --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
+// --- an init that fails keeps nothing of what `create` opened ----------------------------------------
 
 using Detail = ::logos::invalid_params_detail;
+
+// One route with a subscription and a prepared call. The route's and the call's callbacks hold this, so nothing
+// lets go of it but their release.
+struct Opened {
+    RouteSet routes;
+    Result<Route> route = unexpected(Failure(ErrorCode::NotReady));
+    Result<Subscription> sub = unexpected(Failure(ErrorCode::NotReady));
+    Result<PreparedCall> call = unexpected(Failure(ErrorCode::NotReady));
+
+    static std::shared_ptr<Opened> with(const Services& services) {
+        const std::uint8_t empty_map[1] = {0xa0};
+        auto o = std::make_shared<Opened>();
+        o->routes = RouteSet::create(services);
+        o->route = o->routes.materialize("r", std::array<std::uint8_t, 32>{}, {}, [o](ErrorCode) {});
+        if (!o->route) return o;
+        o->sub = o->route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+        o->call = o->route->prepare_raw("m", empty_map, std::nullopt, [o](Result<std::vector<std::uint8_t>>) {});
+        return o;
+    }
+};
+
+struct ConfiguredBase {
+    std::size_t seen = 0;
+    virtual ~ConfiguredBase() = default;
+    virtual void destroy() {}
+    virtual Result<void> apply_configuration(const Detail& cfg) {
+        seen = std::get<0>((*cfg.path)[1].arm).size();
+        return {};
+    }
+};
+
+std::vector<std::uint8_t> configuration_input(const Detail& cfg);
+Detail secret_detail();
+
+// `_MODULE_init` of either kind; `create` is given the services only.
+template <class CreateFn>
+logos_result_t init_with(Host& host, bool configured, bool confined, logos_module_context_t** raw, CreateFn&& create) {
+    logos_module_init_input_t in = make_input(host);
+    if (!configured) {
+        return provider::init_unconfigured_impl<ConfiguredBase>(
+            &in, raw, /*declares_events=*/false, confined,
+            [&](const ModuleInit& init) -> Result<std::unique_ptr<ConfiguredBase>> { return create(init.services); });
+    }
+    const std::vector<std::uint8_t> input = configuration_input(secret_detail());
+    in.configuration_cbor = input.data();
+    in.configuration_cbor_len = input.size();
+    return provider::init_configured_impl<ConfiguredBase, Detail>(
+        &in, raw, /*declares_events=*/false, confined, ConfigurationRoots{}, gen::Codec<Detail>::at(),
+        [&](const ModuleInit& init, const Detail&) -> Result<std::unique_ptr<ConfiguredBase>> {
+            return create(init.services);
+        });
+}
+
+// [SPEC INTERFACE l.1606-1607] The host gets no context to destroy, so `_MODULE_init` itself releases what
+// `create` opened, in destroy's order, before it returns.
+TEST(entry_failed_init_releases_what_create_opened) {
+    enum class Fails { Error, Null, Throws };
+    for (const Fails how : {Fails::Error, Fails::Null, Fails::Throws}) {
+        if (how == Fails::Throws && !LOGOS_SDK_EXCEPTIONS) continue;
+        for (const bool configured : {false, true}) {
+            for (const bool confined : {false, true}) {
+                Host host;
+                FakeRoute route;
+                host.route = &route;
+                std::weak_ptr<Opened> opened;
+                bool all = false;
+                logos_module_context_t* raw = nullptr;
+                const logos_result_t r = init_with(
+                    host, configured, confined, &raw,
+                    [&](const Services& services) -> Result<std::unique_ptr<ConfiguredBase>> {
+                        auto o = Opened::with(services);
+                        opened = o;
+                        all = o->route.has_value() && o->sub.has_value() && o->call.has_value();
+#if LOGOS_SDK_EXCEPTIONS
+                        if (how == Fails::Throws) throw std::runtime_error("create");
+#endif
+                        if (how == Fails::Null) return std::unique_ptr<ConfiguredBase>();
+                        return unexpected(Failure(ErrorCode::NotReady, "not now"));
+                    });
+                const std::string released = route.released;  // before anything else can release it
+                CHECK(all);
+                CHECK(r.code == (how == Fails::Error ? LOGOS_ERR_NOT_READY : LOGOS_ERR_MODULE));
+                CHECK(raw == nullptr);
+                CHECK_EQ(released, std::string("call subscription route "));
+                CHECK(opened.expired());
+            }
+        }
+    }
+}
+
+// Each allocation that gives null in turn: one of `create`'s own, or the context's.
+TEST(entry_init_without_memory_for_its_context_keeps_nothing) {
+    for (const bool configured : {false, true}) {
+        for (int n = 1; n <= 8; ++n) {
+            Host host;
+            FakeRoute route;
+            host.route = &route;
+            std::weak_ptr<Opened> opened;
+            logos_module_context_t* raw = nullptr;
+            secret_scan::fail_nothrow_new(n);
+            const logos_result_t r =
+                init_with(host, configured, /*confined=*/false, &raw,
+                          [&](const Services& services) -> Result<std::unique_ptr<ConfiguredBase>> {
+                              opened = Opened::with(services);
+                              return std::make_unique<ConfiguredBase>();
+                          });
+            secret_scan::fail_nothrow_new(0);
+            CHECK((r.code == LOGOS_OK) == (raw != nullptr));
+            if (raw != nullptr) provider::shared_destroy<ConfiguredBase>(raw);
+            CHECK(opened.expired());
+        }
+    }
+}
+
+// --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
 
 // A payload whose strings are the secret, one in the string's own buffer and one on the heap.
 Detail secret_detail() {
@@ -771,19 +887,10 @@ TEST(entry_partly_converted_input_is_erased_when_a_step_throws) {
     CHECK(!catch_all([&] { (void)provider::run_c_in(step, secret.c_str(), 0); }));
     CHECK_EQ(secret_scan::stop(), 0);
 }
+
 #endif
 
 // --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
-
-struct ConfiguredBase {
-    std::size_t seen = 0;
-    virtual ~ConfiguredBase() = default;
-    virtual void destroy() {}
-    virtual Result<void> apply_configuration(const Detail& cfg) {
-        seen = std::get<0>((*cfg.path)[1].arm).size();
-        return {};
-    }
-};
 
 // A `configuration_input` for an all-zero schema.
 std::vector<std::uint8_t> configuration_input(const Detail& cfg) {

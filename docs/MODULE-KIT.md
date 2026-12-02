@@ -171,6 +171,10 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
    coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
 5. Destroy the author's module object (`instance.reset()`).
 
+A `_MODULE_init` that fails gives the host nothing to destroy, so it makes steps 3 to 5 itself before it
+returns (IF l.1606-1607): the routes, subscriptions and calls that `create` opened are released, and the
+SDK's threads are joined. `destroy()` is not called.
+
 ## 7. Consumers (`RouteSet` & Typed Clients)
 
 - Construct a `RouteSet` via `RouteSet::create(init.services)`.

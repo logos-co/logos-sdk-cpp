@@ -25,7 +25,10 @@ void start() noexcept;
 int stop() noexcept;  // the freed blocks that held the secret since `start`
 
 // This thread's `n`th `new` from here throws `std::bad_alloc` (0: none does), in a build with exceptions.
-void fail_new(int n) noexcept;
+// Returns how far off the one asked for before still was (0: it has thrown).
+int fail_new(int n) noexcept;
+// This thread's `n`th `new (std::nothrow)` from here gives null.
+void fail_nothrow_new(int n) noexcept;
 
 }  // namespace secret_scan
 

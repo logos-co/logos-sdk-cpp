@@ -1,5 +1,6 @@
 // tests/fake_host.hpp: what a module's init needs from a Runtime: a Runtime Control binding that counts
-// the failure reports and refuses the rest, the invocation access, and a publish callback if asked for.
+// the failure reports, gives a route if the host has one and refuses the rest, the invocation access, and a
+// publish callback if asked for.
 #ifndef LOGOS_TESTS_FAKE_HOST_HPP
 #define LOGOS_TESTS_FAKE_HOST_HPP
 
@@ -8,6 +9,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <string>
 
 namespace fake_host {
 
@@ -16,6 +19,52 @@ using namespace logos::sdk;
 // One `report_failure` call; completing it is left out, so its release comes with destroy's sweep.
 struct ReportCall {
     std::atomic<int>* releases;
+};
+
+// A route that takes everything and keeps what is released on it, in order.
+struct FakeRoute {
+    std::mutex mu;
+    std::string released;
+    logos_subscription_id_t subs = 0;
+
+    void note(const char* what) {
+        std::lock_guard<std::mutex> lock(mu);
+        released += what;
+        released += ' ';
+    }
+};
+
+inline const logos_async_call_vtable_t kRouteCallVtable = {
+    kAsyncCallAbiVersion,
+    sizeof(logos_async_call_vtable_t),
+    [](logos_async_call_t*) {},
+    [](logos_async_call_t*) {},
+    [](logos_async_call_t* c) { static_cast<FakeRoute*>(c->state)->note("call"); },
+};
+
+inline const logos_route_vtable_t kRouteVtable = {
+    kRouteVtableAbiVersion,
+    sizeof(logos_route_vtable_t),
+    [](logos_route_handle_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**, std::size_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    },
+    [](logos_route_handle_t*, std::uint8_t*, std::size_t) {},
+    [](logos_route_handle_t* r, const char*, logos_event_handler_t, void*, logos_subscription_id_t* out) {
+        *out = ++static_cast<FakeRoute*>(r->state)->subs;
+        return ok_result();
+    },
+    [](logos_route_handle_t* r, logos_subscription_id_t) {
+        static_cast<FakeRoute*>(r->state)->note("subscription");
+        return ok_result();
+    },
+    [](logos_route_handle_t* r) { static_cast<FakeRoute*>(r->state)->note("route"); },
+    [](logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t, const logos_async_options_t*,
+       const logos_async_callbacks_t*, logos_async_call_t* out) {
+        *out = logos_async_call_t{&kRouteCallVtable, r->state};
+        return ok_result();
+    },
+    [](logos_route_handle_t*, logos_route_end_handler_t, void*) { return ok_result(); },
+    [](logos_route_handle_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
 };
 
 struct Host {
@@ -27,6 +76,7 @@ struct Host {
     std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
     logos_runtime_control_binding_t rc{};
     ReportCall report{&report_releases};
+    FakeRoute* route = nullptr;  // what `materialize_route` gives
 };
 
 inline void report_submit(logos_async_call_t*) {}
@@ -51,8 +101,13 @@ inline const logos_runtime_control_vtable_t kRcVtable = {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     },
     [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return ok_result(); },
-    [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t[32], const std::uint8_t*, std::size_t,
-       logos_route_handle_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+    [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t[32], const std::uint8_t*, std::size_t,
+       logos_route_handle_t* out) {
+        auto* h = static_cast<Host*>(b->state);
+        if (h->route == nullptr) return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+        *out = logos_route_handle_t{&kRouteVtable, h->route};
+        return ok_result();
+    },
     [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
        logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
     [](logos_runtime_control_binding_t*) {},

@@ -1444,6 +1444,45 @@ inline ModuleInit copy_init_input(const logos_module_init_input_t& input, detail
     return init;
 }
 
+// Runs `create`, on the module thread of a confined instance, and hands the instance to the host in
+// `*out_context`.
+// [SPEC INTERFACE l.1606-1607] When it fails, throws or starts nothing, what it opened and started is released
+// before this returns, in destroy's order: the context is there before `create` runs, so every failure after
+// it has the one teardown.
+template <class Base, class CreateFn>
+inline logos_result_t create_instance(std::shared_ptr<detail::InstanceCore> core, logos_module_context_t** out_context,
+                                      CreateFn&& create_fn) {
+    struct Teardown {
+        void operator()(ProviderContext<Base>* ctx) const noexcept {
+            ctx->destroy_all();
+            catch_all([&] { delete ctx; });
+        }
+    };
+    std::unique_ptr<ProviderContext<Base>, Teardown> ctx(new (std::nothrow)
+                                                             ProviderContext<Base>(std::move(core), nullptr));
+    if (ctx == nullptr) return failure_result(module_error("out of memory for the module context"));
+    if (!ctx->core->start_confined()) return failure_result(module_error("failed to start confined module threads"));
+    Result<std::unique_ptr<Base>> inst = unexpected(module_error("init did not run"));
+    bool panicked = false;
+    const auto create = [&] { panicked = !catch_all([&] { inst = create_fn(); }); };
+    if (ctx->is_confined()) {
+        ctx->core->module_thread->call_sync(create, /*system=*/true);
+    } else {
+        create();
+    }
+    if (panicked || !inst || !*inst) {
+        ctx.reset();
+        if (panicked) {
+            detail::note_caught("init", "init fails");
+            return text_result(ErrorCode::Module, {"panic in `init`"});
+        }
+        return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
+    }
+    ctx->instance = std::move(*inst);
+    *out_context = reinterpret_cast<logos_module_context_t*>(ctx.release());
+    return ok_result();
+}
+
 template <class Base, class CreateFn>
 inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* input,
                                              logos_module_context_t** out_context, bool declares_events, bool confined,
@@ -1458,41 +1497,8 @@ inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* in
         if (input->configuration_cbor != nullptr)
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares no configuration"));
         auto core = std::make_shared<detail::InstanceCore>(*input, confined);
-        if (confined && !core->start_confined())
-            return failure_result(module_error("failed to start confined module threads"));
         const ModuleInit init = copy_init_input(*input, core.get());
-        Result<std::unique_ptr<Base>> inst = unexpected(module_error("init did not run"));
-        bool panicked = false;
-        if (confined) {
-            core->module_thread->call_sync(
-                [&] {
-                    if (!catch_all([&] { inst = create_fn(init); })) panicked = true;
-                },
-                /*system=*/true);
-        } else {
-            inst = create_fn(init);
-        }
-        if (panicked) {
-            core->close_lanes();
-            if (core->publisher) core->publisher->drain_and_close();
-            if (core->module_thread) core->module_thread->close();
-            core->service_thread.close();
-            core->end_bindings();
-            detail::note_caught("init", "init fails");
-            return text_result(ErrorCode::Module, {"panic in `init`"});
-        }
-        if (!inst || !*inst) {
-            core->close_lanes();
-            if (core->publisher) core->publisher->drain_and_close();
-            if (core->module_thread) core->module_thread->close();
-            core->service_thread.close();
-            core->end_bindings();
-            return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
-        }
-        auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));
-        if (ctx == nullptr) return failure_result(module_error("out of memory for the module context"));
-        *out_context = reinterpret_cast<logos_module_context_t*>(ctx);
-        return ok_result();
+        return create_instance<Base>(std::move(core), out_context, [&] { return create_fn(init); });
     });
 }
 
@@ -1519,40 +1525,7 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
         ConfigT cfg = from_checked<ConfigT>(checked->first);
         const WipeAtEnd<ConfigT> wipe_cfg(cfg, true);
         checked->first.wipe_tree();
-        if (confined && !core->start_confined())
-            return failure_result(module_error("failed to start confined module threads"));
-        Result<std::unique_ptr<Base>> inst = unexpected(module_error("init did not run"));
-        bool panicked = false;
-        if (confined) {
-            core->module_thread->call_sync(
-                [&] {
-                    if (!catch_all([&] { inst = create_fn(init, cfg); })) panicked = true;
-                },
-                /*system=*/true);
-        } else {
-            inst = create_fn(init, cfg);
-        }
-        if (panicked) {
-            core->close_lanes();
-            if (core->publisher) core->publisher->drain_and_close();
-            if (core->module_thread) core->module_thread->close();
-            core->service_thread.close();
-            core->end_bindings();
-            detail::note_caught("init", "init fails");
-            return text_result(ErrorCode::Module, {"panic in `init`"});
-        }
-        if (!inst || !*inst) {
-            core->close_lanes();
-            if (core->publisher) core->publisher->drain_and_close();
-            if (core->module_thread) core->module_thread->close();
-            core->service_thread.close();
-            core->end_bindings();
-            return failure_result(!inst ? std::move(inst).error() : module_error("create returned null instance"));
-        }
-        auto* ctx = new (std::nothrow) ProviderContext<Base>(std::move(core), std::move(*inst));
-        if (ctx == nullptr) return failure_result(module_error("out of memory for the module context"));
-        *out_context = reinterpret_cast<logos_module_context_t*>(ctx);
-        return ok_result();
+        return create_instance<Base>(std::move(core), out_context, [&] { return create_fn(init, cfg); });
     });
 }
 

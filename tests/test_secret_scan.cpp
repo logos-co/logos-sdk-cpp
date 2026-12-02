@@ -12,6 +12,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -51,6 +52,7 @@ void give(void* p) noexcept {
 }
 
 thread_local int g_fail_new = 0;
+thread_local int g_fail_nothrow_new = 0;
 
 void* take_or_die(std::size_t n) {
 #if LOGOS_SDK_EXCEPTIONS
@@ -61,12 +63,17 @@ void* take_or_die(std::size_t n) {
     return p;
 }
 
+void* take_or_null(std::size_t n) noexcept {
+    if (g_fail_nothrow_new > 0 && --g_fail_nothrow_new == 0) return nullptr;
+    return take(n);
+}
+
 }  // namespace
 
 void* operator new(std::size_t n) { return take_or_die(n); }
 void* operator new[](std::size_t n) { return take_or_die(n); }
-void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return take(n); }
-void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return take(n); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return take_or_null(n); }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return take_or_null(n); }
 void operator delete(void* p) noexcept { give(p); }
 void operator delete[](void* p) noexcept { give(p); }
 void operator delete(void* p, std::size_t) noexcept { give(p); }
@@ -86,7 +93,8 @@ int stop() noexcept {
     return g_hits.load();
 }
 
-void fail_new(int n) noexcept { g_fail_new = n; }
+int fail_new(int n) noexcept { return std::exchange(g_fail_new, n); }
+void fail_nothrow_new(int n) noexcept { g_fail_nothrow_new = n; }
 
 }  // namespace secret_scan
 
