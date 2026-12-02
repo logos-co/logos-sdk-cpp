@@ -2073,40 +2073,54 @@ struct COutFrame {
     const cbor::Value* cur = nullptr;
 };
 
+// [SPEC INTERFACE §1.4.1, G276] Erases what a conversion of C inputs has built when it does not finish:
+// a refused part, or an allocation that throws. So a step builds in `*f.dst`, never beside it.
+class EraseUnfinished {
+public:
+    explicit EraseUnfinished(cbor::Value& v) noexcept : v_(&v) {}
+    EraseUnfinished(const EraseUnfinished&) = delete;
+    EraseUnfinished& operator=(const EraseUnfinished&) = delete;
+    ~EraseUnfinished() {
+        if (v_ != nullptr) v_->wipe_tree();
+    }
+    void finished() noexcept { v_ = nullptr; }
+
+private:
+    cbor::Value* v_;
+};
+
 inline Result<cbor::Value> run_c_in(CInStep root_step, const void* src, std::size_t depth = 0) {
     cbor::Value root;
+    EraseUnfinished erase(root);
     std::vector<CInFrame> stack;
     stack.push_back(CInFrame{root_step, src, &root, depth, 0, 0, 0, nullptr, nullptr});
     while (!stack.empty()) {
         CInFrame child{};
         auto more = stack.back().step(stack.back(), child);
-        if (!more) {
-            root.wipe_tree();
-            return unexpected(std::move(more).error());
-        }
+        if (!more) return unexpected(std::move(more).error());
         if (*more)
             stack.push_back(child);
         else
             stack.pop_back();
     }
+    erase.finished();
     return root;
 }
 
 inline Result<void> run_c_in_into(CInStep root_step, const void* src, cbor::Value& dst, std::size_t depth = 0) {
+    EraseUnfinished erase(dst);
     std::vector<CInFrame> stack;
     stack.push_back(CInFrame{root_step, src, &dst, depth, 0, 0, 0, nullptr, nullptr});
     while (!stack.empty()) {
         CInFrame child{};
         auto more = stack.back().step(stack.back(), child);
-        if (!more) {
-            dst.wipe_tree();
-            return unexpected(std::move(more).error());
-        }
+        if (!more) return unexpected(std::move(more).error());
         if (*more)
             stack.push_back(child);
         else
             stack.pop_back();
     }
+    erase.finished();
     return {};
 }
 
@@ -2166,20 +2180,17 @@ inline Result<bool> c_out_logos_error_detail_t(CallArena& arena, COutFrame& f, C
 inline Result<bool> c_in_logos_schema_commitment_t(CInFrame& f, CInFrame&) {
     if (auto d = check_convert_depth(f.depth); !d) return unexpected(std::move(d).error());
     const auto& s = *static_cast<const logos_schema_commitment_t*>(f.src);
-    auto cm = c_in_text(s.commitment_model);
-    if (!cm) return unexpected(std::move(cm).error());
-    auto hp = c_in_text(s.hash_profile);
-    if (!hp) return unexpected(std::move(hp).error());
-    auto hs = c_in_text(s.hash_suite);
-    if (!hs) return unexpected(std::move(hs).error());
-    std::vector<cbor::Entry> es;
+    *f.dst = cbor::Value::map({});
+    auto& es = f.dst->entries();
     es.reserve(4);
-    es.push_back(cbor::Entry{cbor::Value::text("commitment_model"), std::move(*cm)});
-    es.push_back(cbor::Entry{cbor::Value::text("hash_profile"), std::move(*hp)});
-    es.push_back(cbor::Entry{cbor::Value::text("hash_suite"), std::move(*hs)});
+    for (const auto& [key, text] : {std::pair{"commitment_model", s.commitment_model},
+                                    std::pair{"hash_profile", s.hash_profile}, std::pair{"hash_suite", s.hash_suite}}) {
+        auto t = c_in_text(text);
+        if (!t) return unexpected(std::move(t).error());
+        es.push_back(cbor::Entry{cbor::Value::text(key), std::move(*t)});
+    }
     es.push_back(
         cbor::Entry{cbor::Value::text("schema_root"), cbor::Value::bytes(std::span<const std::uint8_t>(s.schema_root, 32))});
-    *f.dst = cbor::Value::map(std::move(es));
     return false;
 }
 
@@ -2267,23 +2278,23 @@ inline Result<bool> c_out_logos_invalid_params_path_segment_t(CallArena& arena, 
 inline Result<bool> c_in_logos_invalid_params_detail_t(CInFrame& f, CInFrame&) {
     if (auto d = check_convert_depth(f.depth); !d) return unexpected(std::move(d).error());
     const auto& s = *static_cast<const logos_invalid_params_detail_t*>(f.src);
-    std::vector<cbor::Entry> es;
-    cbor::Value reason_val;
-    if (auto r = run_c_in_into(&c_in_logos_invalid_params_reason_t, &s.reason, reason_val, f.depth + 1); !r)
+    *f.dst = cbor::Value::map({});
+    auto& es = f.dst->entries();
+    es.reserve(2);
+    es.push_back(cbor::Entry{cbor::Value::text("reason"), cbor::Value{}});
+    if (auto r = run_c_in_into(&c_in_logos_invalid_params_reason_t, &s.reason, es.back().value, f.depth + 1); !r)
         return unexpected(std::move(r).error());
-    es.push_back(cbor::Entry{cbor::Value::text("reason"), std::move(reason_val)});
     if (s.has_path) {
         if (auto d = check_convert_depth(f.depth + 1); !d) return unexpected(std::move(d).error());
         auto n = c_in_counted(s.path, s.path_count);
         if (!n) return unexpected(std::move(n).error());
-        std::vector<cbor::Value> segs(*n);
+        es.push_back(cbor::Entry{cbor::Value::text("path"), cbor::Value::array(std::vector<cbor::Value>(*n))});
+        auto& segs = es.back().value.items();
         for (std::size_t i = 0; i < *n; ++i) {
             if (auto r = run_c_in_into(&c_in_logos_invalid_params_path_segment_t, &s.path[i], segs[i], f.depth + 2); !r)
                 return unexpected(std::move(r).error());
         }
-        es.push_back(cbor::Entry{cbor::Value::text("path"), cbor::Value::array(std::move(segs))});
     }
-    *f.dst = cbor::Value::map(std::move(es));
     return false;
 }
 

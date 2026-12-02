@@ -287,15 +287,14 @@ constexpr uint8_t call_surface_descriptor[2122] = {
     const auto& s = *static_cast<const logos_shapes_Names_t*>(f.src);
     auto cnt = ::logos::sdk::provider::c_in_counted(s.items, s.count);
     if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());
-    std::vector<::logos::sdk::cbor::Value> items(*cnt);
+    *f.dst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));
     for (std::size_t i = 0; i < *cnt; ++i) {
         {
             auto tv = ::logos::sdk::provider::c_in_text(s.items[i]);
             if (!tv) return ::logos::sdk::unexpected(std::move(tv).error());
-            items[i] = std::move(*tv);
+            f.dst->items()[i] = std::move(*tv);
         }
     }
-    *f.dst = ::logos::sdk::cbor::Value::array(std::move(items));
     return false;
 }
 
@@ -513,15 +512,15 @@ constexpr uint8_t call_surface_descriptor[2122] = {
         if (auto dd = ::logos::sdk::provider::check_convert_depth(f.depth + 1); !dd) return ::logos::sdk::unexpected(std::move(dd).error());
         auto cnt = ::logos::sdk::provider::c_in_counted(s.entries, s.entries_count);
         if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());
-        std::vector<::logos::sdk::cbor::Value> items(*cnt);
+        auto& ldst = (*f.dst->find_mut("entries"));
+        ldst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));
         for (std::size_t i = 0; i < *cnt; ++i) {
             {
                 auto tv = ::logos::sdk::provider::c_in_text(s.entries[i]);
                 if (!tv) return ::logos::sdk::unexpected(std::move(tv).error());
-                items[i] = std::move(*tv);
+                ldst.items()[i] = std::move(*tv);
             }
         }
-        (*f.dst->find_mut("entries")) = ::logos::sdk::cbor::Value::array(std::move(items));
     }
     {
         auto tv = ::logos::sdk::provider::c_in_text(s.kind);

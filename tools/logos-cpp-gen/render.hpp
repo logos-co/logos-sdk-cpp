@@ -1663,11 +1663,13 @@ private:
                         ind0 + "    auto cnt = ::logos::sdk::provider::c_in_counted(s." + mname(midx) + ", s." +
                         mname(cidx) + ");\n" + ind0 +
                         "    if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());\n" + ind0 +
-                        "    std::vector<::logos::sdk::cbor::Value> items(*cnt);\n" + ind0 +
-                        "    for (std::size_t i = 0; i < *cnt; ++i) {\n" +
-                        emit_scalar_c_in(di, pn.element, "s." + mname(midx) + "[i]", "items[i]", ind0 + "        ") +
-                        ind0 + "    }\n" + ind0 + "    " + slot_expr +
-                        " = ::logos::sdk::cbor::Value::array(std::move(items));\n" + ind0 + "}\n";
+                        // Filled in place: a refused element's conversion erases the request's tree (`run_c_in`).
+                        "    auto& ldst = " + slot_expr + ";\n" + ind0 +
+                        "    ldst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));\n" +
+                        ind0 + "    for (std::size_t i = 0; i < *cnt; ++i) {\n" +
+                        emit_scalar_c_in(di, pn.element, "s." + mname(midx) + "[i]", "ldst.items()[i]",
+                                         ind0 + "        ") +
+                        ind0 + "    }\n" + ind0 + "}\n";
                     wrap_pc0(body);
                 }
                 return;
@@ -2088,10 +2090,11 @@ private:
             fn += "    const auto& s = *static_cast<const " + def.type_name + "*>(f.src);\n";
             fn += "    auto cnt = ::logos::sdk::provider::c_in_counted(s." + lm->name + ", s." + cntm->name + ");\n";
             fn += "    if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());\n";
-            fn += "    std::vector<::logos::sdk::cbor::Value> items(*cnt);\n";
+            // Filled in place: a refused element's conversion erases the request's tree (`run_c_in`).
+            fn += "    *f.dst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));\n";
             fn += "    for (std::size_t i = 0; i < *cnt; ++i) {\n";
-            fn += emit_scalar_c_in(di, n.element, "s." + lm->name + "[i]", "items[i]", "        ");
-            fn += "    }\n    *f.dst = ::logos::sdk::cbor::Value::array(std::move(items));\n    return false;\n}\n\n";
+            fn += emit_scalar_c_in(di, n.element, "s." + lm->name + "[i]", "f.dst->items()[i]", "        ");
+            fn += "    }\n    return false;\n}\n\n";
             return fn;
         }
         // Bstr / empty tuple struct

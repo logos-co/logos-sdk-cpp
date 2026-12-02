@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #if LOGOS_SDK_EXCEPTIONS
@@ -675,6 +676,48 @@ TEST(entry_marked_request_is_erased_after_dispatch) {
         CHECK_EQ(seen, secret_scan::long_secret().size());
     }
 }
+
+// What a typed entry has converted when a later part is refused (`tests/c2/marked_input.cpp` has the
+// rendered converters).
+template <class T>
+void refused_input_is_erased(provider::CInStep step, const T& in) {
+    secret_scan::start();
+    { CHECK(!provider::run_c_in(step, &in, 0)); }
+    CHECK_EQ(secret_scan::stop(), 0);
+}
+
+TEST(entry_partly_converted_common_types_are_erased) {
+    const std::string secret = secret_scan::long_secret();
+
+    logos_schema_commitment_t commitment{};
+    commitment.commitment_model = secret.c_str();
+    commitment.hash_profile = secret.c_str();
+    refused_input_is_erased(&provider::c_in_logos_schema_commitment_t, commitment);
+
+    logos_invalid_params_path_segment_t path[2] = {};
+    path[0].kind = LOGOS_INVALID_PARAMS_PATH_SEGMENT_ARM_0;
+    path[0].value.arm_0 = secret.c_str();
+    path[1].kind = 99;
+    logos_invalid_params_detail_t detail{};
+    detail.reason.kind = LOGOS_INVALID_PARAMS_REASON_ARM_0;
+    detail.has_path = true;
+    detail.path = path;
+    detail.path_count = 2;
+    refused_input_is_erased(&provider::c_in_logos_invalid_params_detail_t, detail);
+}
+
+#if LOGOS_SDK_EXCEPTIONS
+TEST(entry_partly_converted_input_is_erased_when_a_step_throws) {
+    const std::string secret = secret_scan::long_secret();
+    const provider::CInStep step = [](provider::CInFrame& f, provider::CInFrame&) -> Result<bool> {
+        *f.dst = cbor::Value::text(static_cast<const char*>(f.src));
+        throw std::bad_alloc();
+    };
+    secret_scan::start();
+    CHECK(!catch_all([&] { (void)provider::run_c_in(step, secret.c_str(), 0); }));
+    CHECK_EQ(secret_scan::stop(), 0);
+}
+#endif
 
 // --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
 

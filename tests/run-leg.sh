@@ -166,7 +166,7 @@ if [ -n "${C2_CORPUS:-}" ]; then
     bad "schema_check does not compile"
   fi
   if $CXX $c2flags -fvisibility=hidden -pthread -o marked_call "$root"/tests/c2/marked_call.cpp \
-       "$root"/tests/test_secret_scan.cpp "$root"/tests/goldens/ledger_module_module.cpp; then
+       "$root"/tests/c2/marked_input.cpp "$root"/tests/test_secret_scan.cpp "$root"/tests/goldens/ledger_module_module.cpp; then
     if ./marked_call > marked.txt; then say "ok   $(tail -1 marked.txt)"; else cat marked.txt; bad "marked typed call"; fi
   else
     bad "marked_call does not compile"
