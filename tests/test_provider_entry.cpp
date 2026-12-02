@@ -495,6 +495,80 @@ TEST(entry_confined_failure_cancels_the_running_lane_job) {
 }
 #endif
 
+// --- F7: a re-entry on the thread that resumes the instance's handlers (IF l.1924-1928; G335) -------
+
+// Suspends once, on a completion that another posted closure delivers.
+Task<Result<Reason>> yield_once(Base&, Invocation inv, Reason r) {
+    Executor* ex = inv.services().core_ptr()->resume_executor_ensure_started();
+    auto cell = std::make_shared<CompletionCell<bool>>(*ex);
+    ex->post(Closure([cell] { (void)cell->complete(true); }));
+    (void)co_await *cell;
+    co_return r;
+}
+
+// Publishes to a direct subscriber, which enters the module again on this thread.
+Task<Result<Reason>> publishes(Base&, Invocation inv, Reason r) {
+    static constexpr std::uint8_t kEmptyMap[] = {0xa0};
+    CHECK(inv.publish_scoped_encoded("coverage_module.ticked", kEmptyMap).has_value());
+    co_return r;
+}
+
+void reentry_makes_progress(bool confined) {
+    auto inst = std::make_unique<Instance>(confined);
+    Ctx& ctx = inst->ctx();
+    auto inv = std::make_unique<FakeInvocation>("publishes");
+    auto nested = std::make_shared<std::atomic<int>>(-1);
+    inv->in_publish = [&ctx, nested] {
+        auto r = provider::sync_call_async_handler<Reason, Reason>(ctx, "yield_once", Reason{}, &yield_once);
+        nested->store(r ? 0 : static_cast<int>(r.error().code));
+    };
+    submit(*inst, *inv, &publishes);
+    const bool answered = inv->released.wait();
+    CHECK(answered);
+    if (!answered) {
+        (void)inst.release();  // the re-entry still uses them
+        (void)inv.release();
+        return;
+    }
+    CHECK_EQ(nested->load(), 0);
+    CHECK_EQ(inv->code.load(), 0);
+    inst->destroy();
+    CHECK_EQ(inv->completions.load(), 1);
+}
+
+TEST(entry_confined_reentry_of_an_async_handler_makes_progress) { reentry_makes_progress(/*confined=*/true); }
+TEST(entry_shared_reentry_of_an_async_handler_makes_progress) { reentry_makes_progress(/*confined=*/false); }
+
+// What ends a re-entry's wait may come from another thread.
+TEST(entry_confined_failure_answers_a_reentry) {
+    g_shared = std::make_shared<Shared>();
+    auto inst = std::make_unique<Instance>(/*confined=*/true);
+    Ctx& ctx = inst->ctx();
+    auto inv = std::make_unique<FakeInvocation>("publishes");
+    auto nested = std::make_shared<std::atomic<int>>(-1);
+    inv->in_publish = [&ctx, nested] {
+        auto r = provider::sync_call_async_handler<Reason, Reason>(ctx, "hold", Reason{}, &hold);
+        nested->store(r ? 0 : static_cast<int>(r.error().code));
+    };
+    submit(*inst, *inv, &publishes);
+    const bool started = g_shared->started.wait();
+    CHECK(started);
+    std::this_thread::sleep_for(20ms);  // the module thread waits for work again
+    if (started) ctx.core->mark_failed_and_report("elsewhere");
+    const bool answered = started && inv->released.wait();
+    for (int i = 0; answered && nested->load() == -1 && i < 5000; ++i) std::this_thread::sleep_for(1ms);
+    CHECK(nested->load() != -1);
+    if (nested->load() == -1) {
+        (void)inst.release();
+        (void)inv.release();
+        return;
+    }
+    CHECK_EQ(nested->load(), static_cast<int>(ErrorCode::Module));
+    inst->destroy();
+    CHECK_EQ(inv->completions.load(), 1);
+    g_shared.reset();
+}
+
 // --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
 
 using Detail = ::logos::invalid_params_detail;

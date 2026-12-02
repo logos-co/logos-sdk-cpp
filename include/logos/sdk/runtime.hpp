@@ -213,6 +213,19 @@ public:
 
     bool was_started() const noexcept { return started_flag_.load(std::memory_order_acquire); }
 
+    // [G335] As `ModuleThreadState::serve_until`.
+    template <class Done>
+    void serve_until(Done&& done) noexcept {
+        LOGOS_SDK_REQUIRE(runs_on_this_thread(), "LazyServiceThread::serve_until() off its thread");
+        while (step(done)) {
+        }
+    }
+
+    void wake() noexcept {
+        { std::lock_guard<std::mutex> lock(m_); }
+        cv_.notify_all();
+    }
+
     void close() noexcept {
         LOGOS_SDK_REQUIRE(!runs_on_this_thread(), "LazyServiceThread::close() called on its own thread");
         std::deque<Closure> dropped;
@@ -241,25 +254,31 @@ private:
             thread_ready_ = true;
         }
         started_cv_.notify_all();
-        while (true) {
-            Closure fn;
-            {
-                std::unique_lock<std::mutex> lock(m_);
-                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
-                if (closed_ && q_.empty()) return;
-                if (closed_) return;
-                fn = std::move(q_.front());
-                q_.pop_front();
-            }
-            if (!catch_all([&] { fn(); })) {
-                if (failed_ != nullptr) {
-                    const detail::PanicText reason("service_thread");
-                    failed_->mark_failed(reason.view());
-                    detail::note_caught("service_thread");
-                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "service_thread");
-                }
+        while (step([] { return false; })) {
+        }
+    }
+
+    // Runs the next closure; false once `done()`, or closed.
+    template <class Done>
+    bool step(Done&& done) noexcept {
+        Closure fn;
+        {
+            std::unique_lock<std::mutex> lock(m_);
+            bool over = false;
+            cv_.wait(lock, [&] { return (over = closed_ || done()) || !q_.empty(); });
+            if (over) return false;
+            fn = std::move(q_.front());
+            q_.pop_front();
+        }
+        if (!catch_all([&] { fn(); })) {
+            if (failed_ != nullptr) {
+                const detail::PanicText reason("service_thread");
+                failed_->mark_failed(reason.view());
+                detail::note_caught("service_thread");
+                if (on_panic_ != nullptr) on_panic_(panic_ctx_, "service_thread");
             }
         }
+        return true;
     }
 
     FailedState* failed_;
@@ -401,6 +420,20 @@ public:
 
     std::uint64_t posts_refused() const noexcept { return posts_refused_.load(std::memory_order_relaxed); }
 
+    // [G335; SPEC INTERFACE l.1928] For a call made on this thread that waits for work posted to it: runs
+    // the queue, nested, until `done()` or the close. What makes `done()` true elsewhere then calls `wake`.
+    template <class Done>
+    void serve_until(Done&& done) noexcept {
+        LOGOS_SDK_REQUIRE(runs_on_this_thread(), "ModuleThreadState::serve_until() off its thread");
+        while (step(done)) {
+        }
+    }
+
+    void wake() noexcept {
+        { std::lock_guard<std::mutex> lock(m_); }
+        cv_.notify_all();
+    }
+
     // [G338, G613] Aborts if called from its own module thread; closes gate, joins, drops queued.
     void close() noexcept {
         LOGOS_SDK_REQUIRE(!runs_on_this_thread(), "destroy called on its own confined module thread");
@@ -436,28 +469,35 @@ private:
             thread_ready_ = true;
         }
         started_cv_.notify_all();
-        while (true) {
-            Item item;
-            {
-                std::unique_lock<std::mutex> lock(m_);
-                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
-                if (closed_) return;
-                item = std::move(q_.front());
-                q_.pop_front();
-            }
-            if (!item.system && failed_ != nullptr && failed_->failed()) {
-                // Failed instance runs no regular closures; `item` drops here on the module thread.
-                continue;
-            }
-            if (!catch_all([&] { item.fn(); })) {
-                if (!item.system && failed_ != nullptr) {
-                    const detail::PanicText reason("module_thread");
-                    failed_->mark_failed(reason.view());
-                    detail::note_caught("module_thread");
-                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "module_thread");
-                }
+        while (step([] { return false; })) {
+        }
+    }
+
+    // Runs the next closure; false once `done()`, or closed.
+    template <class Done>
+    bool step(Done&& done) noexcept {
+        Item item;
+        {
+            std::unique_lock<std::mutex> lock(m_);
+            bool over = false;
+            cv_.wait(lock, [&] { return (over = closed_ || done()) || !q_.empty(); });
+            if (over) return false;
+            item = std::move(q_.front());
+            q_.pop_front();
+        }
+        if (!item.system && failed_ != nullptr && failed_->failed()) {
+            // Failed instance runs no regular closures; `item` drops here on the module thread.
+            return true;
+        }
+        if (!catch_all([&] { item.fn(); })) {
+            if (!item.system && failed_ != nullptr) {
+                const detail::PanicText reason("module_thread");
+                failed_->mark_failed(reason.view());
+                detail::note_caught("module_thread");
+                if (on_panic_ != nullptr) on_panic_(panic_ctx_, "module_thread");
             }
         }
+        return true;
     }
 
     FailedState* failed_;

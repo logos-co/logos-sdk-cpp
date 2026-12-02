@@ -408,6 +408,20 @@ struct InstanceCore {
         return nullptr;
     }
 
+    bool on_resume_executor() const noexcept {
+        if (confined && module_thread) return module_thread->runs_on_this_thread();
+        return service_thread.runs_on_this_thread();
+    }
+    template <class Done>
+    void serve_resume_executor_until(Done&& done) noexcept {
+        if (confined && module_thread) return module_thread->serve_until(done);
+        service_thread.serve_until(done);
+    }
+    void wake_resume_executor() noexcept {
+        if (confined && module_thread) return module_thread->wake();
+        service_thread.wake();
+    }
+
     std::shared_ptr<Lane> add_lane(LaneConfig cfg) {
         auto lane = std::make_shared<Lane>(std::move(cfg), &failed, &InstanceCore::panic_hook, this);
         if (!lane->start()) return nullptr;
@@ -493,20 +507,40 @@ struct SyncWait {
     std::mutex mu;
     std::condition_variable cv;
     bool settled = false;
+    bool serving = false;  // the waiting thread is the one that resumes the handler
     std::optional<Failure> failure;
 
     // Runs `store` and ends the wait, unless it has ended.
     template <class F>
-    void settle(F&& store) {
-        std::lock_guard<std::mutex> lock(mu);
-        if (settled) return;
-        store();
-        settled = true;
-        cv.notify_all();
+    void settle(InstanceCore& core, F&& store) {
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (settled) return;
+            store();
+            settled = true;
+            wake = serving;
+            cv.notify_all();
+        }
+        if (wake) core.wake_resume_executor();
     }
-    void wait() {
+
+    // [G335; SPEC INTERFACE l.1928] On the thread that resumes the instance's handlers, a wait runs what
+    // is posted there meanwhile. False when the instance closed first.
+    bool wait(InstanceCore& core) {
         std::unique_lock<std::mutex> lock(mu);
+        if (core.on_resume_executor()) {
+            serving = true;
+            lock.unlock();
+            core.serve_resume_executor_until([this] {
+                std::lock_guard<std::mutex> inner(mu);
+                return settled;
+            });
+            lock.lock();
+            return settled;
+        }
         cv.wait(lock, [this] { return settled; });
+        return true;
     }
 };
 
@@ -544,7 +578,7 @@ struct InvocationState {
             Failure f(ErrorCode::Module, panicked.load(std::memory_order_acquire) ? panic_text(method)
                                                                                   : std::string(kFailedInstanceText));
             if (sync_wait) {
-                sync_wait->settle([&] { sync_wait->failure.emplace(std::move(f)); });
+                sync_wait->settle(*core, [&] { sync_wait->failure.emplace(std::move(f)); });
             } else {
                 complete_err(std::move(f));
             }
@@ -1771,7 +1805,7 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
         if (sensitive_resp) wipe_typed(r);
         r = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     }
-    st->sync_wait->settle([&] { *out = std::move(r); });
+    st->sync_wait->settle(*ctx->core, [&] { *out = std::move(r); });
 }
 
 template <class Req, class Resp, class Base, class CallAsync>
@@ -1795,7 +1829,9 @@ inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::str
                     ctx.core.get(), method)) {
         return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     }
-    st->sync_wait->wait();
+    if (!st->sync_wait->wait(*ctx.core)) {
+        return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    }
     if (st->sync_wait->failure) return unexpected(std::move(*st->sync_wait->failure));
     const WipeAtEnd<Result<Resp>> wipe_out(*out, sensitive_resp);
     return std::move(*out);

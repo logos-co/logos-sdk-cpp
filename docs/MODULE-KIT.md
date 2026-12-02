@@ -112,6 +112,9 @@ artifacts, and `logos-module-check` does not run on them.
 - **Serial executor warning:** In confined mode (and on the shared-mode service thread), coroutine
   continuations run serially on one thread. Never block inside a coroutine with mutex waits, file
   I/O, or CPU-heavy loops — offload blocking work to a **blocking lane**.
+- **Re-entry on that thread (INTERFACE l.1924-1928, G335):** a synchronous entry that arrives on the
+  serial thread itself, for example from a direct subscriber, runs its coroutine to the end there. Other
+  posted work runs meanwhile, so state may change across a call that can re-enter your module.
 - **No capturing coroutine lambdas (CP.51):** Always write free or member coroutine functions taking
   state by value; lambda captures are destroyed before the coroutine's first suspension point resumes.
 
