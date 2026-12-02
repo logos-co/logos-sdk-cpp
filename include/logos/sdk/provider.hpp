@@ -48,6 +48,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -294,6 +295,14 @@ public:
 
     std::uint64_t count() const noexcept { return count_.load(std::memory_order_relaxed); }
 
+    std::vector<std::shared_ptr<InvocationState>> snapshot() const noexcept {
+        std::vector<std::shared_ptr<InvocationState>> snap;
+        std::lock_guard<std::mutex> lock(m_);
+        snap.reserve(map_.size());
+        for (const auto& kv : map_) snap.push_back(kv.second);
+        return snap;
+    }
+
     void cancel_all_for_teardown() noexcept;
     void wait_and_complete_not_ready(std::chrono::milliseconds timeout) noexcept;
 
@@ -318,6 +327,10 @@ struct InstanceCore {
     LazyServiceThread service_thread;
     TaskTracker task_tracker;
     OutstandingSet outstanding;
+
+    // The synchronous calls that wait for an async handler (`sync_call_async_handler`).
+    std::mutex bridges_mu;
+    std::unordered_set<std::shared_ptr<InvocationState>> bridges;
 
     // Confined-only components (null in shared mode):
     std::shared_ptr<ModuleThreadState> module_thread;
@@ -354,6 +367,7 @@ struct InstanceCore {
             }
         }
         drain_lanes_failed();
+        answer_waiting_calls();
     }
 
     void mark_failed_and_report(std::string_view method, bool deferred = false) noexcept {
@@ -368,7 +382,12 @@ struct InstanceCore {
             }
         }
         drain_lanes_failed();
+        answer_waiting_calls();
     }
+
+    // [G611, G612] A failed confined instance resumes nothing on its module thread, so the calls that
+    // wait for a resume are answered here. The service thread of a shared instance still runs them.
+    void answer_waiting_calls() noexcept;
 
     bool start_confined() noexcept {
         if (!confined) return true;
@@ -469,10 +488,35 @@ struct InstanceCore {
     }
 };
 
+// The one outcome a synchronous call waits for: its handler's, or the instance's failure.
+struct SyncWait {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool settled = false;
+    std::optional<Failure> failure;
+
+    // Runs `store` and ends the wait, unless it has ended.
+    template <class F>
+    void settle(F&& store) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (settled) return;
+        store();
+        settled = true;
+        cv.notify_all();
+    }
+    void wait() {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [this] { return settled; });
+    }
+};
+
 struct InvocationState {
     InstanceCore* core = nullptr;
     logos_provider_invocation_t* raw_inv = nullptr;           // non-null for async provider invocations
     const logos_invocation_context_t* captured_ctx = nullptr; // optional captured context for sync confined calls
+    const std::string method;                                 // for the text of a caught exception
+    std::shared_ptr<SyncWait> sync_wait;                      // a synchronous call of an async handler
+    std::atomic<bool> panicked{false};                        // the exception was this call's own
     std::atomic<bool> completed{false};
     std::atomic<bool> runtime_cancelled{false};
     std::atomic<bool> teardown_cancelled{false};
@@ -490,8 +534,23 @@ struct InvocationState {
     bool ctx_ended = false;
 
     InvocationState(InstanceCore* c, logos_provider_invocation_t* inv = nullptr,
-                    const logos_invocation_context_t* cap = nullptr) noexcept
-        : core(c), raw_inv(inv), captured_ctx(cap) {}
+                    const logos_invocation_context_t* cap = nullptr, std::string m = {}) noexcept
+        : core(c), raw_inv(inv), captured_ctx(cap), method(std::move(m)) {}
+
+    // [G611, G612] Answers a call that still waits when the instance fails: its own exception by name,
+    // another's with the failed instance's text. Its lane jobs then see it cancelled.
+    void answer_failed() noexcept {
+        catch_all([&] {
+            Failure f(ErrorCode::Module, panicked.load(std::memory_order_acquire) ? panic_text(method)
+                                                                                  : std::string(kFailedInstanceText));
+            if (sync_wait) {
+                sync_wait->settle([&] { sync_wait->failure.emplace(std::move(f)); });
+            } else {
+                complete_err(std::move(f));
+            }
+        });
+        signal_cancel(/*is_teardown=*/false);
+    }
 
     bool is_async() const noexcept { return raw_inv != nullptr; }
     bool is_completed() const noexcept { return completed.load(std::memory_order_acquire); }
@@ -697,13 +756,7 @@ struct InvocationState {
 };
 
 inline void OutstandingSet::cancel_all_for_teardown() noexcept {
-    std::vector<std::shared_ptr<InvocationState>> snap;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        snap.reserve(map_.size());
-        for (auto& kv : map_) snap.push_back(kv.second);
-    }
-    for (auto& st : snap) {
+    for (auto& st : snapshot()) {
         if (st) st->signal_cancel(/*is_teardown=*/true);
     }
 }
@@ -713,19 +766,25 @@ inline void OutstandingSet::wait_and_complete_not_ready(std::chrono::millisecond
         std::unique_lock<std::mutex> lock(m_);
         empty_cv_.wait_for(lock, timeout, [this] { return map_.empty() && releasing_ == 0; });
     }
-    std::vector<std::shared_ptr<InvocationState>> survivors;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        survivors.reserve(map_.size());
-        for (auto& kv : map_) survivors.push_back(kv.second);
-    }
-    for (auto& st : survivors) {
+    for (auto& st : snapshot()) {
         if (st) st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
     }
     // Every one is completed; what is left is a release in progress or one that follows a context
     // operation, which touches this set last.
     std::unique_lock<std::mutex> lock(m_);
     empty_cv_.wait(lock, [this] { return map_.empty() && releasing_ == 0; });
+}
+
+inline void InstanceCore::answer_waiting_calls() noexcept {
+    if (!confined) return;
+    std::vector<std::shared_ptr<InvocationState>> waiting = outstanding.snapshot();
+    {
+        std::lock_guard<std::mutex> lock(bridges_mu);
+        waiting.insert(waiting.end(), bridges.begin(), bridges.end());
+    }
+    for (auto& st : waiting) {
+        if (st) st->answer_failed();
+    }
 }
 
 // Ends a synchronous call's borrow of its context when the entry returns (G336).
@@ -738,6 +797,25 @@ public:
 
 private:
     InvocationState& st_;
+};
+
+// Keeps a synchronous call of an async handler among the instance's waiting calls.
+class BridgeEntry {
+public:
+    BridgeEntry(InstanceCore& core, std::shared_ptr<InvocationState> st) : core_(core), st_(std::move(st)) {
+        std::lock_guard<std::mutex> lock(core_.bridges_mu);
+        core_.bridges.insert(st_);
+    }
+    BridgeEntry(const BridgeEntry&) = delete;
+    BridgeEntry& operator=(const BridgeEntry&) = delete;
+    ~BridgeEntry() {
+        std::lock_guard<std::mutex> lock(core_.bridges_mu);
+        core_.bridges.erase(st_);
+    }
+
+private:
+    InstanceCore& core_;
+    std::shared_ptr<InvocationState> st_;
 };
 
 }  // namespace detail
@@ -1069,7 +1147,15 @@ inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv
         bool is_cancelled() const noexcept override { return st && st->is_cancelled(); }
         void run() override {
             Invocation view(services, st, false);
+            // An exception of the job is its call's own (G611).
+            struct Own {
+                detail::InvocationState* st;
+                ~Own() {
+                    if (st != nullptr) st->panicked.store(true, std::memory_order_release);
+                }
+            } own{st.get()};
             Result<Resp> r = fn(view);
+            own.st = nullptr;
             if (st && st->core != nullptr && st->core->failed.failed()) {
                 cell->complete(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))));
                 return;
@@ -1578,6 +1664,7 @@ inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared
         res = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
     } catch (...) {
         const detail::PanicText reason(method);
+        st->panicked.store(true, std::memory_order_release);
         ctx->core->mark_failed_and_report(method, /*deferred=*/false);
         st->complete_err(Failure(ErrorCode::Module, std::string(reason.view())));
         co_return;
@@ -1640,8 +1727,7 @@ inline void async_dispatch_method(ProviderContext<Base>& ctx, std::shared_ptr<de
 template <class Req, class Resp, class Base, class CallAsync>
 inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_ptr<detail::InvocationState> st,
                                        std::string method, Req req, CallAsync call_async,
-                                       std::shared_ptr<std::mutex> mu, std::shared_ptr<std::condition_variable> cv,
-                                       std::shared_ptr<bool> done, std::shared_ptr<Result<Resp>> out) {
+                                       std::shared_ptr<Result<Resp>> out) {
     Invocation inv(ctx->services, st, /*owns_completion=*/false);
     Result<Resp> r = unexpected(module_error("handler did not finish"));
 #if LOGOS_SDK_EXCEPTIONS
@@ -1649,6 +1735,7 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
         r = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
     } catch (...) {
         const detail::PanicText reason(method);
+        st->panicked.store(true, std::memory_order_release);
         ctx->core->mark_failed_and_report(method, /*deferred=*/false);
         r = unexpected(Failure(ErrorCode::Module, std::string(reason.view())));
     }
@@ -1659,35 +1746,30 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
     if (ctx->core->failed.failed() && r.has_value()) {
         r = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     }
-    {
-        std::lock_guard<std::mutex> lock(*mu);
-        *out = std::move(r);
-        *done = true;
-        cv->notify_one();
-    }
+    st->sync_wait->settle([&] { *out = std::move(r); });
 }
 
 template <class Req, class Resp, class Base, class CallAsync>
 inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::string_view method, Req req,
                                             CallAsync call_async) {
-    if (ctx.core->failed.failed()) return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     Executor* ex = ctx.core->resume_executor_ensure_started();
     if (ex == nullptr) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
-    auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap);
+    auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap, std::string(method));
+    st->sync_wait = std::make_shared<detail::SyncWait>();
     const detail::EntryEnd end(*st);
-    auto mu = std::make_shared<std::mutex>();
-    auto cv = std::make_shared<std::condition_variable>();
-    auto done = std::make_shared<bool>(false);
+    const detail::BridgeEntry bridge(*ctx.core, st);
+    // A failure recorded before the entry above is seen here; a later one answers it.
+    if (ctx.core->failed.failed()) return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     auto out = std::make_shared<Result<Resp>>(unexpected(Failure(ErrorCode::NotReady, "module instance is stopping")));
     Task<void> t = run_sync_bridge_task<Req, Resp>(&ctx, st, std::string(method), std::move(req), std::move(call_async),
-                                                   mu, cv, done, out);
+                                                   out);
     if (!spawn_root(std::move(t), ctx.core->task_tracker, *ex, &ctx.core->failed, &detail::InstanceCore::panic_hook,
                     ctx.core.get(), method)) {
         return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     }
-    std::unique_lock<std::mutex> lock(*mu);
-    cv->wait(lock, [&] { return *done; });
+    st->sync_wait->wait();
+    if (st->sync_wait->failure) return unexpected(std::move(*st->sync_wait->failure));
     return std::move(*out);
 }
 
@@ -1723,7 +1805,8 @@ inline void async_submit(logos_module_context_t* module, logos_provider_invocati
     auto* ctx = reinterpret_cast<ProviderContext<Base>*>(module);
     std::shared_ptr<detail::InvocationState> st;
     if (!catch_all([&] {
-            st = std::make_shared<detail::InvocationState>(ctx->core.get(), raw_inv, nullptr);
+            st = std::make_shared<detail::InvocationState>(ctx->core.get(), raw_inv, nullptr,
+                                                           std::string(raw_inv->method));
             ctx->core->outstanding.insert(raw_inv, st);
         })) {
         raw_inv->complete(raw_inv, logos_result_t{LOGOS_ERR_MODULE, nullptr, nullptr, 0}, nullptr, 0,
@@ -1743,6 +1826,7 @@ inline void async_submit(logos_module_context_t* module, logos_provider_invocati
     const bool ok = catch_all([&] { route_fn(*ctx, st, bare, bytes_view(raw_inv->params_cbor, raw_inv->params_cbor_len)); });
     if (!ok) {
         const detail::PanicText reason(bare);
+        st->panicked.store(true, std::memory_order_release);
         ctx->core->mark_failed_and_report(bare, /*deferred=*/false);
         st->complete_err(Failure(ErrorCode::Module, std::string(reason.view())));
     }

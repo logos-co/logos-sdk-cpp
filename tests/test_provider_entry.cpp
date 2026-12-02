@@ -423,6 +423,135 @@ TEST(entry_confined_failure_answers_queued_sync_call) {
     inst->destroy();
     CHECK_EQ(inst->host.reports.load(), 1);
 }
+
+// A deferred invocation whose handler is suspended: the resume would never run [G612].
+TEST(entry_confined_failure_answers_suspended_async_invocation) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    FakeInvocation inv("hold");
+    submit(inst, inv, &hold);
+    CHECK(g_shared->started.wait());
+    auto started = std::make_shared<Gate>();
+    auto go = std::make_shared<Gate>();
+    post_failure(inst.ctx(), started, go);
+    go->set();
+    CHECK(inv.released.wait());
+    CHECK_EQ(inv.code.load(), static_cast<int>(LOGOS_ERR_MODULE));
+    CHECK_EQ(inv.message, std::string(kFailedInstanceText));
+    inst.destroy();
+    CHECK_EQ(inv.completions.load(), 1);
+    CHECK_EQ(inv.releases.load(), 1);
+    CHECK_EQ(inst.host.reports.load(), 1);
+    g_shared.reset();
+}
+
+// The same handler reached through the synchronous entries.
+TEST(entry_confined_failure_answers_suspended_sync_bridge) {
+    g_shared = std::make_shared<Shared>();
+    auto inst = std::make_unique<Instance>(/*confined=*/true);
+    Ctx& ctx = inst->ctx();
+    Call call([&ctx] {
+        auto r = provider::sync_call_async_handler<Reason, Reason>(ctx, "hold", Reason{}, &hold);
+        return r ? ok_result() : failure_result(std::move(r).error());
+    });
+    CHECK(g_shared->started.wait());
+    auto started = std::make_shared<Gate>();
+    auto go = std::make_shared<Gate>();
+    post_failure(ctx, started, go);
+    go->set();
+    const bool answered = call.join();
+    CHECK(answered);
+    if (!answered) {
+        (void)inst.release();
+        return;
+    }
+    CHECK(call.result->code == LOGOS_ERR_MODULE);
+    CHECK_EQ(*call.message, std::string(kFailedInstanceText));
+    inst->destroy();
+    g_shared.reset();
+}
+
+Task<Result<Reason>> lane_throws(Base&, Invocation inv, Reason) {
+    co_return co_await run_on_lane<Reason>(g_shared->lane, std::move(inv), "lane_throws",
+                                           [](Invocation&) -> Result<Reason> { throw std::runtime_error("SECRET"); });
+}
+
+// A lane job that throws fails its own call, named, though its cell can no longer resume it.
+TEST(entry_confined_lane_panic_answers_its_own_call) {
+    g_shared = std::make_shared<Shared>();
+    auto inst = std::make_unique<Instance>(/*confined=*/true);
+    g_shared->lane = inst->ctx().services.add_lane(LaneConfig{});
+    CHECK(g_shared->lane != nullptr);
+
+    Ctx& ctx = inst->ctx();
+    Call call([&ctx] {
+        auto r = provider::sync_call_async_handler<Reason, Reason>(ctx, "lane_throws", Reason{}, &lane_throws);
+        return r ? ok_result() : failure_result(std::move(r).error());
+    });
+    const bool answered = call.join();
+    CHECK(answered);
+    if (!answered) {
+        (void)inst.release();
+        return;
+    }
+    CHECK(call.result->code == LOGOS_ERR_MODULE);
+    CHECK_EQ(*call.message, std::string("panic in `lane_throws`"));
+    inst->destroy();
+    CHECK_EQ(inst->host.reports.load(), 1);
+    g_shared.reset();
+}
+
+TEST(entry_confined_lane_panic_answers_its_own_async_invocation) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    g_shared->lane = inst.ctx().services.add_lane(LaneConfig{});
+    FakeInvocation inv("lane_throws");
+    submit(inst, inv, &lane_throws);
+    CHECK(inv.released.wait());
+    CHECK_EQ(inv.code.load(), static_cast<int>(LOGOS_ERR_MODULE));
+    CHECK_EQ(inv.message, std::string("panic in `lane_throws`"));
+    inst.destroy();
+    CHECK_EQ(inv.completions.load(), 1);
+    g_shared.reset();
+}
+
+// A lane job that runs until it is cancelled must still see the end of its call, or destroy, which
+// joins it, would wait for it.
+Task<Result<Reason>> lane_polls(Base&, Invocation inv, Reason r) {
+    co_return co_await run_on_lane<Reason>(g_shared->lane, std::move(inv), "lane_polls",
+                                           [r](Invocation& view) -> Result<Reason> {
+                                               g_shared->started.set();
+                                               while (!view.is_cancelled()) std::this_thread::sleep_for(1ms);
+                                               return r;
+                                           });
+}
+
+TEST(entry_confined_failure_cancels_the_running_lane_job) {
+    g_shared = std::make_shared<Shared>();
+    auto inst = std::make_unique<Instance>(/*confined=*/true);
+    g_shared->lane = inst->ctx().services.add_lane(LaneConfig{});
+    FakeInvocation inv("lane_polls");
+    submit(*inst, inv, &lane_polls);
+    CHECK(g_shared->started.wait());
+    auto started = std::make_shared<Gate>();
+    auto go = std::make_shared<Gate>();
+    post_failure(inst->ctx(), started, go);
+    go->set();
+    CHECK(inv.released.wait());
+    Call destroy([&inst] {
+        inst->destroy();
+        return ok_result();
+    });
+    const bool joined = destroy.join();
+    CHECK(joined);
+    if (!joined) {
+        (void)inst.release();
+        return;
+    }
+    CHECK_EQ(inv.late_uses.load(), 0);
+    CHECK_EQ(inv.completions.load(), 1);
+    g_shared.reset();
+}
 #endif
 
 }  // namespace
