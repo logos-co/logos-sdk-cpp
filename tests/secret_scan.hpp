@@ -1,6 +1,7 @@
 // tests/secret_scan.hpp: finds a marked payload's bytes in memory that is being freed (INTERFACE
 // §1.4.1). `test_secret_scan.cpp` replaces the global `new` and `delete`; between `start` and `stop`
-// each freed block is searched for `kSecret`, coroutine frames included.
+// each freed block is searched for `kSecret`, coroutine frames included. The same `new` can be made to
+// fail.
 #ifndef LOGOS_TESTS_SECRET_SCAN_HPP
 #define LOGOS_TESTS_SECRET_SCAN_HPP
 
@@ -22,6 +23,9 @@ inline std::string long_secret() {
 
 void start() noexcept;
 int stop() noexcept;  // the freed blocks that held the secret since `start`
+
+// This thread's `n`th `new` from here throws `std::bad_alloc` (0: none does), in a build with exceptions.
+void fail_new(int n) noexcept;
 
 }  // namespace secret_scan
 

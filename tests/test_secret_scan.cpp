@@ -2,6 +2,8 @@
 #include "check.hpp"
 #include "secret_scan.hpp"
 
+#include <logos/sdk/config.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
@@ -46,7 +48,12 @@ void give(void* p) noexcept {
     std::free(p);
 }
 
-void* take_or_die(std::size_t n) noexcept {
+thread_local int g_fail_new = 0;
+
+void* take_or_die(std::size_t n) {
+#if LOGOS_SDK_EXCEPTIONS
+    if (g_fail_new > 0 && --g_fail_new == 0) throw std::bad_alloc();
+#endif
     void* p = take(n);
     if (p == nullptr) std::abort();
     return p;
@@ -76,6 +83,8 @@ int stop() noexcept {
     g_on.store(false, std::memory_order_release);
     return g_hits.load();
 }
+
+void fail_new(int n) noexcept { g_fail_new = n; }
 
 }  // namespace secret_scan
 

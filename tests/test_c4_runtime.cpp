@@ -1,6 +1,7 @@
 // tests/test_c4_runtime.cpp: C4 unit tests (LazyServiceThread, ModuleThread/Poster G440,
 // ConfinedPublisher G337, Task<T>/TaskTracker S9, Lane R4/R5/P9, ReleaseSet S7, prepared report_failure S4/S10).
 #include "check.hpp"
+#include "secret_scan.hpp"
 
 #include <logos/sdk/provider.hpp>
 #include <logos/sdk/runtime.hpp>
@@ -338,6 +339,23 @@ struct CountRelease final : ReleaseEntry {
     explicit CountRelease(std::atomic<int>* c) : count(c) {}
     void release_now() noexcept override { count->fetch_add(1, std::memory_order_relaxed); }
 };
+
+#if LOGOS_SDK_EXCEPTIONS
+// A lane that cannot start one of its workers is not created, and leaves none of the others running.
+TEST(c4_lane_whose_worker_cannot_start_is_refused) {
+    int refused = 0;
+    bool started = false;
+    for (int n = 1; n < 100 && !started; ++n) {  // each allocation of the start fails in turn
+        Lane lane(LaneConfig{.name = "three", .workers = 3}, nullptr, nullptr, nullptr);
+        secret_scan::fail_new(n);
+        started = lane.start();
+        secret_scan::fail_new(0);
+        if (!started) ++refused;
+    }
+    CHECK(started);
+    CHECK(refused > 3);
+}
+#endif
 
 TEST(c4_release_set_one_releaser_per_entry) {
     ReleaseSet set;

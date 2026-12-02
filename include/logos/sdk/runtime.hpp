@@ -1011,25 +1011,26 @@ private:
             if (cfg.queue_bound == 0) cfg.queue_bound = 1;
         }
 
+        // False when a worker cannot start: the ones that did have then ended, and the lane stays closed.
         bool start() noexcept {
-            std::lock_guard<std::mutex> lock(m);
-            if (started || closed) return started && !closed;
-            auto self = shared_from_this();
-            for (std::size_t i = 0; i < cfg.workers; ++i) {
-#if LOGOS_SDK_EXCEPTIONS
-                try {
-                    workers.emplace_back([self] { self->worker_loop(); });
-                } catch (...) {
-                    closed = true;
-                    work_cv.notify_all();
-                    return false;
+            std::vector<std::thread> idle;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if (started || closed) return started && !closed;
+                auto self = shared_from_this();
+                if (catch_all([&] {
+                        for (std::size_t i = 0; i < cfg.workers; ++i)
+                            workers.emplace_back([self] { self->worker_loop(); });
+                    })) {
+                    started = true;
+                    return true;
                 }
-#else
-                workers.emplace_back([self] { self->worker_loop(); });
-#endif
+                closed = true;
+                idle.swap(workers);
             }
-            started = true;
-            return true;
+            work_cv.notify_all();
+            for (auto& t : idle) t.join();
+            return false;
         }
 
         LaneSubmitStatus submit(std::shared_ptr<LaneJobBase> job) noexcept {

@@ -120,6 +120,7 @@ artifacts, and `logos-module-check` does not run on them.
 
 ### Blocking Lanes
 Create named worker pools with `services.add_lane(LaneConfig{...})`:
+- `add_lane` gives null when a worker cannot start, and after destroy has closed the lanes: check it.
 - Configure `workers`, `queue_bound`, `full_policy` (`FullQueuePolicy::Wait` or `Refuse`), and
   `destroy_policy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception under
   process isolation).
