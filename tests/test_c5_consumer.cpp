@@ -1518,6 +1518,111 @@ struct RcConsumer {
 
 const std::uint8_t kEmptyMap[1] = {0xa0};
 
+// [SPEC INTERFACE l.2043] A call is not released from its own completion callback, whatever asks for it
+// there: its route's release, its route set's, or the callback itself when it holds the last of them.
+TEST(c5_route_release_inside_a_completion_is_handed_off) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    auto prep = c.route->prepare_raw("m", kEmptyMap, std::nullopt,
+                                     [&](Result<std::vector<std::uint8_t>>) { c.route->release(); });
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+    c.complete(*c.rstate.calls.front());
+    CHECK(eventually([&] { return c.rstate.release_count.load() == 1; }));
+}
+
+TEST(c5_route_set_close_inside_a_completion_is_handed_off) {
+    for (const bool runtime_control : {false, true}) {
+        RcConsumer c;
+        CHECK(c.route.has_value());
+        const auto close = [&](Result<std::vector<std::uint8_t>>) { c.routes->close(); };
+        auto prep = runtime_control ? c.routes->prepare_rc_raw("m", kEmptyMap, std::nullopt, close)
+                                    : c.route->prepare_raw("m", kEmptyMap, std::nullopt, close);
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        auto call = runtime_control ? c.rc.calls.calls.front() : c.rstate.calls.front();
+        std::thread([&] { call->fire_complete(LOGOS_OK, kEmptyMap); }).join();
+        CHECK(eventually([&] { return call->release_count.load() == 1 && c.rstate.release_count.load() == 1; }));
+        CHECK(!call->release_on_complete_thread.load());
+    }
+}
+
+TEST(c5_completion_that_holds_the_last_reference_releases_nothing_there) {
+    for (const bool route_set : {false, true}) {
+        RcConsumer c;
+        CHECK(c.route.has_value());
+        auto held = std::make_shared<std::optional<PreparedCall>>();
+        auto prep = c.route->prepare_raw(
+            "m", kEmptyMap, std::nullopt,
+            [held, routes = route_set ? c.routes : nullptr](Result<std::vector<std::uint8_t>>) {});
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        if (route_set)
+            c.routes.reset();
+        else
+            *held = std::move(*prep);
+        held.reset();  // the callback's copy is the last one
+        c.complete(*c.rstate.calls.front());
+    }
+}
+
+// A completion inside another one's: both calls are in their own callbacks.
+TEST(c5_completion_inside_a_completion_releases_neither_there) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    std::optional<PreparedCall> outer;
+    std::optional<PreparedCall> inner;
+    auto prep = c.route->prepare_raw("outer", kEmptyMap, std::nullopt,
+                                     [&](Result<std::vector<std::uint8_t>>) { (void)inner->submit(); });
+    CHECK(prep.has_value());
+    outer = std::move(*prep);
+    c.rstate.next_complete_inline = true;
+    auto prep2 = c.route->prepare_raw("inner", kEmptyMap, std::nullopt,
+                                      [&](Result<std::vector<std::uint8_t>>) { outer.reset(); });
+    CHECK(prep2.has_value());
+    inner = std::move(*prep2);
+    CHECK(outer->submit().has_value());
+    c.complete(*c.rstate.calls.front());
+}
+
+// [SPEC INTERFACE l.1468, l.1480] An end callback that holds the last reference, too.
+TEST(c5_end_callback_that_holds_the_last_reference_makes_no_operation) {
+    for (const bool route_end : {false, true}) {
+        LazyServiceThread svc;
+        auto set = std::make_shared<ReleaseSet>();
+        MockRouteState rstate;
+        auto held = std::make_shared<std::optional<Subscription>>();
+        Route self;
+        auto route = Route::from_raw(
+            make_mock_route(rstate), set, &svc, &svc, nullptr,
+            route_end ? EndCallback([held](ErrorCode) {}) : EndCallback(),
+            route_end ? SubEndCallback()
+                      : SubEndCallback([held, &self](logos_subscription_id_t, ErrorCode) {
+                            self.set_on_subscription_end({});
+                        }));
+        CHECK(route.has_value());
+        self = *route;
+        auto sub = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+        CHECK(sub.has_value());
+        *held = std::move(*sub);
+        held.reset();
+        std::thread::id tid;
+        std::thread([&] {
+            tid = std::this_thread::get_id();
+            if (route_end)
+                rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+            else
+                rstate.fire_sub_end(99, LOGOS_ERR_MODULE);
+        }).join();
+        CHECK_EQ(rstate.ops_on_thread(tid), 0);
+        CHECK(eventually([&] { return rstate.unsub_count.load() == 1; }));
+        self = Route();
+        route->release();
+        set->sweep_all();
+        svc.close();
+    }
+}
+
 // The checks above and the handler rules go by identifier, so it is one of the library's, not of an
 // instance's: a callback of one instance uses what is another's.
 TEST(c5_identifiers_are_not_shared_by_two_instances) {

@@ -2,8 +2,9 @@
 // `PreparedCall`, and C++20 coroutine `AsyncCall<Resp>` (stepSDK-plan.md §3.5, §4.2, §4.3).
 //
 // Enforces all INTERFACE §2.9 / §3.5 consumer invariants:
-// - Release Case 1 (IF l.2043): destroying/releasing a `PreparedCall` inside its own completion
-//   callback hands off `vtable->release` to the service thread (never inline).
+// - Release Case 1 (IF l.2043): destroying/releasing a `PreparedCall`, or releasing its route or closing
+//   its route set, inside its own completion callback hands off `vtable->release` to the service thread
+//   (never inline).
 // - Release Case 2: discarding an un-awaited `AsyncCall<Resp>` wipes any marked response bytes.
 // - Release Case 3 (IF l.2005): unreleased/forgotten calls, subscriptions, and routes stay in the
 //   instance's `ReleaseSet` and are swept in phase order (calls -> subscriptions -> routes) at
@@ -436,6 +437,7 @@ private:
 
 struct ConsumerCallBox {
     std::uint64_t call_id = 0;
+    std::uint64_t route_id = 0;  // 0: a Runtime Control call
     CompletionCallback on_done;
     InstanceCore* core = nullptr;
     bool sensitive = false;
@@ -452,7 +454,7 @@ struct ConsumerCallBox {
 
     // [SPEC INTERFACE §2.9.2, l.2043] Completion trampoline: copies response bytes, releases the
     // runtime's response owner immediately, marks this thread as inside `call_id`'s completion so
-    // any re-entrant `PreparedCall::release()` hands off to the service thread (Case 1), and
+    // any re-entrant release of the call hands off to the service thread (Case 1), and
     // catches any exception thrown by the user callback.
     static void on_complete(void* user_data, logos_result_t result, const std::uint8_t* response_cbor,
                             std::size_t response_cbor_len, logos_response_owner_t owner) noexcept {
@@ -460,6 +462,8 @@ struct ConsumerCallBox {
         ResponseOwner guard_owner(owner);
         auto* box = static_cast<ConsumerCallBox*>(user_data);
         if (box == nullptr) return;
+        // Outlives the callback, which may hold the last reference to the call, the route or the route set.
+        const ActiveCompletionGuard comp_guard(box->call_id, box->route_id);
         if (box->completed.exchange(true, std::memory_order_acq_rel)) return;
 
         Result<std::vector<std::uint8_t>> outcome = unexpected(Failure(ErrorCode::Module));
@@ -484,18 +488,20 @@ struct ConsumerCallBox {
         if (!cb) return;
         if (box->callbacks) {
             ModuleCallbacks::post(box->callbacks, [core = box->core, id = box->call_id, cb = std::move(cb),
-                                                   out = std::move(out)]() mutable { run(core, id, cb, out); });
+                                                   out = std::move(out)]() mutable {
+                const ActiveCompletionGuard posted(id, 0);
+                run(core, cb, out);
+            });
             return;
         }
-        run(box->core, box->call_id, cb, out);
+        run(box->core, cb, out);
     }
 
-    static void run(InstanceCore* core, std::uint64_t call_id, CompletionCallback& cb, RawCallOutcome& out) noexcept {
+    static void run(InstanceCore* core, CompletionCallback& cb, RawCallOutcome& out) noexcept {
         if (instance_failed(core)) {
             if (!cb.answers_waiter()) return;
             out = RawCallOutcome(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))), false);
         }
-        const ActiveCompletionGuard comp_guard(call_id);
         if (!catch_all([&] { cb(std::move(out.result)); })) {
             if (core != nullptr) core->mark_failed_and_report("async_completion", /*deferred=*/true);
         }
@@ -1025,6 +1031,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         const GuardedScope guarded;
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
+        const OnHandleGuard on_runtime_thread(self->route_id);  // to the end of what the callback held
         const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
         EndCallback cb;
         {
@@ -1063,6 +1070,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         const GuardedScope guarded;
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
+        const OnHandleGuard on_runtime_thread(self->route_id);  // as above
         const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
         std::shared_ptr<SubShared> sub;
         {
@@ -1518,12 +1526,12 @@ public:
     }
 
     // Explicitly releases the route handle (and any calls/subscriptions on it).
-    // If called inside this route's own handler/end callback (IF l.1938-1940), defers release
-    // onto the service/handoff thread rather than deadlocking.
+    // If called inside this route's own handler/end callback (IF l.1938-1940) or the completion of a call
+    // on it (IF l.2043), defers release onto the service/handoff thread rather than deadlocking.
     void release() const noexcept {
         if (!shared_ || !shared_->release_set) return;
         const std::uint64_t eid = shared_->release_entry_id;
-        if (detail::is_in_route_handler(shared_->route_id)) {
+        if (detail::is_in_route_handler(shared_->route_id) || detail::is_in_completion_on(shared_->route_id)) {
             Executor* ex = shared_->effective_handoff_exec();
             if (ex != nullptr) {
                 (void)ex->post(Closure([s = shared_->release_set, eid] { s->release_one(eid); }));
@@ -1597,6 +1605,7 @@ public:
         const std::uint64_t call_id = shared_->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
+        box->route_id = shared_->route_id;
         box->on_done = std::move(on_done);
         box->core = shared_->core;
         box->callbacks = detail::ModuleCallbacks::for_core(shared_->core);
@@ -1836,7 +1845,8 @@ public:
     explicit operator bool() const noexcept { return state_ != nullptr && state_->rc != nullptr; }
 
     // Releases all prepared calls, subscriptions, and routes opened through this `RouteSet`
-    // in strict phase order (calls -> subscriptions -> routes).
+    // in strict phase order (calls -> subscriptions -> routes). A call whose completion this is, and the
+    // route of one, are handed off (IF l.2043).
     void close() noexcept {
         if (!state_) return;
         std::vector<std::uint64_t> cids;
@@ -1846,8 +1856,12 @@ public:
             cids.swap(state_->rc_call_ids);
             rs.swap(state_->routes);
         }
-        if (state_->release_set) {
-            for (std::uint64_t cid : cids) state_->release_set->release_one(cid);
+        for (std::uint64_t cid : cids) {
+            if (!detail::is_in_completion_of(cid)) {
+                state_->release_set->release_one(cid);
+            } else if (Executor* ex = state_->effective_handoff_exec()) {
+                (void)ex->post(Closure([s = state_->release_set, cid] { s->release_one(cid); }));
+            }
         }
         for (const auto& r : rs) r.release();
     }

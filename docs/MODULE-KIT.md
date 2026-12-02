@@ -188,6 +188,9 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
   blocking call holds the route until it returns. Use another route for calls that must run at once. In
   one of the route's end callbacks, calls are refused `NOT_READY`, and `release()` and `unsubscribe()`
   are done later on the service thread.
+- A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
+  route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
+  service thread.
 - `PreparedCall` and `AsyncCall<Resp>` enforce all four INTERFACE §2.9.1 release cases (Case 1
   completion-thread release hand-off, Case 2 wipe on discard, Case 3 phased sweep at destroy step 4,
   Case 4 `in_op` synchronization with active `submit`/`cancel`).

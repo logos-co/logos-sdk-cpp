@@ -53,7 +53,6 @@ using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 namespace detail {
 
 inline thread_local bool g_on_module_thread = false;
-inline thread_local std::uint64_t g_active_completion_call_id = 0;
 inline thread_local bool g_in_rc_end_callback = false;
 inline thread_local std::uint64_t g_active_route_id = 0;
 inline thread_local std::uint64_t g_active_sub_id = 0;
@@ -66,12 +65,19 @@ struct ModuleThreadFlagGuard {
     ModuleThreadFlagGuard& operator=(const ModuleThreadFlagGuard&) = delete;
 };
 
+// [SPEC INTERFACE l.2043] This thread is in a prepared call's completion, up to the end of what its callback
+// held. Nothing releases the call from here: not its own handle, not its route's release, not its route
+// set's. Completions may nest; the chain is the thread's stack.
 struct ActiveCompletionGuard {
-    std::uint64_t prev;
-    explicit ActiveCompletionGuard(std::uint64_t id) noexcept : prev(g_active_completion_call_id) {
-        g_active_completion_call_id = id;
+    static inline thread_local const ActiveCompletionGuard* top = nullptr;
+    const ActiveCompletionGuard* prev;
+    std::uint64_t call_id;
+    std::uint64_t route_id;  // 0: a Runtime Control call, or a callback posted to the module thread
+    ActiveCompletionGuard(std::uint64_t call, std::uint64_t route) noexcept
+        : prev(top), call_id(call), route_id(route) {
+        top = this;
     }
-    ~ActiveCompletionGuard() { g_active_completion_call_id = prev; }
+    ~ActiveCompletionGuard() { top = prev; }
     ActiveCompletionGuard(const ActiveCompletionGuard&) = delete;
     ActiveCompletionGuard& operator=(const ActiveCompletionGuard&) = delete;
 };
@@ -122,8 +128,18 @@ inline bool is_on_handle(std::uint64_t id) noexcept {
     return false;
 }
 
-inline bool is_in_completion_of(std::uint64_t id) noexcept {
-    return id != 0 && g_active_completion_call_id == id;
+inline bool is_in_completion_of(std::uint64_t call_id) noexcept {
+    for (const ActiveCompletionGuard* g = ActiveCompletionGuard::top; g != nullptr; g = g->prev) {
+        if (call_id != 0 && g->call_id == call_id) return true;
+    }
+    return false;
+}
+
+inline bool is_in_completion_on(std::uint64_t route_id) noexcept {
+    for (const ActiveCompletionGuard* g = ActiveCompletionGuard::top; g != nullptr; g = g->prev) {
+        if (route_id != 0 && g->route_id == route_id) return true;
+    }
+    return false;
 }
 
 inline bool is_in_rc_end_callback() noexcept { return g_in_rc_end_callback; }
