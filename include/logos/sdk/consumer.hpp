@@ -801,7 +801,11 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     Executor* resume_exec = nullptr;
     InstanceCore* core = nullptr;
 
+    // [SPEC INTERFACE l.1934-1935, G339] Held through each operation on the handle, its release and the
+    // use of a response included, so the operations on one route are serialized; routes do not share it.
+    // The handler check comes before it, and end callbacks never take it.
     std::mutex handle_mu;
+    bool closing = false;  // the release has begun: no new call or subscription
     bool released = false;
 
     std::mutex end_mu;
@@ -826,15 +830,21 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         return handoff_exec;
     }
 
+    // One operation on the handle, on this thread.
+    class Operation {
+    public:
+        explicit Operation(RouteShared& r) : lock_(r.handle_mu), on_(r.route_id) {}
+
+    private:
+        std::lock_guard<std::mutex> lock_;
+        OnHandleGuard on_;
+    };
+
     Result<void> raw_unsubscribe(logos_subscription_id_t sid) noexcept {
-        logos_route_handle_t h{};
-        {
-            std::lock_guard<std::mutex> lock(handle_mu);
-            if (released || handle.vtable == nullptr) return {};
-            h = handle;
-        }
+        const Operation op(*this);
+        if (released || handle.vtable == nullptr) return {};
         logos_result_t r{LOGOS_OK, nullptr, nullptr, 0};
-        catch_all([&] { r = h.vtable->unsubscribe(&h, sid); });
+        catch_all([&] { r = handle.vtable->unsubscribe(&handle, sid); });
         {
             std::lock_guard<std::mutex> lock(subs_mu);
             auto it = subs_by_id.find(sid);
@@ -847,6 +857,10 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     }
 
     void close_children_and_release_handle() noexcept {
+        {
+            const Operation op(*this);
+            closing = true;
+        }
         // 1. Release any prepared calls opened on this route.
         std::vector<std::uint64_t> cids;
         {
@@ -878,16 +892,14 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
 
         // 3. Release the route handle itself.
-        logos_route_handle_t h{};
         {
-            std::lock_guard<std::mutex> lock(handle_mu);
+            const Operation op(*this);
             if (released) return;
             released = true;
-            h = handle;
+            if (handle.vtable != nullptr && handle.vtable->release != nullptr) {
+                catch_all([&] { handle.vtable->release(&handle); });
+            }
             handle = logos_route_handle_t{};
-        }
-        if (h.vtable != nullptr && h.vtable->release != nullptr) {
-            catch_all([&] { h.vtable->release(&h); });
         }
 
         // 4. Now that `vtable->release` has returned, no more runtime callbacks can fire on this
@@ -922,6 +934,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         if (cb) {
             const ActiveRouteHandlerGuard rg(self->route_id);
+            const OnHandleGuard on(self->route_id);
             if (!catch_all([&] { cb(ec); })) {
                 if (self->core != nullptr) self->core->mark_failed_and_report("route_end", /*deferred=*/true);
             }
@@ -952,6 +965,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         if (cb) {
             const ActiveRouteHandlerGuard rg(self->route_id);
             const ActiveSubHandlerGuard sg(sub_id);
+            const OnHandleGuard on(self->route_id);
             if (!catch_all([&] { cb(sub_id, ec); })) {
                 if (self->core != nullptr) {
                     self->core->mark_failed_and_report("subscription_end", /*deferred=*/true);
@@ -1203,9 +1217,20 @@ public:
     logos_subscription_id_t id() const noexcept { return shared_ ? shared_->id() : 0u; }
     explicit operator bool() const noexcept { return shared_ != nullptr; }
 
+    // Inside an end callback or an operation of its own route the unsubscription is made later, on the
+    // service thread (IF l.1468), and reports OK here.
     Result<void> unsubscribe() noexcept {
         auto s = std::move(shared_);
         if (!s) return {};
+        if (detail::is_on_handle(s->route_id) && s->release_set && s->release_entry_id != 0) {
+            auto route = s->route_weak.lock();
+            Executor* ex = route ? route->effective_handoff_exec() : nullptr;
+            // Refused (teardown): the entry stays in the release set for destroy step 4.
+            if (ex != nullptr) {
+                (void)ex->post(Closure([set = s->release_set, eid = s->release_entry_id] { set->release_one(eid); }));
+            }
+            return {};
+        }
         auto res = s->unsubscribe_and_stop();
         if (s->release_set && s->release_entry_id != 0) {
             s->release_set->release_one(s->release_entry_id);
@@ -1252,6 +1277,7 @@ public:
         // Register route end and subscription end observers on the materialized route handle.
         logos_result_t oe{LOGOS_OK, nullptr, nullptr, 0};
         catch_all([&] {
+            const detail::RouteShared::Operation op(*shared);
             oe = shared->handle.vtable->observe_end(&shared->handle, &detail::RouteShared::route_end_trampoline,
                                                     shared.get());
         });
@@ -1262,6 +1288,7 @@ public:
 
         logos_result_t ose{LOGOS_OK, nullptr, nullptr, 0};
         catch_all([&] {
+            const detail::RouteShared::Operation op(*shared);
             ose = shared->handle.vtable->observe_subscription_end(
                 &shared->handle, &detail::RouteShared::sub_end_trampoline, shared.get());
         });
@@ -1328,15 +1355,12 @@ public:
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot call route from inside its own handler"));
         }
-        logos_route_handle_t h{};
-        {
-            std::lock_guard<std::mutex> lock(shared_->handle_mu);
-            if (shared_->released || shared_->handle.vtable == nullptr) {
-                return unexpected(Failure(ErrorCode::NotReady, "route already released"));
-            }
-            h = shared_->handle;
-        }
         std::string m(method);
+        const detail::RouteShared::Operation op(*shared_);
+        if (shared_->closing || shared_->handle.vtable == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "route already released"));
+        }
+        logos_route_handle_t& h = shared_->handle;
         std::uint8_t* out_ptr = nullptr;
         std::size_t out_len = 0;
         const logos_result_t r = h.vtable->call(&h, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
@@ -1383,14 +1407,6 @@ public:
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot prepare call from inside route's own handler"));
         }
-        logos_route_handle_t h{};
-        {
-            std::lock_guard<std::mutex> lock(shared_->handle_mu);
-            if (shared_->released || shared_->handle.vtable == nullptr) {
-                return unexpected(Failure(ErrorCode::NotReady, "route already released"));
-            }
-            h = shared_->handle;
-        }
         const std::uint64_t call_id = shared_->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
@@ -1417,9 +1433,18 @@ public:
         shared_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
 
         std::string m(method);
-        const logos_result_t pr =
-            h.vtable->prepare_call(&h, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call);
-        auto st = abi_check::read_status(pr);
+        Result<void> st = unexpected(Failure(ErrorCode::NotReady, "route already released"));
+        {
+            const detail::RouteShared::Operation op(*shared_);
+            if (!shared_->closing && shared_->handle.vtable != nullptr) {
+                logos_route_handle_t& h = shared_->handle;
+                st = abi_check::read_status(h.vtable->prepare_call(&h, m.c_str(), params_cbor.data(),
+                                                                   params_cbor.size(), &opts, &cbs, &entry->call));
+                // Under the lock, so the route's release finds the call (IF l.2005).
+                std::lock_guard<std::mutex> lock(shared_->subs_mu);
+                shared_->call_ids.push_back(call_id);
+            }
+        }
         if (!st) {
             entry->call = logos_async_call_t{};
             entry->leave_op();
@@ -1433,10 +1458,6 @@ public:
             return unexpected(std::move(chk).error());
         }
         entry->leave_op();
-        {
-            std::lock_guard<std::mutex> lock(shared_->subs_mu);
-            shared_->call_ids.push_back(call_id);
-        }
         return PreparedCall(shared_->release_set, shared_->effective_handoff_exec(), call_id, std::move(entry));
     }
 
@@ -1497,15 +1518,6 @@ public:
             return unexpected(Failure(ErrorCode::NotReady, "cannot subscribe from inside route's own handler"));
         }
         if (delivery_bound == 0) delivery_bound = 1;
-        logos_route_handle_t h{};
-        {
-            std::lock_guard<std::mutex> lock(shared_->handle_mu);
-            if (shared_->released || shared_->handle.vtable == nullptr) {
-                return unexpected(Failure(ErrorCode::NotReady, "route already released"));
-            }
-            h = shared_->handle;
-        }
-
         auto sub = std::make_shared<detail::SubShared>();
         sub->route_id = shared_->route_id;
         sub->route_weak = shared_;
@@ -1521,28 +1533,35 @@ public:
 
         std::string ev(event_name);
         logos_subscription_id_t sid = 0;
-        const logos_result_t r =
-            h.vtable->subscribe(&h, ev.c_str(), &detail::SubShared::event_trampoline, sub.get(), &sid);
-        auto st = abi_check::read_status(r);
+        Result<void> st = unexpected(Failure(ErrorCode::NotReady, "route already released"));
+        std::optional<ErrorCode> early_end;
+        {
+            const detail::RouteShared::Operation op(*shared_);
+            if (!shared_->closing && shared_->handle.vtable != nullptr) {
+                logos_route_handle_t& h = shared_->handle;
+                st = abi_check::read_status(
+                    h.vtable->subscribe(&h, ev.c_str(), &detail::SubShared::event_trampoline, sub.get(), &sid));
+            }
+            if (st && sid != 0) {
+                // Under the lock, so the route's release finds the subscription.
+                sub->sub_id.store(sid, std::memory_order_release);
+                sub->release_entry_id = shared_->release_set->alloc_id();
+                shared_->release_set->insert_with_id(sub->release_entry_id,
+                                                     std::make_shared<detail::SubReleaseEntry>(sub),
+                                                     kReleasePhaseSubscription);
+                std::lock_guard<std::mutex> lock(shared_->subs_mu);
+                shared_->subs_by_id.emplace(sid, sub);
+                auto pit = shared_->pending_sub_ends.find(sid);
+                if (pit != shared_->pending_sub_ends.end()) {
+                    early_end = pit->second;
+                    shared_->pending_sub_ends.erase(pit);
+                }
+            }
+        }
         if (!st || sid == 0) {
             (void)sub->unsubscribe_and_stop();
             if (!st) return unexpected(std::move(st).error());
             return unexpected(module_error("subscribe returned zero subscription id"));
-        }
-
-        sub->sub_id.store(sid, std::memory_order_release);
-        sub->release_entry_id = shared_->release_set->alloc_id();
-        shared_->release_set->insert_with_id(sub->release_entry_id, std::make_shared<detail::SubReleaseEntry>(sub),
-                                             kReleasePhaseSubscription);
-        std::optional<ErrorCode> early_end;
-        {
-            std::lock_guard<std::mutex> lock(shared_->subs_mu);
-            shared_->subs_by_id.emplace(sid, sub);
-            auto pit = shared_->pending_sub_ends.find(sid);
-            if (pit != shared_->pending_sub_ends.end()) {
-                early_end = pit->second;
-                shared_->pending_sub_ends.erase(pit);
-            }
         }
         if (early_end.has_value()) sub->signal_runtime_end(*early_end);
         return Subscription(std::move(sub));

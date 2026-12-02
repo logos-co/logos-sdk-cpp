@@ -102,13 +102,35 @@ struct ActiveSubHandlerGuard {
     ActiveSubHandlerGuard& operator=(const ActiveSubHandlerGuard&) = delete;
 };
 
+// [SPEC INTERFACE l.1467-1468, l.1934-1939] This thread is inside an operation on a route's handle or one of
+// its end callbacks, which may nest; the chain is the thread's stack. An operation on that handle from
+// here is refused or handed off: the thread may hold the handle's operation lock.
+struct OnHandleGuard {
+    static inline thread_local const OnHandleGuard* top = nullptr;
+    const OnHandleGuard* prev;
+    std::uint64_t id;
+    explicit OnHandleGuard(std::uint64_t route_id) noexcept : prev(top), id(route_id) { top = this; }
+    ~OnHandleGuard() { top = prev; }
+    OnHandleGuard(const OnHandleGuard&) = delete;
+    OnHandleGuard& operator=(const OnHandleGuard&) = delete;
+};
+
+inline bool is_on_handle(std::uint64_t id) noexcept {
+    for (const OnHandleGuard* g = OnHandleGuard::top; g != nullptr; g = g->prev) {
+        if (g->id == id) return true;
+    }
+    return false;
+}
+
 inline bool is_in_completion_of(std::uint64_t id) noexcept {
     return id != 0 && g_active_completion_call_id == id;
 }
 
 inline bool is_in_rc_end_callback() noexcept { return g_in_rc_end_callback; }
 
-inline bool is_in_route_handler(std::uint64_t id) noexcept { return id != 0 && g_active_route_id == id; }
+inline bool is_in_route_handler(std::uint64_t id) noexcept {
+    return id != 0 && (g_active_route_id == id || is_on_handle(id));
+}
 
 inline bool is_in_sub_handler(std::uint64_t id) noexcept { return id != 0 && g_active_sub_id == id; }
 

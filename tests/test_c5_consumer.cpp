@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -146,6 +147,25 @@ struct MockRouteState {
     std::mutex* order_mu = nullptr;
     std::vector<std::string>* order_log = nullptr;
 
+    // The handle's use (IF l.1934): operations that met another one, or a released handle, and
+    // operations on a thread that is in one of the handle's end callbacks.
+    std::atomic<int> in_op{0};
+    std::atomic<int> overlaps{0};
+    std::atomic<int> uses_after_release{0};
+    std::atomic<std::thread::id> end_callback_tid{};
+    std::atomic<int> ops_in_end_callback{0};
+    std::function<void()> on_call;
+
+    struct Op {
+        MockRouteState& st;
+        explicit Op(MockRouteState& s) : st(s) {
+            if (st.in_op.fetch_add(1) > 0) st.overlaps.fetch_add(1);
+            if (st.release_count.load() > 0) st.uses_after_release.fetch_add(1);
+            if (st.end_callback_tid.load() == std::this_thread::get_id()) st.ops_in_end_callback.fetch_add(1);
+        }
+        ~Op() { st.in_op.fetch_sub(1); }
+    };
+
     void push_event(logos_subscription_id_t sid, std::span<const std::uint8_t> bytes) {
         logos_event_handler_t h = nullptr;
         void* ud = nullptr;
@@ -167,7 +187,10 @@ struct MockRouteState {
             cb = end_cb;
             ud = end_ud;
         }
-        if (cb != nullptr) cb(code, ud);
+        if (cb == nullptr) return;
+        end_callback_tid.store(std::this_thread::get_id());
+        cb(code, ud);
+        end_callback_tid.store(std::thread::id{});
     }
 
     void fire_sub_end(logos_subscription_id_t sid, logos_error_code_t code) {
@@ -185,7 +208,9 @@ struct MockRouteState {
 logos_result_t mock_route_call(logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t,
                                std::uint8_t** out_p, std::size_t* out_n) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const MockRouteState::Op op(*st);
     st->call_count.fetch_add(1, std::memory_order_acq_rel);
+    if (st->on_call) st->on_call();
     auto* buf = new std::uint8_t[st->next_resp.size()];
     std::memcpy(buf, st->next_resp.data(), st->next_resp.size());
     *out_p = buf;
@@ -193,11 +218,15 @@ logos_result_t mock_route_call(logos_route_handle_t* r, const char*, const std::
     return ok_result();
 }
 
-void mock_route_release_resp(logos_route_handle_t*, std::uint8_t* p, std::size_t) { delete[] p; }
+void mock_route_release_resp(logos_route_handle_t* r, std::uint8_t* p, std::size_t) {
+    const MockRouteState::Op op(*static_cast<MockRouteState*>(r->state));
+    delete[] p;
+}
 
 logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
                                     logos_subscription_id_t* out_id) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const MockRouteState::Op op(*st);
     std::lock_guard<std::mutex> lock(st->mu);
     const logos_subscription_id_t id = st->next_sub++;
     st->subs.emplace(id, std::make_pair(h, ud));
@@ -207,6 +236,7 @@ logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_
 
 logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t sid) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const MockRouteState::Op op(*st);
     st->unsub_count.fetch_add(1, std::memory_order_acq_rel);
     if (st->order_mu != nullptr && st->order_log != nullptr) {
         std::lock_guard<std::mutex> lock(*st->order_mu);
@@ -219,6 +249,7 @@ logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscriptio
 
 void mock_route_release(logos_route_handle_t* r) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const MockRouteState::Op op(*st);
     st->release_count.fetch_add(1, std::memory_order_acq_rel);
     if (st->order_mu != nullptr && st->order_log != nullptr) {
         std::lock_guard<std::mutex> lock(*st->order_mu);
@@ -235,6 +266,7 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
                                        const logos_async_options_t*, const logos_async_callbacks_t* cbs,
                                        logos_async_call_t* out_call) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const MockRouteState::Op op(*st);
     auto cs = std::make_shared<MockAsyncCallState>();
     cs->complete = cbs->complete;
     cs->user_data = cbs->user_data;
@@ -646,6 +678,133 @@ TEST(c5_subscription_self_unsubscribe_in_handler_no_deadlock) {
 }
 
 // --- Handler rules (§3.3 confined thread refusal & IF l.1934-1940 route handler rule) ------------
+
+// [SPEC INTERFACE l.1934] The caller serializes the operations on one handle, its release included;
+// operations through distinct handles run concurrently.
+TEST(c5_operations_on_one_route_are_serialized) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState one;
+    auto route = Route::from_raw(make_mock_route(one), set, &svc, &svc);
+    CHECK(route.has_value());
+    one.on_call = [] { std::this_thread::sleep_for(std::chrono::milliseconds(60)); };
+    const std::uint8_t empty_map[1] = {0xa0};
+
+    std::atomic<bool> calling{false};
+    std::atomic<bool> call_ok{false};
+    std::thread caller([&] {
+        calling.store(true);
+        call_ok.store(route->call_raw("m", empty_map).has_value());
+    });
+    while (!calling.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));  // the call is in progress
+    std::thread second([&] { (void)route->call_raw("m", empty_map); });
+    auto sub = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(sub.has_value());
+    CHECK(sub->unsubscribe().has_value());
+    auto prep = route->prepare_raw("m", empty_map, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(prep.has_value());
+    prep->release();
+    caller.join();
+    second.join();
+    CHECK(call_ok.load());
+    CHECK_EQ(one.overlaps.load(), 0);
+
+    // A release during a call waits for it; a later operation is refused.
+    calling.store(false);
+    std::thread last([&] {
+        calling.store(true);
+        (void)route->call_raw("m", empty_map);
+    });
+    while (!calling.load()) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    route->release();
+    last.join();
+    CHECK_EQ(one.overlaps.load(), 0);
+    CHECK_EQ(one.uses_after_release.load(), 0);
+    CHECK_EQ(one.release_count.load(), 1);
+    auto late = route->call_raw("m", empty_map);
+    CHECK(!late && late.error().code == ErrorCode::NotReady);
+    set->sweep_all();
+    svc.close();
+}
+
+TEST(c5_operations_on_two_routes_run_concurrently) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState a;
+    MockRouteState b;
+    auto ra = Route::from_raw(make_mock_route(a), set, &svc, &svc);
+    auto rb = Route::from_raw(make_mock_route(b), set, &svc, &svc);
+    CHECK(ra.has_value() && rb.has_value());
+    std::mutex mu;
+    std::condition_variable cv;
+    int inside = 0;
+    std::atomic<int> met{0};
+    auto meet = [&] {
+        std::unique_lock<std::mutex> lock(mu);
+        ++inside;
+        cv.notify_all();
+        if (cv.wait_for(lock, std::chrono::seconds(5), [&] { return inside == 2; })) met.fetch_add(1);
+    };
+    a.on_call = meet;
+    b.on_call = meet;
+    const std::uint8_t empty_map[1] = {0xa0};
+    std::atomic<int> ok{0};
+    std::thread ta([&] { ok.fetch_add(ra->call_raw("m", empty_map).has_value() ? 1 : 0); });
+    std::thread tb([&] { ok.fetch_add(rb->call_raw("m", empty_map).has_value() ? 1 : 0); });
+    ta.join();
+    tb.join();
+    CHECK_EQ(met.load(), 2);
+    CHECK_EQ(ok.load(), 2);
+    set->sweep_all();
+    svc.close();
+}
+
+// [SPEC INTERFACE l.1467-1468] An end callback may run on a thread that is inside an operation on the
+// handle. What it asks of the handle is refused, or done later on the service thread.
+TEST(c5_end_callback_inside_a_call_makes_no_operation) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto holder = std::make_shared<std::optional<Subscription>>();
+    auto route_ref = std::make_shared<std::optional<Route>>();
+    std::atomic<bool> ended{false};
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc, nullptr, [&](ErrorCode) {
+        auto r = (*route_ref)->call_raw("m", empty_map);
+        CHECK(!r && r.error().code == ErrorCode::NotReady);
+        CHECK((*holder)->unsubscribe().has_value());
+        ended.store(true);
+    });
+    CHECK(route.has_value());
+    route_ref->emplace(*route);
+    auto sub = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(sub.has_value());
+    holder->emplace(std::move(*sub));
+    rstate.on_call = [&] { rstate.fire_route_end(LOGOS_ERR_NOT_READY); };
+
+    std::atomic<bool> returned{false};
+    std::thread caller([&] {
+        (void)route->call_raw("m", empty_map);
+        returned.store(true);
+    });
+    for (int i = 0; i < 500 && !returned.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(returned.load());
+    if (!returned.load()) std::abort();  // the call holds everything below
+    caller.join();
+    CHECK(ended.load());
+    CHECK_EQ(rstate.ops_in_end_callback.load(), 0);
+    for (int i = 0; i < 500 && rstate.unsub_count.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK_EQ(rstate.unsub_count.load(), 1);
+    CHECK_EQ(rstate.overlaps.load(), 0);
+    route_ref->reset();
+    route->release();
+    set->sweep_all();
+    svc.close();
+}
 
 TEST(c5_handler_rules_and_confined_sync_refusal) {
     LazyServiceThread svc;
