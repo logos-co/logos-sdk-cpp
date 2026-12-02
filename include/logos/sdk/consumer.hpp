@@ -101,7 +101,7 @@ inline Result<void> check_async_call(const logos_async_call_t* c) {
 
 }  // namespace abi_check
 
-// --- Noexcept type-erased callback wrappers (safe under -fno-exceptions) -------------------------
+// --- Type-erased callback wrappers (they build under -fno-exceptions too) ------------------------
 
 class CompletionCallback {
 public:
@@ -123,14 +123,15 @@ public:
         requires(!std::is_same_v<std::decay_t<F>, CompletionCallback> &&
                  !std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
                  std::is_invocable_v<std::decay_t<F>&, Result<std::vector<std::uint8_t>>>)
-    CompletionCallback(F&& f) noexcept {
+    CompletionCallback(F&& f) noexcept(std::is_nothrow_constructible_v<std::decay_t<F>, F&&>) {
         using Fn = std::decay_t<F>;
         box_ = new (std::nothrow) Model<Fn>(std::forward<F>(f));
     }
 
     explicit operator bool() const noexcept { return box_ != nullptr; }
 
-    void operator()(Result<std::vector<std::uint8_t>> r) noexcept {
+    // Throws what the callback throws: the completion trampoline catches it (G611).
+    void operator()(Result<std::vector<std::uint8_t>> r) {
         if (box_ != nullptr) box_->call(std::move(r));
     }
 
@@ -169,7 +170,7 @@ public:
         requires(!std::is_same_v<std::decay_t<F>, EventCallback> &&
                  !std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
                  std::is_invocable_v<std::decay_t<F>&, std::vector<std::uint8_t>>)
-    EventCallback(F&& f) noexcept {
+    EventCallback(F&& f) noexcept(std::is_nothrow_constructible_v<std::decay_t<F>, F&&>) {
         using Fn = std::decay_t<F>;
         box_ = new (std::nothrow) Model<Fn>(std::forward<F>(f));
     }

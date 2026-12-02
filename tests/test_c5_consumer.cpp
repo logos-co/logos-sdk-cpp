@@ -28,6 +28,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#if LOGOS_SDK_EXCEPTIONS
+#include <stdexcept>
+#endif
 #include <string>
 #include <thread>
 #include <vector>
@@ -678,6 +681,48 @@ TEST(c5_subscription_self_unsubscribe_in_handler_no_deadlock) {
 }
 
 // --- Handler rules (§3.3 confined thread refusal & IF l.1934-1940 route handler rule) ------------
+
+#if LOGOS_SDK_EXCEPTIONS
+// [G611, MODULE-KIT §5] A completion that throws fails the instance; it does not end the process.
+TEST(c5_throwing_completion_is_caught) {
+    logos_runtime_control_binding_t rc{};  // no vtable: the report goes nowhere
+    logos_module_init_input_t in{};
+    in.runtime_control = &rc;
+    detail::InstanceCore core(in, /*is_confined=*/false);
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), core.release_set, &core.service_thread,
+                                 &core.service_thread, &core);
+    CHECK(route.has_value());
+    rstate.next_complete_inline = true;
+    const std::uint8_t empty_map[1] = {0xa0};
+    auto prep = route->prepare_raw("m", empty_map, std::nullopt, [](Result<std::vector<std::uint8_t>> r) {
+        CHECK(r.has_value());
+        throw std::runtime_error("SECRET");
+    });
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+    CHECK(core.failed.failed());
+    CHECK_EQ(std::string(core.failed.reason()), std::string("panic in `async_completion`"));
+    prep->release();
+    route->release();
+    core.release_set->sweep_all();
+    core.service_thread.close();
+}
+
+// A callback whose copy throws reaches the caller, where the entry's catch is.
+struct ThrowingCopy {
+    ThrowingCopy() = default;
+    ThrowingCopy(const ThrowingCopy&) { throw std::runtime_error("copy"); }
+    void operator()(Result<std::vector<std::uint8_t>>) {}
+    void operator()(std::vector<std::uint8_t>) {}
+};
+
+TEST(c5_callback_whose_copy_throws_is_caught) {
+    const ThrowingCopy fn;
+    CHECK(!catch_all([&] { const CompletionCallback cb(fn); }));
+    CHECK(!catch_all([&] { const EventCallback cb(fn); }));
+}
+#endif
 
 // [SPEC INTERFACE l.1934] The caller serializes the operations on one handle, its release included;
 // operations through distinct handles run concurrently.
