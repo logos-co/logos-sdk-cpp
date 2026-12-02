@@ -26,7 +26,7 @@ Everything is built through Nix (`flake.nix`).
 | `failure.hpp`, `payload.hpp` | failures, their normalization and per-thread diagnostics (INTERFACE §2.7, §5.1); a payload's decode step |
 | `owner.hpp`, `arena.hpp` | response owners, typed responses, dispatch buffers, call arenas (§2.7.1, §2.7.2) |
 | `wipe.hpp` | the wipe and `Sensitive<T>` (G276) |
-| `guard.hpp` | the exception policy's catch and the failed state (G611, G612) |
+| `guard.hpp` | the exception policy's catch, the failed state (G611, G612) and the terminate handler |
 | `executor.hpp`, `resume.hpp`, `task.hpp` | the serial executor, the posted resume, and the coroutine type `Task<T>` with the instance's frame tracker |
 | `runtime.hpp` | the instance's threads: the confined module thread and publisher, the service thread, blocking lanes; the release set |
 | `provider.hpp` | the provider: `ModuleInit`, `Services`, `Invocation`, `run_on_lane`, and what the exported symbols do, `_MODULE_async_api` included, in shared and confined mode |
@@ -61,7 +61,8 @@ carries, byte for byte; the renders compared with the committed goldens (`includ
 `tools/logos-cpp-gen/gen/`, `tests/goldens/`); and per leg, every render compiled alone and in two units
 of one program, the schema differential against the Nim kit's validators, and a module library over
 each binding (hidden visibility, exactly its exports, a stub for the author's factory) and a typed call
-of a marked method that must leave none of its payload in freed memory (`tests/c2/marked_call.cpp`).
+of a marked method that must leave none of its payload in freed memory (`tests/c2/marked_call.cpp`), nor
+of a request that is refused part-way (`tests/c2/marked_input.cpp`).
 
 The conformance checks build test modules (`tests/modules/`) and run `lcn-conform` on them:
 
