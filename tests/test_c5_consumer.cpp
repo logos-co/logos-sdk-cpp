@@ -912,21 +912,23 @@ TEST(c5_handler_rules_and_confined_sync_refusal) {
 
 // --- F10: a confined instance's callbacks run on its module thread (plan §3.3 l.606; G339) ---------
 
+using Detail = ::logos::invalid_params_detail;
+
 bool eventually(const std::function<bool()>& done) {
     for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     return done();
 }
 
-// A confined instance and a route of its own.
+// An instance, confined unless it is said, and a route of its own.
 struct ConfinedConsumer {
     logos_runtime_control_binding_t rc{};  // no vtable
     std::shared_ptr<detail::InstanceCore> core;
     MockRouteState rstate;
 
-    ConfinedConsumer() {
+    explicit ConfinedConsumer(bool confined = true) {
         logos_module_init_input_t in{};
         in.runtime_control = &rc;
-        core = std::make_shared<detail::InstanceCore>(in, /*is_confined=*/true);
+        core = std::make_shared<detail::InstanceCore>(in, confined);
         CHECK(core->start_confined());
     }
     Result<Route> open(EndCallback on_end = {}, SubEndCallback on_sub_end = {}) {
@@ -936,7 +938,7 @@ struct ConfinedConsumer {
     // Destroy's step 4 (`ProviderContext::destroy_all`).
     void close() {
         core->release_set->sweep_all();
-        core->module_thread->close();
+        if (core->module_thread) core->module_thread->close();
         core->service_thread.close();
         core->release_set->sweep_all();
     }
@@ -1179,9 +1181,79 @@ TEST(c5_end_during_subscribe_ends_the_new_subscription) {
     svc.close();
 }
 
-// --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
+// --- What a failed instance still runs (plan §3.4 l.797; G612) -------------------------------------
 
-using Detail = ::logos::invalid_params_detail;
+// None of the module's callbacks begins; the SDK's own part of each is made (the overflow's unsubscribe).
+TEST(c5_failed_instance_begins_no_callback) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        std::atomic<int> ran{0};
+        std::atomic<bool> go{false};
+        const auto note = [&] { ran.fetch_add(1); };
+        auto route = c.open([&](ErrorCode) { note(); }, [&](logos_subscription_id_t, ErrorCode) { note(); });
+        CHECK(route.has_value());
+        auto full = route->subscribe_raw_bounded(
+            "full", 1,
+            [&](std::vector<std::uint8_t>) {
+                note();
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            [&](ErrorCode) { note(); });
+        auto sub = route->subscribe_raw(
+            "e", [&](std::vector<std::uint8_t>) { note(); }, [&](ErrorCode) { note(); });
+        CHECK(full.has_value() && sub.has_value());
+        auto prep = route->prepare_raw("m", ev, std::nullopt, [&](Result<std::vector<std::uint8_t>>) { note(); });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+
+        c.rstate.push_event(full->id(), ev);
+        CHECK(eventually([&] { return ran.load() == 1; }));
+        for (int i = 0; i < 3; ++i) c.rstate.push_event(full->id(), ev);  // one waits, the next is one too many
+        c.core->mark_failed_and_report("test");
+        c.rstate.push_event(sub->id(), ev);
+        c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);
+        c.rstate.calls.back()->fire_complete(LOGOS_OK, ev);
+        c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+        route->set_on_end([&](ErrorCode) { note(); });
+        go.store(true);
+        CHECK(eventually([&] { return c.rstate.unsub_count.load() == 1; }));
+        prep->release();
+        (void)full->unsubscribe();
+        (void)sub->unsubscribe();
+        route->release();
+        c.close();
+        CHECK_EQ(ran.load(), 1);
+        CHECK_EQ(c.rstate.release_count.load(), 1);
+    }
+}
+
+Task<void> await_code(const Route& route, std::atomic<int>& code) {
+    auto r = co_await route.call_async_typed<Detail, Detail>("m", Detail{});
+    code.store(r ? 0 : static_cast<int>(r.error().code));
+}
+
+// A call that a shared instance's coroutine waits for is answered, and not with what the provider sent.
+TEST(c5_failed_instance_answers_an_awaited_call) {
+    ConfinedConsumer c(/*confined=*/false);
+    auto route = c.open();
+    CHECK(route.has_value());
+    std::atomic<int> code{-1};
+    CHECK(spawn_root(await_code(*route, code), c.core->task_tracker, *c.core->resume_executor_ensure_started()));
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> lock(c.rstate.mu);
+        return !c.rstate.calls.empty() && c.rstate.calls.back()->submit_count.load() == 1;
+    }));
+    c.core->mark_failed_and_report("test");
+    c.rstate.calls.back()->fire_complete(LOGOS_OK, encode_unchecked(Detail{}));
+    CHECK(eventually([&] { return code.load() != -1; }));
+    CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+    CHECK(eventually([&] { return c.core->task_tracker.live_tasks() == 0; }));
+    route->release();
+    c.close();
+}
+
+// --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
 
 Detail secret_detail() {
     Detail d;

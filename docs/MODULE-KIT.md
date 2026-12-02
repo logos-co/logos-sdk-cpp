@@ -138,7 +138,11 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   1. The failing call returns `MODULE_ERROR`.
   2. The instance transitions to the **failed** state (all subsequent calls return `MODULE_ERROR`,
      queued lane jobs drain as `MODULE_ERROR`, running lane results are replaced with `MODULE_ERROR`,
-     and non-system module-thread posts are dropped).
+     and non-system module-thread posts are dropped). None of your code begins: no async handler, spawned
+     task, event handler, end callback or completion callback whose start was still to come (plan §3.4,
+     G612). The SDK still makes its own part of each, and a `co_await`ed call is answered `MODULE_ERROR`.
+     So do not block a thread until an `on_done` callback has run: `co_await` the call, or make a blocking
+     one on a lane.
   3. The SDK submits one prepared `report_failure` call to Runtime Control with fixed text
      `"panic in \`<method>\`"` — never the `what()` message (preventing sensitive data leaks).
 - **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under

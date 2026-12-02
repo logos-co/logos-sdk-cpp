@@ -497,6 +497,53 @@ TEST(entry_confined_failure_cancels_the_running_lane_job) {
 }
 #endif
 
+// --- What a failed instance still runs (plan §3.4 l.797; G612) -------------------------------------
+
+Task<Result<Reason>> notes_start(Base&, Invocation, Reason r) {
+    g_shared->started.set();
+    co_return r;
+}
+
+Task<void> task_notes_start() {
+    g_shared->started.set();
+    co_return;
+}
+
+// A shared instance's handlers and tasks whose start is posted when it fails do not begin, and the calls
+// are answered.
+TEST(entry_shared_failed_instance_starts_no_handler) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/false);
+    Ctx& ctx = inst.ctx();
+    auto held = std::make_shared<Gate>();
+    auto go = std::make_shared<Gate>();
+    CHECK(ctx.core->resume_executor_ensure_started()->post(Closure([held, go] {
+        held->set();
+        (void)go->wait();
+    })));
+    CHECK(held->wait());
+    FakeInvocation inv("notes_start");
+    submit(inst, inv, &notes_start);
+    Call sync([&] {
+        auto r = provider::sync_call_async_handler<Reason, Reason>(ctx, "notes_start", Reason{}, &notes_start);
+        return r ? ok_result() : failure_result(std::move(r).error());
+    });
+    CHECK(ctx.services.spawn(task_notes_start()));
+    for (int i = 0; i < 2500 && ctx.core->task_tracker.live_tasks() != 3; ++i) std::this_thread::sleep_for(2ms);
+    CHECK_EQ(ctx.core->task_tracker.live_tasks(), 3u);
+    ctx.core->mark_failed_and_report("test");
+    go->set();
+    CHECK(inv.released.wait());
+    CHECK_EQ(inv.code.load(), static_cast<int>(LOGOS_ERR_MODULE));
+    CHECK(sync.join());
+    CHECK(sync.result->code == LOGOS_ERR_MODULE);
+    for (int i = 0; i < 2500 && ctx.core->task_tracker.live_tasks() != 0; ++i) std::this_thread::sleep_for(2ms);
+    CHECK_EQ(ctx.core->task_tracker.live_tasks(), 0u);
+    CHECK(!g_shared->started.open);
+    inst.destroy();
+    g_shared.reset();
+}
+
 // --- F7: a re-entry on the thread that resumes the instance's handlers (IF l.1924-1928; G335) -------
 
 // Suspends once, on a completion that another posted closure delivers.

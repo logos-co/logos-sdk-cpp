@@ -105,17 +105,23 @@ inline Result<void> check_async_call(const logos_async_call_t* c) {
 
 // --- Type-erased callback wrappers (they build under -fno-exceptions too) ------------------------
 
+namespace detail {
+struct AnswersWaiter {};  // marks the SDK's own completion callback, which a coroutine waits for
+}  // namespace detail
+
 class CompletionCallback {
 public:
     CompletionCallback() noexcept = default;
     CompletionCallback(std::nullptr_t) noexcept {}
     CompletionCallback(const CompletionCallback&) = delete;
     CompletionCallback& operator=(const CompletionCallback&) = delete;
-    CompletionCallback(CompletionCallback&& o) noexcept : box_(std::exchange(o.box_, nullptr)) {}
+    CompletionCallback(CompletionCallback&& o) noexcept
+        : box_(std::exchange(o.box_, nullptr)), answers_waiter_(o.answers_waiter_) {}
     CompletionCallback& operator=(CompletionCallback&& o) noexcept {
         if (this != &o) {
             delete box_;
             box_ = std::exchange(o.box_, nullptr);
+            answers_waiter_ = o.answers_waiter_;
         }
         return *this;
     }
@@ -129,8 +135,13 @@ public:
         using Fn = std::decay_t<F>;
         box_ = new (std::nothrow) Model<Fn>(std::forward<F>(f));
     }
+    template <class F>
+    CompletionCallback(detail::AnswersWaiter, F&& f) : CompletionCallback(std::forward<F>(f)) {
+        answers_waiter_ = true;
+    }
 
     explicit operator bool() const noexcept { return box_ != nullptr; }
+    bool answers_waiter() const noexcept { return answers_waiter_; }
 
     // Throws what the callback throws: the completion trampoline catches it (G611).
     void operator()(Result<std::vector<std::uint8_t>> r) {
@@ -150,6 +161,7 @@ private:
         void call(Result<std::vector<std::uint8_t>> r) override { fn(std::move(r)); }
     };
     Concept* box_ = nullptr;
+    bool answers_waiter_ = false;
 };
 
 class EventCallback {
@@ -366,10 +378,15 @@ struct RawCallOutcome {
     }
 };
 
+// [plan §3.4 l.797; G612] None of the module's callbacks begins on a failed instance. The SDK's own part
+// of each is made all the same: its owner, its subscription's end, the answer to who waits for a call.
+inline bool instance_failed(const InstanceCore* core) noexcept { return core != nullptr && core->failed.failed(); }
+
 // [plan §3.3; G339] The callbacks of one call, subscription or route of a confined instance: each is
 // posted to the module thread, never run on the Runtime's. After `close` none begins; it waits for the
 // one that runs, unless this is the module thread, where that one is a frame of the caller's own. A post
-// the module thread refuses or drops (destroy, G440; a failed instance, G612) never runs.
+// the module thread refuses or drops (destroy, G440) never runs. One for a failed instance does: it looks
+// at `instance_failed` before it calls the module.
 class ModuleCallbacks {
 public:
     static std::shared_ptr<ModuleCallbacks> for_core(const InstanceCore* core) {
@@ -382,7 +399,7 @@ public:
     template <class F>
     static void post(const std::shared_ptr<ModuleCallbacks>& self, F&& fn) noexcept {
         catch_all([&] {
-            (void)self->thread_->post(Closure([self, f = std::forward<F>(fn)]() mutable {
+            (void)self->thread_->post_system(Closure([self, f = std::forward<F>(fn)]() mutable {
                 if (!self->enter()) return;
                 catch_all([&] { f(); });
                 self->leave();
@@ -473,6 +490,10 @@ struct ConsumerCallBox {
     }
 
     static void run(InstanceCore* core, std::uint64_t call_id, CompletionCallback& cb, RawCallOutcome& out) noexcept {
+        if (instance_failed(core)) {
+            if (!cb.answers_waiter()) return;
+            out = RawCallOutcome(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))), false);
+        }
         const ActiveCompletionGuard comp_guard(call_id);
         if (!catch_all([&] { cb(std::move(out.result)); })) {
             if (core != nullptr) core->mark_failed_and_report("async_completion", /*deferred=*/true);
@@ -778,7 +799,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
             std::lock_guard<std::mutex> lock(end_mu);
             cb = std::move(on_end);
         }
-        if (cb) {
+        if (cb && !instance_failed(core)) {
             const ActiveRouteHandlerGuard rg(route_id);
             const ActiveSubHandlerGuard sg(id());
             if (!catch_all([&] { cb(reason); })) {
@@ -1014,6 +1035,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         if (cb) {
             self->run_end_callback([self, cb = std::move(cb), ec] {
+                if (instance_failed(self->core)) return;
                 const OnHandleGuard on(self->route_id);
                 const ActiveRouteHandlerGuard rg(self->route_id);
                 if (!catch_all([&] { cb(ec); })) {
@@ -1057,6 +1079,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         if (cb) {
             self->run_end_callback([self, cb = std::move(cb), sub_id, ec] {
+                if (instance_failed(self->core)) return;
                 const ActiveRouteHandlerGuard rg(self->route_id);
                 const ActiveSubHandlerGuard sg(sub_id);
                 const OnHandleGuard on(self->route_id);
@@ -1172,6 +1195,10 @@ inline bool SubShared::deliver_next() noexcept {
         }
     }
     if (!end_code.has_value()) {
+        if (instance_failed(core)) {
+            wipe(ev);
+            return true;
+        }
         const ActiveRouteHandlerGuard rg(route_id);
         const ActiveSubHandlerGuard sg(id());
         if (!catch_all([&] { on_event(std::move(ev)); })) {
@@ -1450,8 +1477,10 @@ public:
                 shared_->on_end = std::move(on_end);
             }
         }
-        if (already.has_value() && fire_cb) {
-            catch_all([&] { fire_cb(*already); });
+        if (already.has_value() && fire_cb && !detail::instance_failed(shared_->core)) {
+            if (!catch_all([&] { fire_cb(*already); })) {
+                if (shared_->core != nullptr) shared_->core->mark_failed_and_report("route_end", /*deferred=*/true);
+            }
         }
     }
 
@@ -1630,9 +1659,10 @@ public:
         if (!enc) return AsyncCall<Resp>(unexpected(std::move(enc).error()));
         const WipeAtEnd wipe_enc(*enc, sensitive_req);
         auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
-        CompletionCallback cb([cell, sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
-            (void)cell->complete(detail::RawCallOutcome(std::move(raw), sensitive_resp));
-        });
+        CompletionCallback cb(detail::AnswersWaiter{},
+                              [cell, sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
+                                  (void)cell->complete(detail::RawCallOutcome(std::move(raw), sensitive_resp));
+                              });
         auto prepared = prepare_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
         if (!prepared) return AsyncCall<Resp>(unexpected(std::move(prepared).error()));
         if (auto sub_res = prepared->submit(); !sub_res) {
@@ -1935,7 +1965,7 @@ public:
         auto enc = encode_checked_request(req);
         if (!enc) return AsyncCall<Resp>(unexpected(std::move(enc).error()));
         auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
-        CompletionCallback cb([cell](Result<std::vector<std::uint8_t>> raw) mutable {
+        CompletionCallback cb(detail::AnswersWaiter{}, [cell](Result<std::vector<std::uint8_t>> raw) mutable {
             (void)cell->complete(detail::RawCallOutcome(std::move(raw), false));
         });
         auto prepared = prepare_rc_raw(method, *enc, timeout_ms, std::move(cb));

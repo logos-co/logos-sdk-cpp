@@ -985,12 +985,15 @@ public:
         return core_->add_lane(std::move(cfg));
     }
 
-    // Launches a tracked C++20 coroutine on the instance's executor (module thread or service thread).
+    // Launches a tracked C++20 coroutine on the instance's executor (module thread or service thread). One
+    // the instance fails before does not begin (G612).
     bool spawn(Task<void> task, std::string_view method = "async_task") const noexcept {
-        if (core_ == nullptr) return false;
+        if (core_ == nullptr || !task) return false;
         Executor* ex = core_->resume_executor_ensure_started();
         if (ex == nullptr) return false;
-        return spawn_root(std::move(task), core_->task_tracker, *ex, &core_->failed, &detail::InstanceCore::panic_hook,
+        Task<void> root;
+        if (!catch_all([&] { root = unless_failed(core_, std::move(task)); })) return false;
+        return spawn_root(std::move(root), core_->task_tracker, *ex, &core_->failed, &detail::InstanceCore::panic_hook,
                           core_, method);
     }
 
@@ -1115,6 +1118,11 @@ public:
     detail::InstanceCore* core_ptr() const noexcept { return core_; }
 
 private:
+    static Task<void> unless_failed(detail::InstanceCore* core, Task<void> task) {
+        if (core->failed.failed()) co_return;
+        co_await std::move(task);
+    }
+
     detail::InstanceCore* core_ = nullptr;
 };
 
@@ -1770,6 +1778,11 @@ inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared
             }
         }
     } guard{st};
+    // [plan §3.4 l.797, G612] The handler does not begin when the instance failed since the post.
+    if (ctx->core->failed.failed()) {
+        st->complete_err(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        co_return;
+    }
 
     Invocation inv(ctx->services, st, /*owns_completion=*/false);
     Result<Resp> res = unexpected(module_error("handler did not finish"));
@@ -1845,6 +1858,12 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
                                        std::string method, Req req, CallAsync call_async,
                                        std::shared_ptr<Result<Resp>> out, bool sensitive_req, bool sensitive_resp) {
     const WipeAtEnd<Req> wipe_req(req, sensitive_req);
+    if (ctx->core->failed.failed()) {  // as in `run_async_handler_task`
+        st->sync_wait->settle(*ctx->core, [&] {
+            *out = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        });
+        co_return;
+    }
     Invocation inv(ctx->services, st, /*owns_completion=*/false);
     Result<Resp> r = unexpected(module_error("handler did not finish"));
     const WipeAtEnd<Result<Resp>> wipe_r(r, sensitive_resp);
