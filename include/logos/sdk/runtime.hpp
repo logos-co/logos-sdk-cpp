@@ -53,7 +53,6 @@ using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 namespace detail {
 
 inline thread_local bool g_on_module_thread = false;
-inline thread_local bool g_in_rc_end_callback = false;
 inline thread_local std::uint64_t g_active_route_id = 0;
 
 struct ModuleThreadFlagGuard {
@@ -79,14 +78,6 @@ struct ActiveCompletionGuard {
     ~ActiveCompletionGuard() { top = prev; }
     ActiveCompletionGuard(const ActiveCompletionGuard&) = delete;
     ActiveCompletionGuard& operator=(const ActiveCompletionGuard&) = delete;
-};
-
-struct RcEndCallbackGuard {
-    bool prev;
-    RcEndCallbackGuard() noexcept : prev(g_in_rc_end_callback) { g_in_rc_end_callback = true; }
-    ~RcEndCallbackGuard() { g_in_rc_end_callback = prev; }
-    RcEndCallbackGuard(const RcEndCallbackGuard&) = delete;
-    RcEndCallbackGuard& operator=(const RcEndCallbackGuard&) = delete;
 };
 
 struct ActiveRouteHandlerGuard {
@@ -144,8 +135,6 @@ inline bool is_in_completion_on(std::uint64_t route_id) noexcept {
     }
     return false;
 }
-
-inline bool is_in_rc_end_callback() noexcept { return g_in_rc_end_callback; }
 
 inline bool is_in_route_handler(std::uint64_t id) noexcept {
     return id != 0 && (g_active_route_id == id || is_on_handle(id));

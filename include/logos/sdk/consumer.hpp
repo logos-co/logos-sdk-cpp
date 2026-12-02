@@ -1921,10 +1921,6 @@ public:
             return unexpected(
                 Failure(ErrorCode::NotReady, "blocking Runtime Control call is forbidden on a confined module thread"));
         }
-        if (detail::is_in_rc_end_callback()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "cannot call Runtime Control from inside its own end callback"));
-        }
         const detail::InstanceCore::BindingUse use(state_->core);
         if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
@@ -1961,10 +1957,6 @@ public:
                                         bool sensitive_resp = false) const {
         if (!state_ || state_->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
-        }
-        if (detail::is_in_rc_end_callback()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "cannot prepare Runtime Control call from inside its own end callback"));
         }
         if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
         const detail::InstanceCore::BindingUse use(state_->core);
@@ -2064,10 +2056,6 @@ public:
                               SubEndCallback on_sub_end = {}) const {
         if (!state_ || state_->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
-        }
-        if (detail::is_in_rc_end_callback()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "cannot materialize route from inside Runtime Control end callback"));
         }
         const detail::InstanceCore::BindingUse use(state_->core);
         if (!use) return unexpected(use.refusal());

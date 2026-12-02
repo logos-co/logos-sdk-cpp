@@ -32,7 +32,6 @@ Everything is built through Nix (`flake.nix`).
 | `provider.hpp` | the provider: `ModuleInit`, `Services`, `Invocation`, `run_on_lane`, and what the exported symbols do, `_MODULE_async_api` included, in shared and confined mode |
 | `consumer.hpp` | the consumer: `RouteSet` (Runtime Control), `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>` |
 | `codec.hpp`, `schema.hpp` | what generated code builds on: `Box<T>`, the coders, `decode<T>` and `encode<T>`, the erasure of typed values (`wipe_typed`), and the schema tables and their validator |
-| `hooks.hpp` | C2's hook declarations; generated code calls `provider.hpp` instead |
 | `gen/` | the renders of the system contracts that ship with the SDK: the common schema, storage fetch, runtime control |
 
 `tools/logos-cpp-gen/` is the renderer (stepSDK-plan.md §2.2, §4): from a binding description
