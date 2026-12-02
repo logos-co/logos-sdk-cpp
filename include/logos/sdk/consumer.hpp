@@ -111,6 +111,8 @@ namespace detail {
 struct AnswersWaiter {};  // marks the SDK's own completion callback, which a coroutine waits for
 }  // namespace detail
 
+// One that holds a callable, or none; `unallocated` when there was no memory for the one given, which is
+// refused where the callback is handed over: what is made without it would never tell.
 class CompletionCallback {
 public:
     CompletionCallback() noexcept = default;
@@ -118,12 +120,13 @@ public:
     CompletionCallback(const CompletionCallback&) = delete;
     CompletionCallback& operator=(const CompletionCallback&) = delete;
     CompletionCallback(CompletionCallback&& o) noexcept
-        : box_(std::exchange(o.box_, nullptr)), answers_waiter_(o.answers_waiter_) {}
+        : box_(std::exchange(o.box_, nullptr)), answers_waiter_(o.answers_waiter_), unallocated_(o.unallocated_) {}
     CompletionCallback& operator=(CompletionCallback&& o) noexcept {
         if (this != &o) {
             delete box_;
             box_ = std::exchange(o.box_, nullptr);
             answers_waiter_ = o.answers_waiter_;
+            unallocated_ = o.unallocated_;
         }
         return *this;
     }
@@ -136,6 +139,7 @@ public:
     CompletionCallback(F&& f) noexcept(std::is_nothrow_constructible_v<std::decay_t<F>, F&&>) {
         using Fn = std::decay_t<F>;
         box_ = new (std::nothrow) Model<Fn>(std::forward<F>(f));
+        unallocated_ = box_ == nullptr;
     }
     template <class F>
     CompletionCallback(detail::AnswersWaiter, F&& f) : CompletionCallback(std::forward<F>(f)) {
@@ -144,6 +148,7 @@ public:
 
     explicit operator bool() const noexcept { return box_ != nullptr; }
     bool answers_waiter() const noexcept { return answers_waiter_; }
+    bool unallocated() const noexcept { return unallocated_; }
 
     // Throws what the callback throws: the completion trampoline catches it (G611).
     void operator()(Result<std::vector<std::uint8_t>> r) {
@@ -164,19 +169,22 @@ private:
     };
     Concept* box_ = nullptr;
     bool answers_waiter_ = false;
+    bool unallocated_ = false;
 };
 
-class EventCallback {
+class EventCallback {  // as `CompletionCallback`
 public:
     EventCallback() noexcept = default;
     EventCallback(std::nullptr_t) noexcept {}
     EventCallback(const EventCallback&) = delete;
     EventCallback& operator=(const EventCallback&) = delete;
-    EventCallback(EventCallback&& o) noexcept : box_(std::exchange(o.box_, nullptr)) {}
+    EventCallback(EventCallback&& o) noexcept
+        : box_(std::exchange(o.box_, nullptr)), unallocated_(o.unallocated_) {}
     EventCallback& operator=(EventCallback&& o) noexcept {
         if (this != &o) {
             delete box_;
             box_ = std::exchange(o.box_, nullptr);
+            unallocated_ = o.unallocated_;
         }
         return *this;
     }
@@ -189,9 +197,11 @@ public:
     EventCallback(F&& f) noexcept(std::is_nothrow_constructible_v<std::decay_t<F>, F&&>) {
         using Fn = std::decay_t<F>;
         box_ = new (std::nothrow) Model<Fn>(std::forward<F>(f));
+        unallocated_ = box_ == nullptr;
     }
 
     explicit operator bool() const noexcept { return box_ != nullptr; }
+    bool unallocated() const noexcept { return unallocated_; }
 
     void operator()(std::vector<std::uint8_t> bytes) {
         if (box_ != nullptr) box_->call(std::move(bytes));
@@ -210,6 +220,7 @@ private:
         void call(std::vector<std::uint8_t> bytes) override { fn(std::move(bytes)); }
     };
     Concept* box_ = nullptr;
+    bool unallocated_ = false;
 };
 
 // Shared copyable end callback (e.g. shared across multiple routes opened with `AllRuntimeVisible`).
@@ -1627,6 +1638,7 @@ public:
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot prepare call from inside route's own handler"));
         }
+        if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
         const std::uint64_t call_id = shared_->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
@@ -1738,6 +1750,7 @@ public:
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot subscribe from inside route's own handler"));
         }
+        if (on_event.unallocated()) return unexpected(module_error("out of memory for the event callback"));
         if (delivery_bound == 0) delivery_bound = 1;
         auto sub = std::make_shared<detail::SubShared>();
         sub->route_id = shared_->route_id;
@@ -1952,6 +1965,7 @@ public:
             return unexpected(
                 Failure(ErrorCode::NotReady, "cannot prepare Runtime Control call from inside its own end callback"));
         }
+        if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
         const detail::InstanceCore::BindingUse use(state_->core);
         if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());

@@ -185,6 +185,8 @@ SDK's threads are joined. `destroy()` is not called.
   an event handler is safe and avoids self-join deadlock. Another subscription of the same route is not
   the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as it was, and
   a `Subscription` dropped there is ended later, on the service thread.
+- A completion or event callback that there is no memory for is refused: `prepare_*`, `call_*_async` and
+  `subscribe` answer `MODULE_ERROR`, and make no call or subscription.
 - In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
   on the Runtime's thread. In confined mode event handlers, end reports and completions all run on the
   module thread. One that still waits there when its subscription, call or route is released never runs.

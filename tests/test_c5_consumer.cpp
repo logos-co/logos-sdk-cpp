@@ -1679,4 +1679,53 @@ TEST(c5_released_calls_are_not_kept) {
     CHECK_EQ(c.rstate.calls.front()->release_count.load(), 1);
 }
 
+// --- What a failed allocation answers ------------------------------------------------------------
+
+// A callback with nowhere to live is refused: a call or a subscription that is made would never tell.
+TEST(c5_callback_that_cannot_be_allocated_is_refused) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    const auto refused = [](auto&& make) {
+        secret_scan::fail_nothrow_new(1);
+        auto r = make();
+        secret_scan::fail_nothrow_new(0);
+        return !r.has_value() && r.error().code == ErrorCode::Module;
+    };
+    const auto done = [](Result<std::vector<std::uint8_t>>) {};
+    CHECK(refused([&] { return c.route->prepare_raw("m", kEmptyMap, std::nullopt, done); }));
+    CHECK(refused([&] { return c.routes->prepare_rc_raw("m", kEmptyMap, std::nullopt, done); }));
+    CHECK(refused([&] {
+        return c.route->prepare_typed<Detail, Detail>("m", Detail{}, std::nullopt, [](const Result<Detail>&) {});
+    }));
+    CHECK(refused([&] {
+        return c.routes->prepare_rc_typed<Detail, Detail>("m", Detail{}, std::nullopt, [](const Result<Detail>&) {});
+    }));
+    CHECK(refused([&] { return c.route->subscribe_raw("e", [](std::vector<std::uint8_t>) {}); }));
+    CHECK(refused([&] { return c.route->subscribe<Detail>("e", [](const Detail&) {}); }));
+    CHECK_EQ(c.rstate.calls.size() + c.rc.calls.calls.size() + c.rstate.subs.size(), 0u);
+}
+
+Task<void> await_refused(const Route& route, const RouteSet& routes, bool runtime_control, std::atomic<int>& code) {
+    secret_scan::fail_nothrow_new(1);
+    auto call = runtime_control ? routes.call_rc_async_typed<Detail, Detail>("m", Detail{})
+                                : route.call_async_typed<Detail, Detail>("m", Detail{});
+    secret_scan::fail_nothrow_new(0);
+    auto r = co_await call;
+    code.store(r ? 0 : static_cast<int>(r.error().code));
+}
+
+TEST(c5_awaited_call_whose_callback_cannot_be_allocated_is_answered) {
+    for (const bool runtime_control : {false, true}) {
+        RcConsumer c;
+        CHECK(c.route.has_value());
+        TaskTracker tracker;
+        std::atomic<int> code{-1};
+        CHECK(spawn_root(await_refused(*c.route, *c.routes, runtime_control, code), tracker, c.svc));
+        CHECK(eventually([&] { return code.load() != -1; }));
+        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+        c.svc.close();
+        tracker.destroy_all();
+    }
+}
+
 }  // namespace
