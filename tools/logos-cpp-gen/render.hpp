@@ -2333,6 +2333,12 @@ private:
         s += "    auto* _logos_ctx = reinterpret_cast<ModuleCtx*>(" + p_mod->name + ");\n";
         s += "    return ::logos::sdk::provider::guarded_report(*_logos_ctx, " + quoted(sc.bare) + ", [&]() -> logos_result_t {\n";
 
+        // [SPEC INTERFACE §1.4.1, G276] A marked side's locals are erased at the end of the entry; an
+        // unmarked method's code says nothing of it.
+        const auto erase_at_end = [&s](const std::string& local, bool marked) {
+            if (marked) s += "        const ::logos::sdk::WipeAtEnd _logos_wipe" + local.substr(6) + "(" + local + ", true);\n";
+        };
+
         // 1. Convert C inputs to CBOR Value
         if (p_req) {
             const CDef* rdef = defs_by_key_.at(m.request);
@@ -2347,6 +2353,7 @@ private:
             for (std::size_t i = 0; i < req_members.size(); ++i)
                 s += (i ? ", " : "") + req_members[i]->name;
             s += "};\n";
+            erase_at_end("_logos_in_args", sc.sensitive_request);
             s += "        auto _logos_in_val = ::logos::sdk::provider::run_c_in(&" + req_in_fn + ", &_logos_in_args, 0);\n";
             s += "        if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());\n";
         } else {
@@ -2364,24 +2371,31 @@ private:
 
         // 3. Convert to C++ Request & invoke handler
         s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val);\n";
+        erase_at_end("_logos_req", sc.sensitive_request);
         s += "        _logos_in_val->wipe_tree();\n";
         if (opts_.async_api) {
             s += "        auto _logos_resp = ::logos::sdk::provider::sync_call_async_handler<" + req_t + ", " + resp_t +
                  ">(*_logos_ctx, " + quoted(sc.bare) + ", std::move(_logos_req),\n"
                  "            [](ModuleBase& _logos_m, ::logos::sdk::Invocation _logos_inv, " + req_t +
                  " _logos_r) { return _logos_m." + method_cpp_name(sc.bare) +
-                 "(std::move(_logos_inv), std::move(_logos_r)); });\n";
+                 "(std::move(_logos_inv), std::move(_logos_r)); }" +
+                 (sc.sensitive_request || sc.sensitive_response
+                      ? std::string(", ") + (sc.sensitive_request ? "true" : "false") + ", " +
+                            (sc.sensitive_response ? "true" : "false")
+                      : std::string()) +
+                 ");\n";
         } else if (opts_.confined) {
             s += "        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<" + req_t + ", " + resp_t +
                  ">(*_logos_ctx, _logos_req,\n"
                  "            [&](::logos::sdk::Invocation& _logos_inv, const " + req_t +
                  "& _logos_r) { return _logos_ctx->instance->" + method_cpp_name(sc.bare) +
-                 "(_logos_inv, _logos_r); });\n";
+                 "(_logos_inv, _logos_r); }" + (sc.sensitive_response ? ", true" : "") + ");\n";
         } else {
             s += "        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);\n";
             s += "        auto _logos_resp = _logos_ctx->instance->" + method_cpp_name(sc.bare) +
                  "(_logos_inv, _logos_req);\n";
         }
+        erase_at_end("_logos_resp", sc.sensitive_response);
         s += "        if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());\n";
 
         // 4. Encode & validate response
@@ -2394,6 +2408,7 @@ private:
         if (p_resp) {
             const CDef* rdef = defs_by_key_.at(m.response);
             s += "        " + rdef->type_name + " _logos_local_resp{};\n";
+            erase_at_end("_logos_local_resp", sc.sensitive_response);
             s += "        auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &" + c_out_fn_name(rdef->type_name) +
                  ", *_logos_checked, &_logos_local_resp, 0);\n";
             s += "        _logos_checked->wipe_tree();\n";
@@ -2401,6 +2416,7 @@ private:
             s += "        *" + p_resp->name + " = _logos_local_resp;\n";
         } else if (!resp_members.empty()) {
             s += "        " + resp_struct + " _logos_local_resp{};\n";
+            erase_at_end("_logos_local_resp", sc.sensitive_response);
             s += "        auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &" + resp_out_fn +
                  ", *_logos_checked, &_logos_local_resp, 0);\n";
             s += "        _logos_checked->wipe_tree();\n";

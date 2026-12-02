@@ -1,0 +1,28 @@
+// tests/secret_scan.hpp: finds a marked payload's bytes in memory that is being freed (INTERFACE
+// §1.4.1). `test_secret_scan.cpp` replaces the global `new` and `delete`; between `start` and `stop`
+// each freed block is searched for `kSecret`, coroutine frames included.
+#ifndef LOGOS_TESTS_SECRET_SCAN_HPP
+#define LOGOS_TESTS_SECRET_SCAN_HPP
+
+#include <string>
+#include <string_view>
+
+namespace secret_scan {
+
+// Short enough for the small-string buffer of both standard libraries.
+inline constexpr std::string_view kSecret = "S3CRETs3cre";
+
+// The secret where a string keeps it on the heap.
+inline std::string long_secret() {
+    std::string s;
+    s.reserve(6 * kSecret.size());  // one buffer, so the test itself frees no copy
+    for (int i = 0; i < 6; ++i) s += kSecret;
+    return s;
+}
+
+void start() noexcept;
+int stop() noexcept;  // the freed blocks that held the secret since `start`
+
+}  // namespace secret_scan
+
+#endif  // LOGOS_TESTS_SECRET_SCAN_HPP

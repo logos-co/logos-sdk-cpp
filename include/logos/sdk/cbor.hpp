@@ -646,6 +646,7 @@ public:
     explicit Writer(std::vector<std::uint8_t>& out) : out_(out) {}
 
     void head(std::uint8_t major, std::uint64_t n) {
+        room(9);
         const auto m = static_cast<std::uint8_t>(major << 5);
         if (n < 24) {
             out_.push_back(static_cast<std::uint8_t>(m | n));
@@ -665,19 +666,35 @@ public:
     }
     void uint(std::uint64_t n) { head(0, n); }
     void nint(std::uint64_t n) { head(1, n); }  // the value -1 - n
-    void boolean(bool b) { out_.push_back(b ? 0xf5 : 0xf4); }
+    void boolean(bool b) {
+        room(1);
+        out_.push_back(b ? 0xf5 : 0xf4);
+    }
     void bytes(std::span<const std::uint8_t> b) {
         head(2, b.size());
+        room(b.size());
         out_.insert(out_.end(), b.begin(), b.end());
     }
     void text(std::string_view s) {
         head(3, s.size());
+        room(s.size());
         out_.insert(out_.end(), s.begin(), s.end());
     }
     void array(std::uint64_t n) { head(4, n); }
     void map(std::uint64_t n) { head(5, n); }
 
 private:
+    // [SPEC INTERFACE §1.4.1, G276] Grows the output itself and zeroes the block it leaves: the bytes
+    // may be a marked payload's, and the vector's own growth frees them as they are.
+    void room(std::size_t n) {
+        const std::size_t need = out_.size() + n;
+        if (need <= out_.capacity()) return;
+        std::vector<std::uint8_t> bigger;
+        bigger.reserve(need > 2 * out_.capacity() ? need : 2 * out_.capacity());
+        bigger.assign(out_.begin(), out_.end());
+        secure_zero(out_.data(), out_.size());
+        out_.swap(bigger);
+    }
     void be(std::uint64_t n, int bytes) {
         for (int i = bytes - 1; i >= 0; --i) out_.push_back(static_cast<std::uint8_t>(n >> (8 * i)));
     }

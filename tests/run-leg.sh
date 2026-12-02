@@ -135,7 +135,8 @@ if [ $built = 1 ]; then
 fi
 
 # 6. C2, when the leg has its inputs: every render compiles alone, and all of them in two units of
-#    one program; the generated validators and coders against the Nim kit's verdicts; and a module
+#    one program; the generated validators and coders against the Nim kit's verdicts; a marked
+#    method's typed entry, which erases its locals; and a module
 #    library over each binding's `<stem>_module.cpp`, its hooks linked to the test stubs, exports
 #    exactly its list.
 if [ -n "${C2_CORPUS:-}" ]; then
@@ -163,6 +164,12 @@ if [ -n "${C2_CORPUS:-}" ]; then
     fi
   else
     bad "schema_check does not compile"
+  fi
+  if $CXX $c2flags -fvisibility=hidden -pthread -o marked_call "$root"/tests/c2/marked_call.cpp \
+       "$root"/tests/test_secret_scan.cpp "$root"/tests/goldens/ledger_module_module.cpp; then
+    if ./marked_call > marked.txt; then say "ok   $(tail -1 marked.txt)"; else cat marked.txt; bad "marked typed call"; fi
+  else
+    bad "marked_call does not compile"
   fi
   m=0
   for mod in "$root"/tests/goldens/*_module.cpp "$C2_EXTRA"/*_module.cpp; do

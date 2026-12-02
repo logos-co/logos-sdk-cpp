@@ -4,6 +4,8 @@
 // borrow of an invocation's context ends with its completion (IF §2.9.2, §2.9.3), and a re-entry on
 // the instance's own thread makes progress (IF l.1928, l.2076; G335).
 #include "check.hpp"
+#include "fake_host.hpp"
+#include "secret_scan.hpp"
 
 #include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/provider.hpp>
@@ -36,68 +38,7 @@ namespace {
 using namespace logos::sdk;
 using namespace std::chrono_literals;
 
-// --- the fake host -------------------------------------------------------------------------------
-
-// One `report_failure` call; completing it is left out, so its release comes with destroy's sweep.
-struct ReportCall {
-    std::atomic<int>* releases;
-};
-
-struct Host {
-    std::atomic<int> reports{0};
-    std::atomic<int> report_releases{0};
-    std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
-    logos_runtime_control_binding_t rc{};
-    ReportCall report{&report_releases};
-};
-
-void report_submit(logos_async_call_t*) {}
-void report_cancel(logos_async_call_t*) {}
-void report_release(logos_async_call_t* c) {
-    static_cast<ReportCall*>(c->state)->releases->fetch_add(1, std::memory_order_relaxed);
-}
-const logos_async_call_vtable_t kReportVtable = {
-    kAsyncCallAbiVersion, sizeof(logos_async_call_vtable_t), &report_submit, &report_cancel, &report_release,
-};
-
-const logos_runtime_control_vtable_t kRcVtable = {
-    kRuntimeControlVtableAbiVersion,
-    sizeof(logos_runtime_control_vtable_t),
-    [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
-       std::size_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
-    [](const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {},
-    [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*, logos_subscription_id_t*) {
-        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
-    },
-    [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return ok_result(); },
-    [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t[32], const std::uint8_t*, std::size_t,
-       logos_route_handle_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
-    [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-       logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
-    [](logos_runtime_control_binding_t*) {},
-    [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
-       const logos_async_options_t*, const logos_async_callbacks_t*, logos_async_call_t* out) {
-        auto* h = static_cast<Host*>(b->state);
-        h->reports.fetch_add(1, std::memory_order_relaxed);
-        out->vtable = &kReportVtable;
-        out->state = &h->report;
-        return ok_result();
-    },
-    [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
-};
-
-logos_module_init_input_t make_input(Host& h) {
-    h.rc = logos_runtime_control_binding_t{&kRcVtable, &h};
-    logos_module_init_input_t in{};
-    in.abi_version = kModuleInitAbiVersion;
-    in.struct_size = sizeof(in);
-    in.runtime_control = &h.rc;
-    in.invocation_access.state = &h;
-    in.invocation_access.current = [](void* s) -> const logos_invocation_context_t* {
-        return static_cast<Host*>(s)->current.load();
-    };
-    return in;
-}
+using namespace fake_host;
 
 // --- the instance under test ---------------------------------------------------------------------
 
@@ -553,5 +494,98 @@ TEST(entry_confined_failure_cancels_the_running_lane_job) {
     g_shared.reset();
 }
 #endif
+
+// --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
+
+using Detail = ::logos::invalid_params_detail;
+
+// A payload whose strings are the secret, one in the string's own buffer and one on the heap.
+Detail secret_detail() {
+    Detail d;
+    auto& path = d.path.emplace();
+    path.resize(2);
+    path[0].arm.emplace<0>(secret_scan::kSecret);
+    path[1].arm.emplace<0>(secret_scan::long_secret());
+    return d;
+}
+
+const schema::At kDetailAt = gen::Codec<Detail>::at();
+
+TEST(entry_marked_request_is_erased_after_dispatch) {
+    Detail d = secret_detail();
+    const std::vector<std::uint8_t> params = encode_unchecked(d);
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        Ctx& ctx = inst.ctx();
+        std::size_t seen = 0;
+        secret_scan::start();
+        auto r = provider::dispatch_method<Detail, Reason>(
+            ctx, kDetailAt, gen::Codec<Reason>::at(), true, false, params,
+            [&](Invocation&, const Detail& req) -> Result<Reason> {
+                seen = std::get<0>((*req.path)[1].arm).size();
+                return Reason{};
+            });
+        CHECK_EQ(secret_scan::stop(), 0);
+        CHECK(r.has_value());
+        CHECK_EQ(seen, secret_scan::long_secret().size());
+    }
+}
+
+TEST(entry_marked_response_is_erased_after_dispatch) {
+    const std::vector<std::uint8_t> params = encode_unchecked(Reason{});
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        Ctx& ctx = inst.ctx();
+        secret_scan::start();
+        auto r = provider::dispatch_method<Reason, Detail>(
+            ctx, gen::Codec<Reason>::at(), kDetailAt, false, true, params,
+            [&](Invocation&, const Reason&) -> Result<Detail> { return secret_detail(); });
+        CHECK(r.has_value());
+        wipe(*r);  // the entry's own, as `shared_dispatch` does
+        CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
+
+Task<Result<Detail>> echo(Base&, Invocation, Detail d) {
+    Result<Detail> r = std::move(d);
+    wipe_typed(d);  // the handler's own parameter
+    co_return r;
+}
+
+TEST(entry_marked_payloads_are_erased_after_an_async_invocation) {
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        FakeInvocation inv("echo");
+        Detail d = secret_detail();
+        inv.params = encode_unchecked(d);
+        inv.raw.params_cbor = inv.params.data();
+        inv.raw.params_cbor_len = inv.params.size();
+        secret_scan::start();
+        provider::async_submit<Base>(inst.raw, &inv.raw,
+                                     [&](Ctx& ctx, const std::shared_ptr<detail::InvocationState>& st,
+                                         std::string_view method, std::span<const std::uint8_t> params) {
+                                         provider::async_dispatch_method<Detail, Detail>(
+                                             ctx, st, method, kDetailAt, kDetailAt, true, true, params, &echo);
+                                     });
+        CHECK(inv.released.wait());
+        inst.destroy();  // the frames are gone
+        CHECK_EQ(secret_scan::stop(), 0);
+        CHECK_EQ(inv.code.load(), static_cast<int>(LOGOS_OK));
+    }
+}
+
+TEST(entry_marked_payloads_are_erased_after_a_sync_bridge) {
+    const std::vector<std::uint8_t> params = encode_unchecked(secret_detail());
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        secret_scan::start();
+        auto r = provider::dispatch_async_method_sync<Detail, Detail>(inst.ctx(), "echo", kDetailAt, kDetailAt, true,
+                                                                      true, params, &echo);
+        CHECK(r.has_value());
+        wipe(*r);
+        inst.destroy();
+        CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
 
 }  // namespace

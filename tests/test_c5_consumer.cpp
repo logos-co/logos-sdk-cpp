@@ -15,8 +15,10 @@
 //   route op inside its own handler refused (`NOT_READY`), route release inside its own handler
 //   deferred off-thread.
 #include "check.hpp"
+#include "secret_scan.hpp"
 
 #include <logos/sdk/consumer.hpp>
+#include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/runtime.hpp>
 #include <logos/sdk/task.hpp>
 
@@ -899,6 +901,95 @@ TEST(c5_handler_rules_and_confined_sync_refusal) {
 
     set->sweep_all();
     svc.close();
+}
+
+// --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
+
+using Detail = ::logos::invalid_params_detail;
+
+Detail secret_detail() {
+    Detail d;
+    auto& path = d.path.emplace();
+    path.resize(2);
+    path[0].arm.emplace<0>(secret_scan::kSecret);
+    path[1].arm.emplace<0>(secret_scan::long_secret());
+    return d;
+}
+
+TEST(c5_marked_payloads_are_erased_after_a_call) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    const Detail req = secret_detail();
+    rstate.next_resp = encode_unchecked(req);
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    bool same = false;
+    secret_scan::start();
+    {
+        auto r = route->call_typed<Detail, Detail>("m", req, true, true);
+        same = r.has_value() && *r == req;
+        wipe_typed(r);  // the caller's own
+    }
+    CHECK_EQ(secret_scan::stop(), 0);
+    CHECK(same);
+    set->sweep_all();
+    svc.close();
+}
+
+TEST(c5_marked_payloads_are_erased_after_a_prepared_call) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    const Detail req = secret_detail();
+    rstate.next_resp = encode_unchecked(req);
+    rstate.next_complete_inline = true;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    bool same = false;
+    secret_scan::start();
+    {
+        auto p = route->prepare_typed<Detail, Detail>(
+            "m", req, std::nullopt, [&](const Result<Detail>& r) { same = r.has_value() && *r == req; }, true, true);
+        CHECK(p.has_value());
+        CHECK(p->submit().has_value());
+    }
+    CHECK_EQ(secret_scan::stop(), 0);
+    CHECK(same);
+    set->sweep_all();
+    svc.close();
+}
+
+Task<void> await_marked(const Route& route, const Detail& req, std::atomic<int>& outcome) {
+    {
+        auto r = co_await route.call_async_typed<Detail, Detail>("m", req, std::nullopt, true, true);
+        const bool same = r.has_value() && *r == req;
+        wipe_typed(r);
+        outcome.store(same ? 1 : 2);
+    }
+}
+
+TEST(c5_marked_payloads_are_erased_after_an_awaited_call) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    TaskTracker tracker;
+    MockRouteState rstate;
+    const Detail req = secret_detail();
+    rstate.next_resp = encode_unchecked(req);
+    rstate.next_complete_inline = true;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    std::atomic<int> outcome{0};
+    secret_scan::start();
+    CHECK(spawn_root(await_marked(*route, req, outcome), tracker, svc));
+    for (int i = 0; i < 500 && (outcome.load() == 0 || tracker.live_tasks() != 0); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    svc.close();
+    tracker.destroy_all();
+    CHECK_EQ(secret_scan::stop(), 0);
+    CHECK_EQ(outcome.load(), 1);
+    set->sweep_all();
 }
 
 }  // namespace

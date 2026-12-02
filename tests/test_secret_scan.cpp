@@ -1,0 +1,90 @@
+// tests/test_secret_scan.cpp: the global `new` and `delete` behind `secret_scan.hpp`.
+#include "check.hpp"
+#include "secret_scan.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdlib>
+#include <memory>
+#include <new>
+#include <string>
+#include <string_view>
+
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
+
+namespace {
+
+std::atomic<bool> g_on{false};
+std::atomic<int> g_hits{0};
+
+std::size_t block_size(void* p) noexcept {
+#if defined(__APPLE__)
+    return malloc_size(p);
+#else
+    return malloc_usable_size(p);
+#endif
+}
+
+void* take(std::size_t n) noexcept { return std::malloc(n == 0 ? 1 : n); }
+
+void give(void* p) noexcept {
+    if (p == nullptr) return;
+    if (g_on.load(std::memory_order_acquire)) {
+        const std::string_view block(static_cast<const char*>(p), block_size(p));
+        if (block.find(secret_scan::kSecret) != std::string_view::npos) g_hits.fetch_add(1);
+    }
+    std::free(p);
+}
+
+void* take_or_die(std::size_t n) noexcept {
+    void* p = take(n);
+    if (p == nullptr) std::abort();
+    return p;
+}
+
+}  // namespace
+
+void* operator new(std::size_t n) { return take_or_die(n); }
+void* operator new[](std::size_t n) { return take_or_die(n); }
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept { return take(n); }
+void* operator new[](std::size_t n, const std::nothrow_t&) noexcept { return take(n); }
+void operator delete(void* p) noexcept { give(p); }
+void operator delete[](void* p) noexcept { give(p); }
+void operator delete(void* p, std::size_t) noexcept { give(p); }
+void operator delete[](void* p, std::size_t) noexcept { give(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { give(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { give(p); }
+
+namespace secret_scan {
+
+void start() noexcept {
+    g_hits.store(0);
+    g_on.store(true, std::memory_order_release);
+}
+
+int stop() noexcept {
+    g_on.store(false, std::memory_order_release);
+    return g_hits.load();
+}
+
+}  // namespace secret_scan
+
+namespace {
+
+TEST(secret_scan_sees_what_is_freed) {
+    secret_scan::start();
+    { const std::string s = secret_scan::long_secret(); }
+    CHECK(secret_scan::stop() > 0);
+    secret_scan::start();
+    { auto small = std::make_unique<std::string>(secret_scan::kSecret); }
+    CHECK_EQ(secret_scan::stop(), 1);
+    secret_scan::start();
+    { auto none = std::make_unique<std::string>("nothing to see"); }
+    CHECK_EQ(secret_scan::stop(), 0);
+}
+
+}  // namespace

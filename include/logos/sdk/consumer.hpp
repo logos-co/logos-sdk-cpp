@@ -270,15 +270,16 @@ private:
 // --- Checked encode/decode helpers for consumer calls --------------------------------------------
 
 template <class Req>
-inline Result<std::vector<std::uint8_t>> encode_checked_request(const Req& req) {
-    auto enc = ::logos::sdk::encode(req);
+inline Result<std::vector<std::uint8_t>> encode_checked_request(const Req& req, bool sensitive = false) {
+    auto enc = ::logos::sdk::encode(req, sensitive);
     if (!enc) return unexpected(Failure(ErrorCode::InvalidParams, "request does not match its schema"));
     return std::move(*enc);
 }
 
 template <class Resp>
-inline Result<Resp> decode_checked_response(std::span<const std::uint8_t> bytes) {
-    auto dec = ::logos::sdk::decode<Resp>(bytes);
+inline Result<Resp> decode_checked_response(std::span<const std::uint8_t> bytes, bool sensitive = false) {
+    auto dec = ::logos::sdk::decode<Resp>(bytes, sensitive);
+    const WipeAtEnd wipe_dec(dec, sensitive);
     if (!dec) return unexpected(module_error("response does not match its schema"));
     return std::move(*dec);
 }
@@ -565,7 +566,7 @@ public:
             inner.reset();
             self->cell_.reset();
             if (!raw.result) return unexpected(std::move(raw.result).error());
-            return decode_checked_response<Resp>(*raw.result);
+            return decode_checked_response<Resp>(*raw.result, raw.sensitive);
         }
     };
 
@@ -1390,14 +1391,13 @@ public:
     template <class Req, class Resp>
     Result<Resp> call_typed(std::string_view method, const Req& req, bool sensitive_req = false,
                             bool sensitive_resp = false) const {
-        auto enc = encode_checked_request(req);
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return unexpected(std::move(enc).error());
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
         auto raw = call_raw(method, *enc, sensitive_resp);
-        if (sensitive_req) wipe(*enc);
         if (!raw) return unexpected(std::move(raw).error());
-        auto resp = decode_checked_response<Resp>(*raw);
-        if (sensitive_resp) wipe(*raw);
-        return resp;
+        const WipeAtEnd wipe_raw(*raw, sensitive_resp);
+        return decode_checked_response<Resp>(*raw, sensitive_resp);
     }
 
     // Prepares an asynchronous raw call on this route (does NOT submit yet).
@@ -1466,8 +1466,9 @@ public:
     Result<PreparedCall> prepare_typed(std::string_view method, const Req& req,
                                        std::optional<std::uint64_t> timeout_ms, OnDone&& on_done,
                                        bool sensitive_req = false, bool sensitive_resp = false) const {
-        auto enc = encode_checked_request(req);
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return unexpected(std::move(enc).error());
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
         using Fn = std::decay_t<OnDone>;
         Fn fn(std::forward<OnDone>(on_done));
         CompletionCallback cb([fn = std::move(fn), sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
@@ -1475,13 +1476,12 @@ public:
                 fn(unexpected(std::move(raw).error()));
                 return;
             }
-            auto resp = decode_checked_response<Resp>(*raw);
-            if (sensitive_resp) wipe(*raw);
+            const WipeAtEnd wipe_raw(*raw, sensitive_resp);
+            auto resp = decode_checked_response<Resp>(*raw, sensitive_resp);
+            const WipeAtEnd wipe_resp(resp, sensitive_resp);  // `on_done` copies what it keeps (G339)
             fn(std::move(resp));
         });
-        auto prepared = prepare_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
-        if (sensitive_req) wipe(*enc);
-        return prepared;
+        return prepare_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
     }
 
     // Submits a typed async call and returns a C++20 coroutine awaitable (`AsyncCall<Resp>`).
@@ -1495,14 +1495,14 @@ public:
         if (resume_ex == nullptr) {
             return AsyncCall<Resp>(unexpected(Failure(ErrorCode::NotReady, "resume executor unavailable")));
         }
-        auto enc = encode_checked_request(req);
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return AsyncCall<Resp>(unexpected(std::move(enc).error()));
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
         auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
         CompletionCallback cb([cell, sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
             (void)cell->complete(detail::RawCallOutcome(std::move(raw), sensitive_resp));
         });
         auto prepared = prepare_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
-        if (sensitive_req) wipe(*enc);
         if (!prepared) return AsyncCall<Resp>(unexpected(std::move(prepared).error()));
         if (auto sub_res = prepared->submit(); !sub_res) {
             prepared->release();

@@ -415,6 +415,7 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Seal(
     auto* _logos_ctx = reinterpret_cast<ModuleCtx*>(module);
     return ::logos::sdk::provider::guarded_report(*_logos_ctx, "seal", [&]() -> logos_result_t {
         ReqArgs_logos_ledger_module_CALL_ledger_Seal _logos_in_args{in_secret, in_secret_len};
+        const ::logos::sdk::WipeAtEnd _logos_wipe_in_args(_logos_in_args, true);
         auto _logos_in_val = ::logos::sdk::provider::run_c_in(&c_in_half_logos_ledger_module_CALL_ledger_Seal, &_logos_in_args, 0);
         if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());
         std::vector<::logos::sdk::cbor::Value> _logos_req_path;
@@ -423,14 +424,17 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Seal(
             return ::logos::sdk::failure_result(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, {}, ::logos::sdk::invalid_params_detail(::logos::sdk::InvalidParamsReason::SchemaMismatch, _logos_req_path)));
         }
         ::ledger::Seal_request _logos_req = ::logos::sdk::from_checked<::ledger::Seal_request>(*_logos_in_val);
+        const ::logos::sdk::WipeAtEnd _logos_wipe_req(_logos_req, true);
         _logos_in_val->wipe_tree();
         ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
         auto _logos_resp = _logos_ctx->instance->seal(_logos_inv, _logos_req);
+        const ::logos::sdk::WipeAtEnd _logos_wipe_resp(_logos_resp, true);
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 18u}, true);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
         ::logos::sdk::CallArena _logos_arena;
         RespLocals_logos_ledger_module_CALL_ledger_Seal _logos_local_resp{};
+        const ::logos::sdk::WipeAtEnd _logos_wipe_local_resp(_logos_local_resp, true);
         auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &c_out_half_logos_ledger_module_CALL_ledger_Seal, *_logos_checked, &_logos_local_resp, 0);
         _logos_checked->wipe_tree();
         if (!_logos_out_res) return ::logos::sdk::failure_result(std::move(_logos_out_res).error());

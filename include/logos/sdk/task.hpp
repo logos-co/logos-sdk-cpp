@@ -22,6 +22,7 @@
 #if LOGOS_SDK_EXCEPTIONS
 #include <exception>
 #endif
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -165,6 +166,13 @@ public:
     };
 
     Awaiter operator co_await() && noexcept { return Awaiter{h_}; }
+
+    // The SDK's own await of a task it keeps, and the value the await moved from: a marked payload's
+    // bytes may be left in it (INTERFACE §1.4.1).
+    Awaiter by_reference() noexcept { return Awaiter{h_}; }
+    T* value() noexcept {
+        return h_ && h_.done() && h_.promise().value.has_value() ? std::addressof(*h_.promise().value) : nullptr;
+    }
 
 private:
     std::coroutine_handle<promise_type> h_{};

@@ -1590,31 +1590,39 @@ inline Result<std::vector<std::uint8_t>> encode_checked_bytes(const Resp& resp, 
     return out;
 }
 
-// Invokes a sync handler directly (shared) or on the module thread (confined).
+// Invokes a sync handler directly (shared) or on the module thread (confined). A marked response is in
+// one named result, the caller's own by NRVO, and the handler's is wiped once moved from (§1.4.1).
 template <class Req, class Resp, class Base, class CallHandler>
-inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& req, CallHandler&& call_handler) {
+inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& req, CallHandler&& call_handler,
+                                        bool sensitive_resp = false) {
+    Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
+    const auto run = [&](Invocation& inv) {
+        Result<Resp> r = call_handler(inv, req);
+        const WipeAtEnd<Result<Resp>> wipe_r(r, sensitive_resp);
+        resp = std::move(r);
+    };
     const auto st =
         std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, ctx.core->current_invocation_sync());
     const detail::EntryEnd end(*st);
     if (ctx.core->confined && ctx.core->module_thread) {
-        Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
         bool panicked = false;
         const bool ran = ctx.core->module_thread->call_sync([&] {
             Invocation inv(ctx.services, st, /*owns_completion=*/false);
-            if (!catch_all([&] { resp = call_handler(inv, req); })) panicked = true;
+            if (!catch_all([&] { run(inv); })) panicked = true;
         });
         if (panicked) {
 #if LOGOS_SDK_EXCEPTIONS
             throw int(1);  // caught by outer `guarded_report` with exact method name
 #else
-            return unexpected(module_error("panic"));
+            resp = unexpected(module_error("panic"));
 #endif
         }
-        if (!ran) return unexpected(not_run_failure(*ctx.core));
+        if (!ran) resp = unexpected(not_run_failure(*ctx.core));
         return resp;
     }
     Invocation inv(ctx.services, st, /*owns_completion=*/false);
-    return call_handler(inv, req);
+    run(inv);
+    return resp;
 }
 
 // Validates request bytes, invokes sync handler (on module thread when confined), encodes and validates response.
@@ -1633,19 +1641,31 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& 
         return unexpected(std::move(f));
     }
     Req req = from_checked<Req>(*v);
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
-    Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, req, call_handler);
+    Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, req, call_handler, sensitive_resp);
+    const WipeAtEnd<Result<Resp>> wipe_resp(resp, sensitive_resp);
     if (!resp) return unexpected(std::move(resp).error());
     return encode_checked_bytes(*resp, resp_at, sensitive_resp);
 }
 
 // --- Async Provider (`_MODULE_async_api`) helpers (INTERFACE §2.9.2, G338, Fable C1/S9) ----------
 
+// Moves a handler's result into `out`, and erases what the move left in the task when it is marked.
+template <class Resp>
+inline Task<void> await_handler(Task<Result<Resp>> task, Result<Resp>& out, bool marked) {
+    Result<Resp> r = co_await task.by_reference();
+    const WipeAtEnd<Result<Resp>> wipe_r(r, marked);
+    out = std::move(r);
+    if (marked && task.value() != nullptr) wipe_typed(*task.value());
+}
+
 // Free coroutine function (parameters copied into coroutine frame — never a capturing lambda!).
 template <class Req, class Resp, class Base, class CallAsync>
 inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared_ptr<detail::InvocationState> st,
-                                         std::string method, schema::At resp_at, bool sensitive_resp, Req req,
-                                         CallAsync call_async) {
+                                         std::string method, schema::At resp_at, bool sensitive_req,
+                                         bool sensitive_resp, Req req, CallAsync call_async) {
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);  // moved from, but its own buffers may keep bytes
     struct CompletionGuard {
         std::shared_ptr<detail::InvocationState> st;
         ~CompletionGuard() {
@@ -1659,9 +1679,10 @@ inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared
 
     Invocation inv(ctx->services, st, /*owns_completion=*/false);
     Result<Resp> res = unexpected(module_error("handler did not finish"));
+    const WipeAtEnd<Result<Resp>> wipe_res(res, sensitive_resp);
 #if LOGOS_SDK_EXCEPTIONS
     try {
-        res = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+        co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), res, sensitive_resp);
     } catch (...) {
         const detail::PanicText reason(method);
         st->panicked.store(true, std::memory_order_release);
@@ -1671,7 +1692,7 @@ inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared
     }
 #else
     (void)method;
-    res = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+    co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), res, sensitive_resp);
 #endif
     if (ctx->core->failed.failed()) {
         st->complete_err(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
@@ -1708,14 +1729,15 @@ inline void async_dispatch_method(ProviderContext<Base>& ctx, std::shared_ptr<de
         return;
     }
     Req req = from_checked<Req>(*v);
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
     Executor* ex = ctx.core->resume_executor_ensure_started();
     if (ex == nullptr) {
         st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
         return;
     }
-    Task<void> t = run_async_handler_task<Req, Resp>(&ctx, st, std::string(method), resp_at, sensitive_resp,
-                                                     std::move(req), std::move(call_async));
+    Task<void> t = run_async_handler_task<Req, Resp>(&ctx, st, std::string(method), resp_at, sensitive_req,
+                                                     sensitive_resp, std::move(req), std::move(call_async));
     if (!spawn_root(std::move(t), ctx.core->task_tracker, *ex, &ctx.core->failed, &detail::InstanceCore::panic_hook,
                     ctx.core.get(), method)) {
         st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
@@ -1727,12 +1749,14 @@ inline void async_dispatch_method(ProviderContext<Base>& ctx, std::shared_ptr<de
 template <class Req, class Resp, class Base, class CallAsync>
 inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_ptr<detail::InvocationState> st,
                                        std::string method, Req req, CallAsync call_async,
-                                       std::shared_ptr<Result<Resp>> out) {
+                                       std::shared_ptr<Result<Resp>> out, bool sensitive_req, bool sensitive_resp) {
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     Invocation inv(ctx->services, st, /*owns_completion=*/false);
     Result<Resp> r = unexpected(module_error("handler did not finish"));
+    const WipeAtEnd<Result<Resp>> wipe_r(r, sensitive_resp);
 #if LOGOS_SDK_EXCEPTIONS
     try {
-        r = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+        co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), r, sensitive_resp);
     } catch (...) {
         const detail::PanicText reason(method);
         st->panicked.store(true, std::memory_order_release);
@@ -1741,9 +1765,10 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
     }
 #else
     (void)method;
-    r = co_await call_async(*ctx->instance, std::move(inv), std::move(req));
+    co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), r, sensitive_resp);
 #endif
     if (ctx->core->failed.failed() && r.has_value()) {
+        if (sensitive_resp) wipe_typed(r);
         r = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     }
     st->sync_wait->settle([&] { *out = std::move(r); });
@@ -1751,7 +1776,9 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
 
 template <class Req, class Resp, class Base, class CallAsync>
 inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::string_view method, Req req,
-                                            CallAsync call_async) {
+                                            CallAsync call_async, bool sensitive_req = false,
+                                            bool sensitive_resp = false) {
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     Executor* ex = ctx.core->resume_executor_ensure_started();
     if (ex == nullptr) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
@@ -1763,13 +1790,14 @@ inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::str
     if (ctx.core->failed.failed()) return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     auto out = std::make_shared<Result<Resp>>(unexpected(Failure(ErrorCode::NotReady, "module instance is stopping")));
     Task<void> t = run_sync_bridge_task<Req, Resp>(&ctx, st, std::string(method), std::move(req), std::move(call_async),
-                                                   out);
+                                                   out, sensitive_req, sensitive_resp);
     if (!spawn_root(std::move(t), ctx.core->task_tracker, *ex, &ctx.core->failed, &detail::InstanceCore::panic_hook,
                     ctx.core.get(), method)) {
         return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     }
     st->sync_wait->wait();
     if (st->sync_wait->failure) return unexpected(std::move(*st->sync_wait->failure));
+    const WipeAtEnd<Result<Resp>> wipe_out(*out, sensitive_resp);
     return std::move(*out);
 }
 
@@ -1789,8 +1817,11 @@ inline Result<std::vector<std::uint8_t>> dispatch_async_method_sync(ProviderCont
         return unexpected(std::move(f));
     }
     Req req = from_checked<Req>(*v);
+    const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
-    auto resp = sync_call_async_handler<Req, Resp>(ctx, method, std::move(req), std::move(call_async));
+    auto resp = sync_call_async_handler<Req, Resp>(ctx, method, std::move(req), std::move(call_async), sensitive_req,
+                                                   sensitive_resp);
+    const WipeAtEnd<Result<Resp>> wipe_resp(resp, sensitive_resp);
     if (!resp) return unexpected(std::move(resp).error());
     return encode_checked_bytes(*resp, resp_at, sensitive_resp);
 }
