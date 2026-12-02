@@ -61,6 +61,7 @@
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -435,9 +436,35 @@ private:
     bool closed_ = false;
 };
 
+// The calls that a route's or a route set's release must still release.
+class OpenCalls {
+public:
+    void add(std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(mu_);
+        ids_.insert(id);
+    }
+    void remove(std::uint64_t id) noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        ids_.erase(id);
+    }
+    std::unordered_set<std::uint64_t> take() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return std::exchange(ids_, {});
+    }
+    std::size_t size() const noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return ids_.size();
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::unordered_set<std::uint64_t> ids_;
+};
+
 struct ConsumerCallBox {
     std::uint64_t call_id = 0;
     std::uint64_t route_id = 0;  // 0: a Runtime Control call
+    std::shared_ptr<OpenCalls> open;
     CompletionCallback on_done;
     InstanceCore* core = nullptr;
     bool sensitive = false;
@@ -450,6 +477,7 @@ struct ConsumerCallBox {
     // The box goes once the call's `release` has returned.
     ~ConsumerCallBox() {
         if (callbacks) callbacks->close();
+        if (open) open->remove(call_id);
     }
 
     // [SPEC INTERFACE §2.9.2, l.2043] Completion trampoline: copies response bytes, releases the
@@ -924,7 +952,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     std::unordered_map<logos_subscription_id_t, std::shared_ptr<SubShared>> subs_by_id;
     std::unordered_map<logos_subscription_id_t, ErrorCode> pending_sub_ends;
     std::vector<std::shared_ptr<SubShared>> retired_subs;  // kept alive until `handle.vtable->release` returns
-    std::vector<std::uint64_t> call_ids;
+    const std::shared_ptr<OpenCalls> open_calls = std::make_shared<OpenCalls>();
 
     Executor* effective_resume_exec() noexcept {
         if (core != nullptr) return core->resume_executor_ensure_started();
@@ -968,13 +996,8 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             closing = true;
         }
         // 1. Release any prepared calls opened on this route.
-        std::vector<std::uint64_t> cids;
-        {
-            std::lock_guard<std::mutex> lock(subs_mu);
-            cids.swap(call_ids);
-        }
         if (release_set) {
-            for (std::uint64_t cid : cids) release_set->release_one(cid);
+            for (std::uint64_t cid : open_calls->take()) release_set->release_one(cid);
         }
 
         // 2. Unsubscribe and stop all active subscriptions on this route.
@@ -1496,6 +1519,8 @@ public:
 
     explicit operator bool() const noexcept { return shared_ != nullptr; }
     std::uint64_t route_id() const noexcept { return shared_ ? shared_->route_id : 0u; }
+    // The prepared calls on this route that are not released yet.
+    std::size_t open_calls() const noexcept { return shared_ ? shared_->open_calls->size() : 0u; }
 
     void set_on_end(EndCallback on_end) const noexcept {
         if (!shared_) return;
@@ -1606,6 +1631,7 @@ public:
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
         box->route_id = shared_->route_id;
+        box->open = shared_->open_calls;
         box->on_done = std::move(on_done);
         box->core = shared_->core;
         box->callbacks = detail::ModuleCallbacks::for_core(shared_->core);
@@ -1626,20 +1652,17 @@ public:
         cbs.complete = &detail::ConsumerCallBox::on_complete;
         cbs.user_data = box.get();
 
+        const std::string m(method);
         entry->enter_op();
         shared_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
-
-        std::string m(method);
         Result<void> st = unexpected(Failure(ErrorCode::NotReady, "route already released"));
         {
             const detail::RouteShared::Operation op(*shared_);
             if (!shared_->closing && shared_->handle.vtable != nullptr) {
                 logos_route_handle_t& h = shared_->handle;
+                shared_->open_calls->add(call_id);  // under the lock, so the route's release finds it (IF l.2005)
                 st = abi_check::read_status(h.vtable->prepare_call(&h, m.c_str(), params_cbor.data(),
                                                                    params_cbor.size(), &opts, &cbs, &entry->call));
-                // Under the lock, so the route's release finds the call (IF l.2005).
-                std::lock_guard<std::mutex> lock(shared_->subs_mu);
-                shared_->call_ids.push_back(call_id);
             }
         }
         if (!st) {
@@ -1843,20 +1866,20 @@ public:
     ~RouteSet() { close(); }
 
     explicit operator bool() const noexcept { return state_ != nullptr && state_->rc != nullptr; }
+    // The prepared Runtime Control calls of this route set that are not released yet.
+    std::size_t open_calls() const noexcept { return state_ ? state_->open_rc_calls->size() : 0u; }
 
     // Releases all prepared calls, subscriptions, and routes opened through this `RouteSet`
     // in strict phase order (calls -> subscriptions -> routes). A call whose completion this is, and the
     // route of one, are handed off (IF l.2043).
     void close() noexcept {
         if (!state_) return;
-        std::vector<std::uint64_t> cids;
         std::vector<Route> rs;
         {
             std::lock_guard<std::mutex> lock(state_->mu);
-            cids.swap(state_->rc_call_ids);
             rs.swap(state_->routes);
         }
-        for (std::uint64_t cid : cids) {
+        for (std::uint64_t cid : state_->open_rc_calls->take()) {
             if (!detail::is_in_completion_of(cid)) {
                 state_->release_set->release_one(cid);
             } else if (Executor* ex = state_->effective_handoff_exec()) {
@@ -1936,6 +1959,7 @@ public:
         const std::uint64_t call_id = state_->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
+        box->open = state_->open_rc_calls;
         box->on_done = std::move(on_done);
         box->core = state_->core;
         box->callbacks = detail::ModuleCallbacks::for_core(state_->core);
@@ -1956,10 +1980,10 @@ public:
         cbs.complete = &detail::ConsumerCallBox::on_complete;
         cbs.user_data = box.get();
 
+        const std::string m(method);
+        state_->open_rc_calls->add(call_id);
         entry->enter_op();
         state_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
-
-        std::string m(method);
         const logos_result_t pr = state_->rc->vtable->prepare_call(state_->rc, m.c_str(), params_cbor.data(),
                                                                    params_cbor.size(), &opts, &cbs, &entry->call);
         auto st = abi_check::read_status(pr);
@@ -1976,10 +2000,6 @@ public:
             return unexpected(std::move(chk).error());
         }
         entry->leave_op();
-        {
-            std::lock_guard<std::mutex> lock(state_->mu);
-            state_->rc_call_ids.push_back(call_id);
-        }
         return PreparedCall(state_->release_set, state_->effective_handoff_exec(), call_id, std::move(entry));
     }
 
@@ -2160,7 +2180,7 @@ private:
         Executor* resume_exec = nullptr;
         detail::InstanceCore* core = nullptr;
         std::mutex mu;
-        std::vector<std::uint64_t> rc_call_ids;
+        const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
         std::vector<Route> routes;
 
         Executor* effective_resume_exec() noexcept {

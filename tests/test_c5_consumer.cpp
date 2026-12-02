@@ -1659,4 +1659,24 @@ TEST(c5_identifiers_are_not_shared_by_two_instances) {
     mine->release();
 }
 
+// A route and a route set keep what they must still release, and no more.
+TEST(c5_released_calls_are_not_kept) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    std::optional<PreparedCall> kept;
+    for (int i = 0; i < 5; ++i) {
+        auto on_route = c.route->prepare_raw("m", kEmptyMap, std::nullopt, {});
+        auto on_rc = c.routes->prepare_rc_raw("m", kEmptyMap, std::nullopt, {});
+        CHECK(on_route.has_value() && on_rc.has_value());
+        CHECK_EQ(c.route->open_calls(), kept ? 2u : 1u);
+        CHECK_EQ(c.routes->open_calls(), 1u);
+        if (i == 0) kept = std::move(*on_route);
+    }
+    CHECK_EQ(c.route->open_calls(), 1u);
+    CHECK_EQ(c.routes->open_calls(), 0u);
+    c.route->release();
+    CHECK_EQ(c.route->open_calls(), 0u);
+    CHECK_EQ(c.rstate.calls.front()->release_count.load(), 1);
+}
+
 }  // namespace
