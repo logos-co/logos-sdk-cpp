@@ -13,8 +13,10 @@
 // - Fable C1: `AsyncCall<Resp>` ALWAYS resumes awaiting coroutines via `CompletionCell` posted
 //   resume (module thread in confined mode, lazy service thread in shared mode), never inline in
 //   the Runtime completion callback.
-// - G339: `Subscription` enforces a bounded 1024-event delivery queue on a dedicated delivery worker
-//   thread; overflow drains already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`.
+// - G339: `Subscription` enforces a bounded 1024-event delivery queue, delivered on a worker thread of
+//   its own (shared mode) or on the module thread (confined mode); overflow drains already-queued events,
+//   unsubscribes, and fires `on_end(ErrorCode::Module)`.
+// - Plan §3.3: in confined mode the completions and the end reports run on the module thread too.
 // - Handler rules (IF l.1480, l.1934-1940): sync RC/route calls are refused on a confined module
 //   thread (`NOT_READY`), route operations inside that route's own handler are refused (`NOT_READY`),
 //   dropping/releasing a route inside its own handler is deferred off-thread, and self-unsubscribing
@@ -364,12 +366,72 @@ struct RawCallOutcome {
     }
 };
 
+// [plan §3.3; G339] The callbacks of one call, subscription or route of a confined instance: each is
+// posted to the module thread, never run on the Runtime's. After `close` none begins; it waits for the
+// one that runs, unless this is the module thread, where that one is a frame of the caller's own. A post
+// the module thread refuses or drops (destroy, G440; a failed instance, G612) never runs.
+class ModuleCallbacks {
+public:
+    static std::shared_ptr<ModuleCallbacks> for_core(const InstanceCore* core) {
+        if (core == nullptr || !core->confined || !core->module_thread) return nullptr;
+        return std::make_shared<ModuleCallbacks>(core->module_thread);
+    }
+
+    explicit ModuleCallbacks(std::shared_ptr<ModuleThreadState> thread) noexcept : thread_(std::move(thread)) {}
+
+    template <class F>
+    static void post(const std::shared_ptr<ModuleCallbacks>& self, F&& fn) noexcept {
+        catch_all([&] {
+            (void)self->thread_->post(Closure([self, f = std::forward<F>(fn)]() mutable {
+                if (!self->enter()) return;
+                catch_all([&] { f(); });
+                self->leave();
+            }));
+        });
+    }
+
+    void close() noexcept {
+        std::unique_lock<std::mutex> lock(mu_);
+        closed_ = true;
+        if (thread_->runs_on_this_thread()) return;
+        cv_.wait(lock, [this] { return running_ == 0; });
+    }
+
+private:
+    bool enter() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (closed_) return false;
+        ++running_;
+        return true;
+    }
+    void leave() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        --running_;
+        cv_.notify_all();
+    }
+
+    std::shared_ptr<ModuleThreadState> thread_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::size_t running_ = 0;
+    bool closed_ = false;
+};
+
 struct ConsumerCallBox {
     std::uint64_t call_id = 0;
     CompletionCallback on_done;
     InstanceCore* core = nullptr;
     bool sensitive = false;
     std::atomic<bool> completed{false};
+    std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
+
+    ConsumerCallBox() = default;
+    ConsumerCallBox(const ConsumerCallBox&) = delete;
+    ConsumerCallBox& operator=(const ConsumerCallBox&) = delete;
+    // The box goes once the call's `release` has returned.
+    ~ConsumerCallBox() {
+        if (callbacks) callbacks->close();
+    }
 
     // [SPEC INTERFACE §2.9.2, l.2043] Completion trampoline: copies response bytes, releases the
     // runtime's response owner immediately, marks this thread as inside `call_id`'s completion so
@@ -399,16 +461,21 @@ struct ConsumerCallBox {
         // Release runtime response buffer before invoking user callback.
         guard_owner.clear();
 
-        const ActiveCompletionGuard comp_guard(box->call_id);
+        RawCallOutcome out(std::move(outcome), box->sensitive);
         CompletionCallback cb = std::move(box->on_done);
-        if (cb) {
-            if (!catch_all([&] { cb(std::move(outcome)); })) {
-                if (box->core != nullptr) {
-                    box->core->mark_failed_and_report("async_completion", /*deferred=*/true);
-                }
-            }
-        } else if (box->sensitive && outcome.has_value()) {
-            wipe(*outcome);
+        if (!cb) return;
+        if (box->callbacks) {
+            ModuleCallbacks::post(box->callbacks, [core = box->core, id = box->call_id, cb = std::move(cb),
+                                                   out = std::move(out)]() mutable { run(core, id, cb, out); });
+            return;
+        }
+        run(box->core, box->call_id, cb, out);
+    }
+
+    static void run(InstanceCore* core, std::uint64_t call_id, CompletionCallback& cb, RawCallOutcome& out) noexcept {
+        const ActiveCompletionGuard comp_guard(call_id);
+        if (!catch_all([&] { cb(std::move(out.result)); })) {
+            if (core != nullptr) core->mark_failed_and_report("async_completion", /*deferred=*/true);
         }
     }
 };
@@ -679,6 +746,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::weak_ptr<RouteShared> route_weak;
     std::shared_ptr<ReleaseSet> release_set;
     std::uint64_t release_entry_id = 0;
+    Executor* handoff_exec = nullptr;
     InstanceCore* core = nullptr;
     std::size_t delivery_bound = kMaxSubscriptionDeliveries;
     std::atomic<logos_subscription_id_t> sub_id{0};
@@ -697,7 +765,9 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::optional<ErrorCode> runtime_end;
 
     std::mutex worker_mu;
-    std::thread worker;
+    std::thread worker;                          // shared mode
+    std::uint64_t join_entry_id = 0;             // under `worker_mu`: the worker has ended its own subscription
+    std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     logos_subscription_id_t id() const noexcept { return sub_id.load(std::memory_order_acquire); }
 
@@ -729,22 +799,20 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
                 // then unsubscribe and fire `on_end(ErrorCode::Module)`.
                 wipe(bytes);
                 overflowed = true;
-                q_cv.notify_all();
-                return;
-            }
-#if LOGOS_SDK_EXCEPTIONS
-            try {
-                events.push_back(std::move(bytes));
-            } catch (...) {
+            } else if (!catch_all([&] { events.push_back(std::move(bytes)); })) {
                 overflowed = true;
-                q_cv.notify_all();
-                return;
             }
-#else
-            events.push_back(std::move(bytes));
-#endif
         }
-        q_cv.notify_one();
+        schedule();
+    }
+
+    // Each item queued, an end included, has one wake of the worker or one post to the module thread.
+    void schedule() noexcept {
+        if (callbacks) {
+            catch_all([&] { ModuleCallbacks::post(callbacks, [self = shared_from_this()] { self->deliver_next(); }); });
+        } else {
+            q_cv.notify_all();
+        }
     }
 
     void signal_runtime_end(ErrorCode reason) noexcept {
@@ -752,13 +820,16 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
             std::lock_guard<std::mutex> lock(q_mu);
             if (!runtime_end.has_value()) runtime_end = reason;
         }
-        q_cv.notify_all();
+        schedule();
     }
 
     Result<void> unsubscribe_and_stop() noexcept;
 
-    bool start_worker() noexcept {
+    bool start_delivery() noexcept {
         auto self = shared_from_this();
+        if (core != nullptr && core->confined) {
+            return catch_all([&] { callbacks = ModuleCallbacks::for_core(core); }) && callbacks != nullptr;
+        }
         std::lock_guard<std::mutex> lock(worker_mu);
 #if LOGOS_SDK_EXCEPTIONS
         try {
@@ -773,6 +844,9 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     }
 
     void delivery_loop() noexcept;
+    // Delivers one event or the end; false when nothing is left to deliver.
+    bool deliver_next() noexcept;
+    void keep_worker_for_join(std::thread t) noexcept;
 
     static void event_trampoline(const char*, const std::uint8_t* cbor_data, std::size_t cbor_data_len,
                                  void* user_data) noexcept {
@@ -809,6 +883,8 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     std::mutex handle_mu;
     bool closing = false;  // the release has begun: no new call or subscription
     bool released = false;
+
+    std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     std::mutex end_mu;
     EndCallback on_end;
@@ -904,6 +980,8 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             handle = logos_route_handle_t{};
         }
 
+        if (callbacks) callbacks->close();
+
         // 4. Now that `vtable->release` has returned, no more runtime callbacks can fire on this
         //    route, so retired subscription boxes and end callbacks can be safely dropped
         //    (breaking any reference cycle when a user callback captures a `Route` handle).
@@ -935,11 +1013,24 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             }
         }
         if (cb) {
-            const ActiveRouteHandlerGuard rg(self->route_id);
-            const OnHandleGuard on(self->route_id);
-            if (!catch_all([&] { cb(ec); })) {
-                if (self->core != nullptr) self->core->mark_failed_and_report("route_end", /*deferred=*/true);
-            }
+            self->run_end_callback([self, cb = std::move(cb), ec] {
+                const OnHandleGuard on(self->route_id);
+                const ActiveRouteHandlerGuard rg(self->route_id);
+                if (!catch_all([&] { cb(ec); })) {
+                    if (self->core != nullptr) self->core->mark_failed_and_report("route_end", /*deferred=*/true);
+                }
+            });
+        }
+    }
+
+    // Here, or on the module thread of a confined instance. The route lives until its release returns,
+    // which `callbacks` waits for.
+    template <class F>
+    void run_end_callback(F&& f) noexcept {
+        if (callbacks) {
+            ModuleCallbacks::post(callbacks, std::forward<F>(f));
+        } else {
+            f();
         }
     }
 
@@ -965,14 +1056,16 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             cb = self->on_sub_end;
         }
         if (cb) {
-            const ActiveRouteHandlerGuard rg(self->route_id);
-            const ActiveSubHandlerGuard sg(sub_id);
-            const OnHandleGuard on(self->route_id);
-            if (!catch_all([&] { cb(sub_id, ec); })) {
-                if (self->core != nullptr) {
-                    self->core->mark_failed_and_report("subscription_end", /*deferred=*/true);
+            self->run_end_callback([self, cb = std::move(cb), sub_id, ec] {
+                const ActiveRouteHandlerGuard rg(self->route_id);
+                const ActiveSubHandlerGuard sg(sub_id);
+                const OnHandleGuard on(self->route_id);
+                if (!catch_all([&] { cb(sub_id, ec); })) {
+                    if (self->core != nullptr) {
+                        self->core->mark_failed_and_report("subscription_end", /*deferred=*/true);
+                    }
                 }
-            }
+            });
         }
     }
 };
@@ -1001,6 +1094,10 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
         for (auto& ev : events) wipe(ev);
         events.clear();
     }
+    if (callbacks) {
+        callbacks->close();
+        return res;
+    }
     q_cv.notify_all();
     std::thread to_finish;
     {
@@ -1009,7 +1106,7 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
     }
     if (to_finish.joinable()) {
         if (self_unsub || to_finish.get_id() == std::this_thread::get_id()) {
-            to_finish.detach();
+            keep_worker_for_join(std::move(to_finish));
         } else {
             to_finish.join();
         }
@@ -1017,47 +1114,79 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
     return res;
 }
 
-inline void SubShared::delivery_loop() noexcept {
-    while (true) {
-        std::vector<std::uint8_t> ev;
-        bool has_ev = false;
-        std::optional<ErrorCode> end_code;
-        bool is_overflow = false;
-        {
-            std::unique_lock<std::mutex> lock(q_mu);
-            q_cv.wait(lock, [this] { return !events.empty() || closed || overflowed || runtime_end.has_value(); });
-            if (!events.empty()) {
-                ev = std::move(events.front());
-                events.pop_front();
-                has_ev = true;
-            } else if (overflowed) {
-                end_code = ErrorCode::Module;
-                is_overflow = true;
-            } else if (runtime_end.has_value()) {
-                end_code = *runtime_end;
-            } else {
-                return;
-            }
-        }
-        if (has_ev) {
-            const ActiveRouteHandlerGuard rg(route_id);
-            const ActiveSubHandlerGuard sg(id());
-            if (!catch_all([&] { on_event(std::move(ev)); })) {
-                if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
-            }
-            continue;
-        }
-        if (end_code.has_value()) {
-            if (is_overflow && !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
-                const logos_subscription_id_t sid = id();
-                if (sid != 0) {
-                    if (auto r = route_weak.lock()) (void)r->raw_unsubscribe(sid);
-                }
-            }
-            fire_end_once(*end_code);
-            return;
+// A worker whose subscription ended itself: joined on the service thread once its loop is over, or by
+// destroy's sweep (IF l.1956-1958).
+struct WorkerJoinEntry final : ReleaseEntry {
+    std::thread worker;
+    explicit WorkerJoinEntry(std::thread t) noexcept : worker(std::move(t)) {}
+    WorkerJoinEntry(const WorkerJoinEntry&) = delete;
+    WorkerJoinEntry& operator=(const WorkerJoinEntry&) = delete;
+    ~WorkerJoinEntry() override { release_now(); }
+    void release_now() noexcept override {
+        if (!worker.joinable()) return;
+        if (worker.get_id() == std::this_thread::get_id()) {
+            worker.detach();  // the set itself was dropped by the worker: no instance is left to join it
+        } else {
+            worker.join();
         }
     }
+};
+
+inline void SubShared::keep_worker_for_join(std::thread t) noexcept {
+    auto entry = std::make_shared<WorkerJoinEntry>(std::move(t));
+    std::lock_guard<std::mutex> lock(worker_mu);
+    join_entry_id = release_set->insert(std::move(entry), kReleasePhaseSubscription);
+}
+
+inline void SubShared::delivery_loop() noexcept {
+    do {
+        std::unique_lock<std::mutex> lock(q_mu);
+        q_cv.wait(lock, [this] { return !events.empty() || closed || overflowed || runtime_end.has_value(); });
+    } while (deliver_next());
+    std::uint64_t join_id = 0;
+    {
+        std::lock_guard<std::mutex> lock(worker_mu);
+        join_id = join_entry_id;
+    }
+    if (join_id == 0 || handoff_exec == nullptr) return;
+    // Refused (teardown): the entry stays in the release set for destroy step 4.
+    (void)handoff_exec->post(Closure([set = release_set, join_id] { set->release_one(join_id); }));
+}
+
+inline bool SubShared::deliver_next() noexcept {
+    std::vector<std::uint8_t> ev;
+    std::optional<ErrorCode> end_code;
+    bool is_overflow = false;
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        if (!events.empty()) {
+            ev = std::move(events.front());
+            events.pop_front();
+        } else if (overflowed) {
+            end_code = ErrorCode::Module;
+            is_overflow = true;
+        } else if (runtime_end.has_value()) {
+            end_code = *runtime_end;
+        } else {
+            return false;
+        }
+    }
+    if (!end_code.has_value()) {
+        const ActiveRouteHandlerGuard rg(route_id);
+        const ActiveSubHandlerGuard sg(id());
+        if (!catch_all([&] { on_event(std::move(ev)); })) {
+            if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
+        }
+        return true;
+    }
+    if (is_overflow && !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
+        const logos_subscription_id_t sid = id();
+        if (sid != 0) {
+            if (auto r = route_weak.lock()) (void)r->raw_unsubscribe(sid);
+        }
+    }
+    fire_end_once(*end_code);
+    return false;
 }
 
 // Deterministic CBOR encoding/decoding helpers for Runtime Control route messages.
@@ -1270,6 +1399,7 @@ public:
         shared->handoff_exec = handoff_exec;
         shared->resume_exec = resume_exec;
         shared->core = core;
+        shared->callbacks = detail::ModuleCallbacks::for_core(core);
         shared->on_end = std::move(on_end);
         shared->on_sub_end = std::move(on_sub_end);
 
@@ -1413,6 +1543,7 @@ public:
         box->call_id = call_id;
         box->on_done = std::move(on_done);
         box->core = shared_->core;
+        box->callbacks = detail::ModuleCallbacks::for_core(shared_->core);
         box->sensitive = sensitive_resp;
 
         auto entry = std::make_shared<PreparedCallEntry>();
@@ -1524,11 +1655,12 @@ public:
         sub->route_weak = shared_;
         sub->release_set = shared_->release_set;
         sub->core = shared_->core;
+        sub->handoff_exec = shared_->effective_handoff_exec();
         sub->delivery_bound = delivery_bound;
         sub->on_event = std::move(on_event);
         sub->on_end = std::move(on_end);
 
-        if (!sub->start_worker()) {
+        if (!sub->start_delivery()) {
             return unexpected(module_error("failed to start subscription delivery thread"));
         }
 
@@ -1725,6 +1857,7 @@ public:
         box->call_id = call_id;
         box->on_done = std::move(on_done);
         box->core = state_->core;
+        box->callbacks = detail::ModuleCallbacks::for_core(state_->core);
         box->sensitive = sensitive_resp;
 
         auto entry = std::make_shared<PreparedCallEntry>();

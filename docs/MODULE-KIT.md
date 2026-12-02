@@ -167,10 +167,12 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 - Construct a `RouteSet` via `RouteSet::create(init.services)`.
 - Open routes with `set.open_route(req, on_route_end)` and wrap each `Route` in the generated
   `::logos::client::<Module>Client(route)`.
-- Every `Subscription` enforces G339's **1024-event** delivery bound on a dedicated delivery worker:
-  exceeding 1024 queued events drains already-queued events, unsubscribes, and fires
-  `on_end(ErrorCode::Module)`. Self-unsubscribing inside an event handler is safe and avoids
-  self-join deadlock.
+- Every `Subscription` enforces G339's **1024-event** delivery bound: exceeding 1024 queued events drains
+  already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. Self-unsubscribing inside
+  an event handler is safe and avoids self-join deadlock.
+- In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
+  on the Runtime's thread. In confined mode event handlers, end reports and completions all run on the
+  module thread. One that still waits there when its subscription, call or route is released never runs.
 - The operations on one `Route` (and its copies) run one at a time, its release included (IF l.1934): a
   blocking call holds the route until it returns. Use another route for calls that must run at once. In
   one of the route's end callbacks, calls are refused `NOT_READY`, and `release()` and `unsubscribe()`

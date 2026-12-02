@@ -11,6 +11,8 @@
 //   the completion callback's thread.
 // - G339: subscription delivery bound drains already-queued events on overflow, unsubscribes, and
 //   fires `on_end(ErrorCode::Module)`; self-unsubscribe inside event handler does not deadlock.
+// - G339, §3.3: a confined instance's event handlers, end reports and completions run on its module
+//   thread; a worker whose subscription ended itself is joined before destroy returns.
 // - Handler rules (IF l.1934-1940, §3.3): sync call refused on confined module thread (`NOT_READY`),
 //   route op inside its own handler refused (`NOT_READY`), route release inside its own handler
 //   deferred off-thread.
@@ -901,6 +903,231 @@ TEST(c5_handler_rules_and_confined_sync_refusal) {
 
     set->sweep_all();
     svc.close();
+}
+
+// --- F10: a confined instance's callbacks run on its module thread (plan §3.3 l.606; G339) ---------
+
+bool eventually(const std::function<bool()>& done) {
+    for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return done();
+}
+
+// A confined instance and a route of its own.
+struct ConfinedConsumer {
+    logos_runtime_control_binding_t rc{};  // no vtable
+    std::shared_ptr<detail::InstanceCore> core;
+    MockRouteState rstate;
+
+    ConfinedConsumer() {
+        logos_module_init_input_t in{};
+        in.runtime_control = &rc;
+        core = std::make_shared<detail::InstanceCore>(in, /*is_confined=*/true);
+        CHECK(core->start_confined());
+    }
+    Result<Route> open(EndCallback on_end = {}, SubEndCallback on_sub_end = {}) {
+        return Route::from_raw(make_mock_route(rstate), core->release_set, &core->service_thread, nullptr, core.get(),
+                               std::move(on_end), std::move(on_sub_end));
+    }
+    // Destroy's step 4 (`ProviderContext::destroy_all`).
+    void close() {
+        core->release_set->sweep_all();
+        core->module_thread->close();
+        core->service_thread.close();
+        core->release_set->sweep_all();
+    }
+};
+
+TEST(c5_confined_callbacks_run_on_the_module_thread) {
+    ConfinedConsumer c;
+    std::atomic<int> ran{0};
+    std::atomic<int> off_thread{0};
+    const auto note = [&] {
+        if (!c.core->module_thread->runs_on_this_thread()) off_thread.fetch_add(1);
+        ran.fetch_add(1);
+    };
+    auto route = c.open([&](ErrorCode) { note(); }, [&](logos_subscription_id_t, ErrorCode) { note(); });
+    CHECK(route.has_value());
+    auto sub = route->subscribe_raw(
+        "e", [&](std::vector<std::uint8_t>) { note(); }, [&](ErrorCode) { note(); });
+    CHECK(sub.has_value());
+    const std::uint8_t ev[1] = {0xa0};
+    c.rstate.push_event(sub->id(), ev);
+    CHECK(eventually([&] { return ran.load() == 1; }));
+    c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);  // the subscription's end, then the route's report
+    CHECK(eventually([&] { return ran.load() == 3; }));
+    auto prep = route->prepare_raw("m", ev, std::nullopt, [&](Result<std::vector<std::uint8_t>> r) {
+        if (r) note();
+    });
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+    c.rstate.calls.back()->fire_complete(LOGOS_OK, ev);
+    CHECK(eventually([&] { return ran.load() == 4; }));
+    c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+    CHECK(eventually([&] { return ran.load() == 5; }));
+    CHECK_EQ(off_thread.load(), 0);
+    prep->release();
+    (void)sub->unsubscribe();
+    route->release();
+    c.close();
+}
+
+// [G339] The module thread ends a subscription, a call and a route whose callbacks wait for it: they
+// never run, and it does not wait for itself.
+TEST(c5_confined_release_on_the_module_thread_drops_what_waits) {
+    auto c = std::make_unique<ConfinedConsumer>();
+    auto late = std::make_shared<std::atomic<int>>(0);
+    auto route = c->open([late](ErrorCode) { late->fetch_add(1); });
+    CHECK(route.has_value());
+    auto sub = route->subscribe_raw("e", [late](std::vector<std::uint8_t>) { late->fetch_add(1); });
+    CHECK(sub.has_value());
+    const std::uint8_t ev[1] = {0xa0};
+    auto prep =
+        route->prepare_raw("m", ev, std::nullopt, [late](Result<std::vector<std::uint8_t>>) { late->fetch_add(1); });
+    CHECK(prep.has_value());
+    CHECK(prep->submit().has_value());
+
+    std::atomic<bool> in{false};
+    std::atomic<bool> go{false};
+    std::atomic<bool> out{false};
+    (void)c->core->module_thread->post(Closure([&] {
+        in.store(true);
+        while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        (void)sub->unsubscribe();
+        prep->release();
+        route->release();
+        out.store(true);
+    }));
+    CHECK(eventually([&] { return in.load(); }));
+    for (int i = 0; i < 3; ++i) c->rstate.push_event(sub->id(), ev);
+    c->rstate.calls.back()->fire_complete(LOGOS_OK, ev);
+    c->rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+    const int before = late->load();
+    go.store(true);
+    CHECK(eventually([&] { return out.load(); }));
+    if (!out.load()) std::abort();  // the module thread waits for itself and holds everything above
+    CHECK_EQ(before, 0);
+    c->close();
+    CHECK_EQ(late->load(), 0);
+    CHECK_EQ(c->rstate.release_count.load(), 1);
+}
+
+// [SPEC INTERFACE l.1416-1419, l.2043] From another thread, the end of each waits for the callback that runs.
+TEST(c5_confined_release_waits_for_a_running_callback) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (int kind = 0; kind < 3; ++kind) {
+        ConfinedConsumer c;
+        std::atomic<bool> in{false};
+        std::atomic<bool> go{false};
+        std::atomic<bool> left{false};
+        const auto hold = [&] {
+            in.store(true);
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            left.store(true);
+        };
+        auto route = c.open([&](ErrorCode) { hold(); });
+        CHECK(route.has_value());
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { hold(); });
+        CHECK(sub.has_value());
+        auto prep = route->prepare_raw("m", ev, std::nullopt, [&](Result<std::vector<std::uint8_t>>) { hold(); });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        std::thread runtime([&] {
+            if (kind == 0) c.rstate.push_event(sub->id(), ev);
+            if (kind == 1) c.rstate.calls.back()->fire_complete(LOGOS_OK, ev);
+            if (kind == 2) c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+        });
+        CHECK(eventually([&] { return in.load(); }));
+        std::atomic<bool> returned{false};
+        std::atomic<bool> early{false};
+        std::thread other([&] {
+            if (kind == 0) (void)sub->unsubscribe();
+            if (kind == 1) prep->release();
+            if (kind == 2) route->release();
+            early.store(!left.load());
+            returned.store(true);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        go.store(true);
+        CHECK(eventually([&] { return returned.load(); }));
+        other.join();
+        runtime.join();
+        CHECK(!early.load());
+        prep->release();
+        (void)sub->unsubscribe();
+        route->release();
+        c.close();
+    }
+}
+
+// [G339] At the bound the queued events are delivered, then the end, all on the module thread.
+TEST(c5_confined_delivery_bound_overflow) {
+    ConfinedConsumer c;
+    auto route = c.open();
+    CHECK(route.has_value());
+    std::atomic<int> heard{0};
+    std::atomic<int> heard_at_end{-1};
+    std::atomic<int> code{-1};
+    std::atomic<bool> go{false};
+    auto sub = route->subscribe_raw_bounded(
+        "e", 8, [&](std::vector<std::uint8_t>) { heard.fetch_add(1); },
+        [&](ErrorCode ec) {
+            heard_at_end.store(heard.load());
+            code.store(static_cast<int>(ec));
+        });
+    CHECK(sub.has_value());
+    (void)c.core->module_thread->post(Closure([&] {
+        while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }));
+    const std::uint8_t ev[1] = {0xa0};
+    for (int i = 0; i < 10; ++i) c.rstate.push_event(sub->id(), ev);
+    go.store(true);
+    CHECK(eventually([&] { return code.load() != -1; }));
+    CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+    CHECK_EQ(heard_at_end.load(), 8);
+    CHECK_EQ(c.rstate.unsub_count.load(), 1);
+    (void)sub->unsubscribe();
+    route->release();
+    c.close();
+    CHECK_EQ(heard.load(), 8);
+}
+
+// [SPEC INTERFACE l.1956-1958] A shared instance's worker that unsubscribed itself is joined by destroy's sweep.
+TEST(c5_self_unsubscribed_worker_is_joined_by_the_sweep) {
+    struct Leaves {
+        std::atomic<bool>* gone;
+        explicit Leaves(std::atomic<bool>* g) : gone(g) {}
+        Leaves(const Leaves&) = delete;
+        Leaves& operator=(const Leaves&) = delete;
+        ~Leaves() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            gone->store(true);
+        }
+    };
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    auto holder = std::make_shared<std::optional<Subscription>>();
+    std::atomic<bool> unsubscribed{false};
+    auto gone = std::make_unique<std::atomic<bool>>(false);
+    auto sub = route->subscribe_raw("e", [&, holder](std::vector<std::uint8_t>) {
+        const Leaves leaves(gone.get());
+        (void)(*holder)->unsubscribe();
+        unsubscribed.store(true);
+    });
+    CHECK(sub.has_value());
+    const auto sid = sub->id();
+    holder->emplace(std::move(*sub));
+    const std::uint8_t ev[1] = {0xa0};
+    rstate.push_event(sid, ev);
+    CHECK(eventually([&] { return unsubscribed.load(); }));
+    route->release();
+    set->sweep_all();
+    CHECK(gone->load());
+    svc.close();
+    if (!gone->load()) (void)gone.release();  // the worker still uses it
+    holder->reset();
 }
 
 // --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
