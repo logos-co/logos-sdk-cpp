@@ -829,6 +829,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     InstanceCore* core = nullptr;
     std::size_t delivery_bound = kMaxSubscriptionDeliveries;
     std::atomic<logos_subscription_id_t> sub_id{0};
+    std::atomic<bool> subscribed{false};  // `sub_id` is the subscription's, whatever its value (IF l.1395)
     std::atomic<bool> unsubscribed{false};
     std::atomic<bool> end_fired{false};
 
@@ -849,6 +850,10 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     logos_subscription_id_t id() const noexcept { return sub_id.load(std::memory_order_acquire); }
+    // For the guard of its handlers, which may begin before `subscribe` has returned.
+    std::uint64_t route_if_subscribed() const noexcept {
+        return subscribed.load(std::memory_order_acquire) ? route_id : 0u;
+    }
 
     void fire_end_once(ErrorCode reason) noexcept {
         if (end_fired.exchange(true, std::memory_order_acq_rel)) return;
@@ -859,7 +864,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         }
         if (cb && !instance_failed(core)) {
             const ActiveRouteHandlerGuard rg(route_id);
-            const ActiveSubHandlerGuard sg(id());
+            const ActiveSubHandlerGuard sg(route_if_subscribed(), id());
             if (!catch_all([&] { cb(reason); })) {
                 if (core != nullptr) core->mark_failed_and_report("subscription_end", /*deferred=*/true);
             }
@@ -1146,7 +1151,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             self->run_end_callback([self, cb = std::move(cb), sub_id, ec] {
                 if (instance_failed(self->core)) return;
                 const ActiveRouteHandlerGuard rg(self->route_id);
-                const ActiveSubHandlerGuard sg(sub_id);
+                const ActiveSubHandlerGuard sg(self->route_id, sub_id);
                 const OnHandleGuard on(self->route_id);
                 if (!catch_all([&] { cb(sub_id, ec); })) {
                     if (self->core != nullptr) {
@@ -1167,15 +1172,14 @@ struct RouteReleaseEntry final : ReleaseEntry {
 };
 
 inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
-    const bool first = !unsubscribed.exchange(true, std::memory_order_acq_rel);
     Result<void> res;
-    const logos_subscription_id_t sid = id();
-    if (first && sid != 0) {
+    const bool known = subscribed.load(std::memory_order_acquire);
+    if (known && !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
         if (auto r = route_weak.lock()) {
-            res = r->raw_unsubscribe(sid);
+            res = r->raw_unsubscribe(id());
         }
     }
-    const bool self_unsub = is_in_sub_handler(route_id, sid);
+    const bool self_unsub = known && is_in_sub_handler(route_id, id());
     {
         std::lock_guard<std::mutex> lock(q_mu);
         closed = true;
@@ -1266,17 +1270,15 @@ inline bool SubShared::deliver_next() noexcept {
             return true;
         }
         const ActiveRouteHandlerGuard rg(route_id);
-        const ActiveSubHandlerGuard sg(id());
+        const ActiveSubHandlerGuard sg(route_if_subscribed(), id());
         if (!catch_all([&] { on_event(std::move(ev)); })) {
             if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
         }
         return true;
     }
-    if (is_overflow && !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
-        const logos_subscription_id_t sid = id();
-        if (sid != 0) {
-            if (auto r = route_weak.lock()) (void)r->raw_unsubscribe(sid);
-        }
+    if (is_overflow && subscribed.load(std::memory_order_acquire) &&
+        !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
+        if (auto r = route_weak.lock()) (void)r->raw_unsubscribe(id());
     }
     fire_end_once(*end_code);
     return false;
@@ -1794,9 +1796,10 @@ public:
                 st = abi_check::read_status(
                     h.vtable->subscribe(&h, ev.c_str(), &detail::SubShared::event_trampoline, sub.get(), &sid));
             }
-            if (st && sid != 0) {
+            if (st) {
                 // Under the lock, so the route's release finds the subscription.
                 sub->sub_id.store(sid, std::memory_order_release);
+                sub->subscribed.store(true, std::memory_order_release);
                 sub->release_entry_id = shared_->release_set->alloc_id();
                 shared_->release_set->insert_with_id(sub->release_entry_id,
                                                      std::make_shared<detail::SubReleaseEntry>(sub),
@@ -1808,17 +1811,11 @@ public:
                     early_end = pit->second;
                     shared_->pending_sub_ends.erase(pit);
                 }
-            } else if (st) {
-                // [SPEC INTERFACE l.1436] OK without an identifier: the handler may be registered, and nothing
-                // can unregister it.
-                std::lock_guard<std::mutex> lock(shared_->subs_mu);
-                shared_->retired_subs.push_back(sub);
             }
         }
-        if (!st || sid == 0) {
+        if (!st) {
             (void)sub->unsubscribe_and_stop();
-            if (!st) return unexpected(std::move(st).error());
-            return unexpected(module_error("subscribe returned zero subscription id"));
+            return unexpected(std::move(st).error());
         }
         if (early_end.has_value()) sub->signal_runtime_end(*early_end);
         return Subscription(std::move(sub));

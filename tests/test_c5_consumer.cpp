@@ -1344,26 +1344,93 @@ TEST(c5_failed_instance_answers_an_awaited_call) {
 }
 
 // [SPEC INTERFACE l.1436] The callback state lives until an unsubscription returned OK or the route's
-// release did: not shorter when the handle's `subscribe` or `unsubscribe` breaks its word.
+// release did: not shorter when the handle's `unsubscribe` fails.
 TEST(c5_callback_state_outlives_a_registration_that_may_remain) {
-    for (const bool zero_id : {false, true}) {
+    for (const logos_subscription_id_t id : {0u, 1u}) {
         ConfinedConsumer c(/*confined=*/false);
         auto route = c.open();
         CHECK(route.has_value());
         auto state = std::make_shared<int>(0);
         const std::weak_ptr<int> alive = state;
-        if (zero_id) c.rstate.next_sub = 0;
-        if (!zero_id) c.rstate.unsub_code = LOGOS_ERR_TRANSPORT;
+        c.rstate.next_sub = id;
+        c.rstate.unsub_code = LOGOS_ERR_TRANSPORT;
         {
             auto sub = route->subscribe_raw("e", [state = std::move(state)](std::vector<std::uint8_t>) {});
-            CHECK(sub.has_value() == !zero_id);
-            if (sub) CHECK(!sub->unsubscribe().has_value());
+            CHECK(sub.has_value());
+            CHECK(!sub->unsubscribe().has_value());
         }
         CHECK(!alive.expired());
         const std::uint8_t ev[1] = {0xa0};
-        c.rstate.push_event(zero_id ? 0 : 1, ev);  // the Runtime may still do this
+        c.rstate.push_event(id, ev);  // the Runtime may still do this
         route->release();
         CHECK(alive.expired());
+        c.close();
+    }
+}
+
+// [SPEC INTERFACE l.1395] Any value is an identifier, 0 too.
+TEST(c5_subscription_identifier_may_be_zero) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> seen{0};
+        std::atomic<int> ended{-1};
+        const auto on_end = [&](ErrorCode code) { ended.store(static_cast<int>(code)); };
+
+        // Delivers, and is unsubscribed.
+        c.rstate.next_sub = 0;
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { seen.fetch_add(1); });
+        CHECK(sub.has_value());
+        CHECK_EQ(sub->id(), 0u);
+        c.rstate.push_event(0, ev);
+        CHECK(eventually([&] { return seen.load() == 1; }));
+        CHECK(sub->unsubscribe().has_value());
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+
+        // Reports its end.
+        c.rstate.next_sub = 0;
+        auto ends = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {}, on_end);
+        CHECK(ends.has_value());
+        c.rstate.fire_sub_end(0, LOGOS_ERR_TRANSPORT);
+        CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::Transport); }));
+        ended.store(-1);
+        CHECK(ends->unsubscribe().has_value());
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+
+        // Is ended by its own handler.
+        c.rstate.next_sub = 0;
+        std::optional<Subscription> own;
+        std::atomic<bool> go{false};
+        std::atomic<int> ended_itself{-1};
+        auto mine = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ended_itself.store(own->unsubscribe().has_value() ? 1 : 0);
+        });
+        CHECK(mine.has_value());
+        own = std::move(*mine);
+        c.rstate.push_event(0, ev);
+        go.store(true);
+        CHECK(eventually([&] { return ended_itself.load() == 1; }));
+        CHECK_EQ(c.rstate.unsub_count.load(), 3);
+
+        // Is unsubscribed past its bound.
+        c.rstate.next_sub = 0;
+        go.store(false);
+        auto bounded = route->subscribe_raw_bounded(
+            "e", 1,
+            [&](std::vector<std::uint8_t>) {
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            on_end);
+        CHECK(bounded.has_value());
+        for (int i = 0; i < 3; ++i) c.rstate.push_event(0, ev);
+        go.store(true);
+        CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::Module); }));
+        CHECK_EQ(c.rstate.unsub_count.load(), 4);
+        (void)bounded->unsubscribe();
+        route->release();
         c.close();
     }
 }
