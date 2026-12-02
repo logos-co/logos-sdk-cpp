@@ -118,6 +118,21 @@ artifacts, and `logos-module-check` does not run on them.
 - **No capturing coroutine lambdas (CP.51):** Always write free or member coroutine functions taking
   state by value; lambda captures are destroyed before the coroutine's first suspension point resumes.
 
+### Cancel Closures (`inv.on_cancel`)
+- The closure runs once, on any thread: the one that cancels, the one that calls `_MODULE_destroy`, or at once
+  where it is registered when the call is cancelled already.
+- It must not wait (IF l.2111), and must tolerate that its operation is gone (IF l.2107-2108). Nothing
+  deregisters it, so it can run after its handler has returned: it owns what it captures. One that never runs
+  is destroyed on the thread that drops the call's state last.
+- The Runtime's cancel of a synchronous entry runs no closure registered before it. There, also when an async
+  handler serves the entry, only polling `inv.is_cancelled()` sees that cancel.
+- What it throws fails its call and the instance (§5).
+- It may run on a failed instance, so let it only wake something. When a confined instance fails, the
+  closures of the calls that still wait run once, on the thread that recorded the failure, or at once when
+  registered later. They are the one exception to "none of your code begins" (§5), and what they throw there
+  changes nothing more. Such a call reads as cancelled by the Runtime (`is_runtime_cancelled()`): there is no
+  third reason.
+
 ### Blocking Lanes
 Create named worker pools with `services.add_lane(LaneConfig{...})`:
 - `add_lane` gives null when a worker cannot start, and after destroy has closed the lanes: check it.

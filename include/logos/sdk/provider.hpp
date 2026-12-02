@@ -743,16 +743,22 @@ struct InvocationState {
             if (cell) cell->complete(is_teardown);
         }
         for (auto& cb : cbs) {
-            if (cb) catch_all([&] { cb(); });
+            if (cb) run_cancel(cb);
         }
     }
 
+    // [G611] A cancel closure's exception is its call's own, and fails the instance. Those of a failed one
+    // still run, and there it changes nothing more (G790).
+    void run_cancel(Closure& cb) noexcept {
+        if (catch_all([&] { cb(); }) || core == nullptr || core->failed.failed()) return;
+        panicked.store(true, std::memory_order_release);
+        core->mark_failed_and_report(method, /*deferred=*/true);
+    }
+
+    // [SPEC INTERFACE l.2105-2111] On any thread, and never in a wait: the Runtime's cancel hook may run it.
     void on_cancel(Closure cb) noexcept {
         if (!cb) return;
-        if (is_cancelled()) {
-            catch_all([&] { cb(); });
-            return;
-        }
+        if (is_cancelled()) return run_cancel(cb);
         bool fire_now = false;
         {
             std::lock_guard<std::mutex> lock(cancel_mu);
@@ -762,7 +768,7 @@ struct InvocationState {
                 catch_all([&] { cancel_callbacks.push_back(std::move(cb)); });
             }
         }
-        if (fire_now) catch_all([&] { cb(); });
+        if (fire_now) run_cancel(cb);
     }
 
     bool wait_for_cancel(std::chrono::milliseconds timeout) noexcept {

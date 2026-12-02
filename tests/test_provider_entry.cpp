@@ -254,6 +254,7 @@ struct Shared {
     std::shared_ptr<Lane> lane;
     std::shared_ptr<CompletionCell<bool>> cell;
     std::optional<Invocation> kept;
+    std::atomic<int> closures{0};
 };
 std::shared_ptr<Shared> g_shared;
 
@@ -1126,6 +1127,110 @@ TEST(entry_async_handler_of_an_instance_that_fails_answers_module_error) {
         CHECK_EQ(inv.message, std::string(kFailedInstanceText));
     }
 }
+
+#if LOGOS_SDK_EXCEPTIONS
+// --- Cancel closures (IF l.2105-2111) -------------------------------------------------------------------
+
+// Once cancelled, waits for what its closure does to the instance.
+Task<Result<Reason>> cancel_closure_throws(Base&, Invocation inv, Reason r) {
+    inv.on_cancel(Closure([] { throw std::runtime_error("SECRET"); }));
+    g_shared->started.set();
+    (void)co_await inv.cancelled();
+    (void)until([&] { return inv.services().core_ptr()->failed.failed(); });
+    co_return r;
+}
+
+// [G611] What a closure throws is its call's own, and fails the instance.
+TEST(entry_cancel_closure_that_throws_fails_its_call) {
+    for (const bool confined : {false, true}) {
+        g_shared = std::make_shared<Shared>();
+        Instance inst(confined);
+        FakeInvocation inv("cancelled");
+        submit(inst, inv, &cancel_closure_throws);
+        CHECK(g_shared->started.wait());
+        provider::async_request_cancel<Base>(inst.raw, &inv.raw);
+        CHECK(inv.released.wait());
+        CHECK_EQ(inv.code.load(), static_cast<int>(LOGOS_ERR_MODULE));
+        CHECK_EQ(inv.message, std::string("panic in `cancelled`"));
+        CHECK(until([&] { return inst.host.reports.load() == 1; }));
+        inst.destroy();
+        CHECK_EQ(inv.completions.load(), 1);
+        CHECK_EQ(inst.host.reports.load(), 1);
+        g_shared.reset();
+    }
+}
+
+Task<Result<Reason>> registers_a_throwing_closure(Base&, Invocation inv, Reason r) {
+    inv.on_cancel(Closure([] { throw std::runtime_error("SECRET"); }));
+    co_return r;
+}
+
+// The same for one registered when the call is cancelled already, which runs at once.
+TEST(entry_cancel_closure_that_throws_at_once_fails_its_call) {
+    for (const bool confined : {false, true}) {
+        for (const bool async_handler : {false, true}) {
+            Instance inst(confined);
+            FakeInvocation inv("sync");
+            inv.cancelled.store(true);
+            inst.host.current.store(&inv.ctx);
+            auto r = async_handler
+                         ? provider::sync_call_async_handler<Reason, Reason>(inst.ctx(), "sync", Reason{},
+                                                                             &registers_a_throwing_closure)
+                         : provider::invoke_sync_handler<Reason, Reason>(
+                               inst.ctx(), "sync", Reason{}, [](Invocation& i, const Reason& x) -> Result<Reason> {
+                                   i.on_cancel(Closure([] { throw std::runtime_error("SECRET"); }));
+                                   return x;
+                               });
+            CHECK(answers(r, "panic in `sync`"));
+            CHECK(until([&] { return inst.host.reports.load() == 1; }));
+            inst.host.current.store(nullptr);
+        }
+    }
+}
+
+Task<Result<Reason>> holds_with_a_closure(Base&, Invocation inv, Reason r) {
+    auto sh = g_shared;
+    inv.on_cancel(Closure([sh] {
+        sh->closures.fetch_add(1);
+        throw std::runtime_error("SECRET");
+    }));
+    sh->kept.emplace(inv.borrow_view());
+    sh->cell = std::make_shared<CompletionCell<bool>>(*inv.services().core_ptr()->resume_executor_ensure_started());
+    sh->started.set();
+    (void)co_await *sh->cell;
+    co_return r;
+}
+
+// [G790] A failed confined instance answers the calls that wait, and their closures run once: no other of the
+// author's code does. The call reads as cancelled, and what a closure throws changes nothing more.
+TEST(entry_cancel_closures_run_on_a_failed_instance) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    FakeInvocation inv("holds");
+    submit(inst, inv, &holds_with_a_closure);
+    CHECK(g_shared->started.wait());
+    auto started = std::make_shared<Gate>();
+    auto go = std::make_shared<Gate>();
+    post_failure(inst.ctx(), started, go);
+    go->set();
+    CHECK(inv.released.wait());
+    CHECK_EQ(inv.message, std::string(kFailedInstanceText));
+    CHECK(until([&] { return g_shared->closures.load() == 1; }));
+    const Invocation& view = *g_shared->kept;
+    CHECK(view.is_runtime_cancelled() && !view.is_teardown_cancelled());
+    std::thread::id ran;
+    view.on_cancel(Closure([&] {
+        ran = std::this_thread::get_id();
+        throw std::runtime_error("SECRET");
+    }));
+    CHECK(ran == std::this_thread::get_id());
+    inst.destroy();
+    CHECK_EQ(g_shared->closures.load(), 1);
+    CHECK_EQ(inv.completions.load(), 1);
+    CHECK_EQ(inst.host.reports.load(), 1);
+    g_shared.reset();
+}
+#endif
 
 // --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
 
