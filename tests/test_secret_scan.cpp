@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <string>
@@ -29,7 +30,12 @@ std::size_t block_size(void* p) noexcept {
 #endif
 }
 
-void* take(std::size_t n) noexcept { return std::malloc(n == 0 ? 1 : n); }
+// Zeroed whole, so a block is not found to hold what the test itself left in it before `start`.
+void* take(std::size_t n) noexcept {
+    void* p = std::malloc(n == 0 ? 1 : n);
+    if (p != nullptr) std::memset(p, 0, block_size(p));
+    return p;
+}
 
 void give(void* p) noexcept {
     if (p == nullptr) return;
@@ -80,7 +86,11 @@ TEST(secret_scan_sees_what_is_freed) {
     { const std::string s = secret_scan::long_secret(); }
     CHECK(secret_scan::stop() > 0);
     secret_scan::start();
-    { auto small = std::make_unique<std::string>(secret_scan::kSecret); }
+    {
+        auto small = std::make_unique<std::string>(secret_scan::kSecret);
+        // gcc drops a store to memory that is only freed next.
+        asm volatile("" : : "r"(small.get()) : "memory");
+    }
     CHECK_EQ(secret_scan::stop(), 1);
     secret_scan::start();
     { auto none = std::make_unique<std::string>("nothing to see"); }
