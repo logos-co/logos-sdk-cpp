@@ -13,7 +13,7 @@ repository's own default.
 
 Everything is built through Nix (`flake.nix`).
 
-## What is here (C1, C2)
+## What is here
 
 `include/logos/sdk/` (namespace `logos::sdk`; `sdk.hpp` includes them all):
 
@@ -27,18 +27,26 @@ Everything is built through Nix (`flake.nix`).
 | `owner.hpp`, `arena.hpp` | response owners, typed responses, dispatch buffers, call arenas (§2.7.1, §2.7.2) |
 | `wipe.hpp` | the wipe and `Sensitive<T>` (G276) |
 | `guard.hpp` | the exception policy's catch and the failed state (G611, G612) |
-| `executor.hpp`, `resume.hpp` | the serial executor and the posted resume |
-| `codec.hpp`, `schema.hpp` | what generated code builds on (C2): `Box<T>`, the coders, `decode<T>` and `encode<T>`, and the schema tables and their validator |
-| `hooks.hpp` | the hooks a generated `<stem>_module.cpp` forwards to (C3 implements them) |
+| `executor.hpp`, `resume.hpp`, `task.hpp` | the serial executor, the posted resume, and the coroutine type `Task<T>` with the instance's frame tracker |
+| `runtime.hpp` | the instance's threads: the confined module thread and publisher, the service thread, blocking lanes; the release set |
+| `provider.hpp` | the provider: `ModuleInit`, `Services`, `Invocation`, `run_on_lane`, and what the exported symbols do, `_MODULE_async_api` included, in shared and confined mode |
+| `consumer.hpp` | the consumer: `RouteSet` (Runtime Control), `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>` |
+| `codec.hpp`, `schema.hpp` | what generated code builds on: `Box<T>`, the coders, `decode<T>` and `encode<T>`, the erasure of typed values (`wipe_typed`), and the schema tables and their validator |
+| `hooks.hpp` | C2's hook declarations; generated code calls `provider.hpp` instead |
 | `gen/` | the renders of the system contracts that ship with the SDK: the common schema, storage fetch, runtime control |
 
-`tools/logos-cpp-gen/` is the renderer (C2, stepSDK-plan.md §2.2, §4): from a binding description
-(core's `lcn-gen describe`, format version 1) it writes `<stem>.hpp` (types, codec and validators over
-the C headers `lcn-gen describe` writes) and, for a module binding, the export lists (`<stem>.map`,
-`<stem>.exp`) and `<stem>_module.cpp`, which defines every listed symbol. It formats the description
-and derives nothing. Its own reader is its render of the format's description (`gen/`).
+`tools/logos-cpp-gen/` is the renderer (stepSDK-plan.md §2.2, §4): from a binding description
+(`lcn-common describe`, format version 1) it writes `<stem>.hpp` (types, codec and validators over the
+C headers `describe` writes) and, for a module binding, the export lists (`<stem>.map`, `<stem>.exp`)
+and `<stem>_module.cpp`, which defines every listed symbol over the author's class. `--confined` and
+`--async-api` choose the mode and the deferred provider API; `client` (or `--client`) writes
+`<stem>_client.hpp`, the typed consumer of a module. It formats the description and derives nothing.
+Its own reader is its render of the format's description (`gen/`).
 
-The provider and consumer surfaces (C3–C5) come later.
+`docs/MODULE-KIT.md` is the guide for module authors. `template/` is a module to start from, built with
+CMake (`cmake/LogosSdkConfig.cmake`) or with the flake's `lib.mkLogosCppModule`.
+`tools/logos-module-check.py` (`logos-module-check`) checks a built module library: its exports, its C++
+runtime, its symbol versions and its run path.
 
 ## Checks
 
@@ -48,15 +56,26 @@ layout of every type in `logos_types.h` as the C and the C++ compiler lay it out
 built as a module library is (hidden visibility, the export list, on Linux the C++ runtime linked
 statically), loaded twice by a C host.
 
-C2's checks (`nix/c2.nix`): every description core commits, described again from the sources it
+The renderer's checks (`nix/c2.nix`): every description core commits, described again from the sources it
 carries, byte for byte; the renders compared with the committed goldens (`include/logos/sdk/gen/`,
 `tools/logos-cpp-gen/gen/`, `tests/goldens/`); and per leg, every render compiled alone and in two units
 of one program, the schema differential against the Nim kit's validators, and a module library over
-each binding (hidden visibility, exactly its exports, the hooks stubbed).
+each binding (hidden visibility, exactly its exports, a stub for the author's factory) and a typed call
+of a marked method that must leave none of its payload in freed memory (`tests/c2/marked_call.cpp`).
+
+The conformance checks build test modules (`tests/modules/`) and run `lcn-conform` on them:
+
+| Checks | What |
+|---|---|
+| `c3-*` (`nix/c3.nix`) | eight shared-mode providers: `check`, `vectors`, and `coload` of libraries from gcc and clang |
+| `c4-*` (`nix/c4.nix`) | the probe and the sensor in confined mode with the deferred API: `check` and `coload` |
+| `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders and the delivery bound |
+| `c6-*` (`nix/c6.nix`) | the template built with CMake, `logos-module-check` on every test module, and on Linux a gcc and a clang module in a process that has preloaded the shared C++ runtime |
 
 ```sh
 nix build .#report          # every leg of this system
 nix build .#clang21-cxx20   # one leg
+nix flake check             # every leg and every check of this system
 ```
 
 Legs: gcc 13, 14, 15 and clang 18, 21 on Linux; clang 18, 21 on macOS; C++20 and C++23; exceptions on
