@@ -35,6 +35,8 @@ std::size_t block_size(void* p) noexcept {
 // Zeroed whole, so a block is not found to hold what the test itself left in it before `start`.
 void* take(std::size_t n) noexcept {
     void* p = std::malloc(n == 0 ? 1 : n);
+    // _FORTIFY_SOURCE knows `n` and would end the program: the block is larger.
+    asm volatile("" : "+r"(p));
     if (p != nullptr) std::memset(p, 0, block_size(p));
     return p;
 }
