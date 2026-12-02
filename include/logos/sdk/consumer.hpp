@@ -364,6 +364,18 @@ struct RouteRecordSummary {
 
 namespace detail {
 
+template <class F>
+class AtEnd {
+public:
+    explicit AtEnd(F f) noexcept : f_(std::move(f)) {}
+    AtEnd(const AtEnd&) = delete;
+    AtEnd& operator=(const AtEnd&) = delete;
+    ~AtEnd() { f_(); }
+
+private:
+    F f_;
+};
+
 struct RawCallOutcome {
     Result<std::vector<std::uint8_t>> result;
     bool sensitive = false;
@@ -1604,26 +1616,18 @@ public:
         std::uint8_t* out_ptr = nullptr;
         std::size_t out_len = 0;
         const logos_result_t r = h.vtable->call(&h, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
-        auto release_buf = [&]() noexcept {
+        // Also when the copy below throws.
+        const detail::AtEnd release_buf([&]() noexcept {
             if (out_ptr != nullptr) {
                 if (sensitive_resp && out_len > 0) secure_zero(out_ptr, out_len);
                 catch_all([&] { h.vtable->release_response(&h, out_ptr, out_len); });
-                out_ptr = nullptr;
-                out_len = 0;
             }
-        };
+        });
         auto st = abi_check::read_status(r);
-        if (!st) {
-            release_buf();
-            return unexpected(std::move(st).error());
-        }
-        if (out_ptr == nullptr || out_len == 0) {
-            release_buf();
+        if (!st) return unexpected(std::move(st).error());
+        if (out_ptr == nullptr || out_len == 0)
             return unexpected(module_error("route call returned empty OK response"));
-        }
-        std::vector<std::uint8_t> bytes(out_ptr, out_ptr + out_len);
-        release_buf();
-        return bytes;
+        return std::vector<std::uint8_t>(out_ptr, out_ptr + out_len);
     }
 
     template <class Req, class Resp>
@@ -1932,25 +1936,17 @@ public:
         std::size_t out_len = 0;
         const logos_result_t r =
             state_->rc->vtable->call(state_->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
-        auto release_buf = [&]() noexcept {
+        // Also when the copy below throws.
+        const detail::AtEnd release_buf([&]() noexcept {
             if (out_ptr != nullptr) {
                 catch_all([&] { state_->rc->vtable->release_response(state_->rc, out_ptr, out_len); });
-                out_ptr = nullptr;
-                out_len = 0;
             }
-        };
+        });
         auto st = abi_check::read_status(r);
-        if (!st) {
-            release_buf();
-            return unexpected(std::move(st).error());
-        }
-        if (out_ptr == nullptr || out_len == 0) {
-            release_buf();
+        if (!st) return unexpected(std::move(st).error());
+        if (out_ptr == nullptr || out_len == 0)
             return unexpected(module_error("Runtime Control call returned empty OK response"));
-        }
-        std::vector<std::uint8_t> bytes(out_ptr, out_ptr + out_len);
-        release_buf();
-        return bytes;
+        return std::vector<std::uint8_t>(out_ptr, out_ptr + out_len);
     }
 
     template <class Req, class Resp>

@@ -383,16 +383,6 @@ bool validate(const cbor::Value& v, std::vector<cbor::Value>& path, bool marked 
     return schema::validate(schema_of<T>(), v, path, marked);
 }
 
-// Converts a value already checked against `T`'s schema.
-template <class T>
-T from_checked(const cbor::Value& v) {
-    T x{};
-    gen::DecWork w;
-    gen::Codec<T>::read(w, v, x);
-    gen::run(w);
-    return x;
-}
-
 // [SPEC INTERFACE §1.4.1, G276] Zeroes what `x` holds, a moved-from value's own buffers included, and
 // leaves it empty. For the SDK's copies of a marked method's payloads; what the module copied or was
 // given by value is the module's.
@@ -413,6 +403,7 @@ void wipe_typed(T& x) noexcept {
 }
 
 inline void wipe_typed(std::vector<std::uint8_t>& x) noexcept { wipe(x); }
+inline void wipe_typed(cbor::Value& x) noexcept { x.wipe_tree(); }
 
 template <class T, class E>
 void wipe_typed(Expected<T, E>& x) noexcept {
@@ -434,6 +425,61 @@ private:
     T* x_;
 };
 
+// `wipe_typed` at the end of a scope that does not finish: erases what is built so far when a later part is
+// refused or an allocation throws (INTERFACE §1.4.1, "partial processing on failure"; G276).
+template <class T>
+class EraseUnfinished {
+public:
+    explicit EraseUnfinished(T& x, bool marked = true) noexcept : x_(marked ? &x : nullptr) {}
+    EraseUnfinished(const EraseUnfinished&) = delete;
+    EraseUnfinished& operator=(const EraseUnfinished&) = delete;
+    ~EraseUnfinished() {
+        if (x_ != nullptr) wipe_typed(*x_);
+    }
+    void finished() noexcept { x_ = nullptr; }
+
+private:
+    T* x_;
+};
+
+namespace detail {
+
+template <class T>
+inline constexpr bool wiped_by_element = false;
+template <class T, class A>
+inline constexpr bool wiped_by_element<std::vector<T, A>> = !std::is_trivially_copyable_v<T>;
+template <class T, std::size_t N>
+inline constexpr bool wiped_by_element<std::array<T, N>> = !std::is_trivially_copyable_v<T>;
+
+// Erases what it can of a value whose type the module chose: generated types and those `wipe` knows, also in an
+// `Expected`, an `optional`, a vector or an array. The memory of any other type is its own destructor's.
+template <class T>
+void wipe_any(T& x) noexcept {
+    if constexpr (requires { gen::Codec<T>::scalar; }) {
+        wipe_typed(x);
+    } else if constexpr (requires { x.has_value(); sizeof(*x); }) {
+        if (x.has_value()) wipe_any(*x);
+    } else if constexpr (wiped_by_element<T>) {
+        for (auto& e : x) wipe_any(e);
+    } else if constexpr (!std::is_same_v<T, std::vector<bool>> && requires { wipe(x); }) {
+        wipe(x);
+    }
+}
+
+}  // namespace detail
+
+// Converts a value already checked against `T`'s schema.
+template <class T>
+T from_checked(const cbor::Value& v, bool marked = false) {
+    T x{};
+    EraseUnfinished unfinished(x, marked);
+    gen::DecWork w;
+    gen::Codec<T>::read(w, v, x);
+    gen::run(w);
+    unfinished.finished();
+    return x;
+}
+
 // One Logos deterministic-CBOR item, checked against `T`'s schema, as a `T`.
 template <class T>
 Expected<T, CodecError> decode(std::span<const std::uint8_t> data, bool marked = false) {
@@ -446,24 +492,23 @@ Expected<T, CodecError> decode(std::span<const std::uint8_t> data, bool marked =
         e.cbor = v.error();
         return unexpected(std::move(e));
     }
+    const WipeAtEnd wipe_v(*v, marked);
     CodecError e;
-    if (!validate<T>(*v, e.path, marked)) {
-        if (marked) v->wipe_tree();
-        return unexpected(std::move(e));
-    }
-    T x = from_checked<T>(*v);
-    if (marked) v->wipe_tree();
+    if (!validate<T>(*v, e.path, marked)) return unexpected(std::move(e));
+    T x = from_checked<T>(*v, marked);
     const WipeAtEnd<T> wipe_x(x, marked);  // moved from, but its own buffers may keep bytes
     return x;
 }
 
 // `x` as Logos deterministic CBOR, without the schema check.
 template <class T>
-std::vector<std::uint8_t> encode_unchecked(const T& x) {
+std::vector<std::uint8_t> encode_unchecked(const T& x, bool marked = false) {
     std::vector<std::uint8_t> out;
+    EraseUnfinished unfinished(out, marked);
     gen::EncWork w(out);
     gen::Codec<T>::write(w, x);
     gen::run(w);
+    unfinished.finished();
     return out;
 }
 
@@ -471,23 +516,20 @@ std::vector<std::uint8_t> encode_unchecked(const T& x) {
 // outside it (a string out of its bounds, invalid UTF-8, a NUL, nesting past the depth limit) fails.
 template <class T>
 Expected<std::vector<std::uint8_t>, CodecError> encode(const T& x, bool marked = false) {
-    std::vector<std::uint8_t> out = encode_unchecked(x);
+    std::vector<std::uint8_t> out = encode_unchecked(x, marked);
+    EraseUnfinished unfinished(out, marked);
     cbor::DecodeOptions o;
     o.keep_invalid_utf8 = true;
     auto v = cbor::decode(out, o);
     CodecError e;
     if (!v) {
-        if (marked) wipe(out);
         e.kind = CodecError::Kind::Cbor;
         e.cbor = v.error();
         return unexpected(std::move(e));
     }
-    const bool ok = validate<T>(*v, e.path, marked);
-    if (marked) v->wipe_tree();
-    if (!ok) {
-        if (marked) wipe(out);
-        return unexpected(std::move(e));
-    }
+    const WipeAtEnd wipe_v(*v, marked);
+    if (!validate<T>(*v, e.path, marked)) return unexpected(std::move(e));
+    unfinished.finished();
     return out;
 }
 

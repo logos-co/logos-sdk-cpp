@@ -1213,10 +1213,26 @@ private:
     bool owns_completion_ = false;
 };
 
-// Runs a blocking closure `work(Invocation)` on `lane` and resumes the awaiting coroutine on the
-// instance's executor via `CompletionCell` (Fable R4, R5, P9, C1).
+namespace detail {
+
+// [SPEC INTERFACE §1.4.1; IMPL] What a lane job gave, on its way to the handler. Whether it is part of a marked
+// payload is not known here, so the SDK erases its own of it always.
+template <class Resp>
+struct LaneOutcome {
+    Result<Resp> result;
+
+    template <class F>
+        requires std::is_invocable_r_v<Result<Resp>, F&>
+    explicit LaneOutcome(F&& f) : result(f()) {}
+    explicit LaneOutcome(Failure f) : result(unexpected(std::move(f))) {}
+    LaneOutcome(LaneOutcome&&) = default;
+    LaneOutcome(const LaneOutcome&) = delete;
+    LaneOutcome& operator=(const LaneOutcome&) = delete;
+    ~LaneOutcome() { wipe_any(result); }
+};
+
 template <class Resp, class Work>
-inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv, std::string method, Work work) {
+inline Task<Result<Resp>> lane_task(std::shared_ptr<Lane> lane, Invocation inv, std::string method, Work work) {
     if (!lane) co_return unexpected(module_error("null blocking lane"));
     auto st = inv.state_ptr();
     if (!st || st->core == nullptr) co_return unexpected(module_error("invocation has no instance core"));
@@ -1229,12 +1245,12 @@ inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv
     struct Job final : LaneJobBase {
         std::string meth;
         std::shared_ptr<detail::InvocationState> st;
-        std::shared_ptr<CompletionCell<Result<Resp>>> cell;
+        std::shared_ptr<CompletionCell<LaneOutcome<Resp>>> cell;
         Services services;
         Work fn;
 
         Job(std::string m, std::shared_ptr<detail::InvocationState> s,
-            std::shared_ptr<CompletionCell<Result<Resp>>> c, Services sv, Work w)
+            std::shared_ptr<CompletionCell<LaneOutcome<Resp>>> c, Services sv, Work w)
             : meth(std::move(m)), st(std::move(s)), cell(std::move(c)), services(sv), fn(std::move(w)) {}
 
         std::string_view method() const noexcept override { return meth; }
@@ -1248,22 +1264,24 @@ inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv
                     if (st != nullptr) st->panicked.store(true, std::memory_order_release);
                 }
             } own{st.get()};
-            Result<Resp> r = fn(view);
+            LaneOutcome<Resp> r([&]() -> Result<Resp> { return fn(view); });
             own.st = nullptr;
             if (st && st->core != nullptr && st->core->failed.failed()) {
-                cell->complete(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))));
+                cell->complete(LaneOutcome<Resp>(Failure(ErrorCode::Module, std::string(kFailedInstanceText))));
                 return;
             }
             cell->complete(std::move(r));
         }
-        void reject(ErrorCode code) noexcept override { cell->complete(unexpected(Failure(code))); }
+        void reject(ErrorCode code) noexcept override { cell->complete(LaneOutcome<Resp>(Failure(code))); }
     };
 
-    auto cell = std::make_shared<CompletionCell<Result<Resp>>>(*ex);
+    auto cell = std::make_shared<CompletionCell<LaneOutcome<Resp>>>(*ex);
     auto job = std::make_shared<Job>(std::move(method), st, cell, inv.services(), std::move(work));
     switch (lane->submit(job)) {
-        case LaneSubmitStatus::Accepted:
-            co_return co_await *cell;
+        case LaneSubmitStatus::Accepted: {
+            LaneOutcome<Resp> out = co_await *cell;
+            co_return std::move(out.result);
+        }
         case LaneSubmitStatus::Refused:
             co_return unexpected(Failure(ErrorCode::NotReady, "lane queue full"));
         case LaneSubmitStatus::Cancelled:
@@ -1274,6 +1292,17 @@ inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv
             co_return unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
     }
     co_return unexpected(module_error("unreachable lane status"));
+}
+
+}  // namespace detail
+
+// Runs a blocking closure `work(Invocation)` on `lane` and resumes the awaiting coroutine on the
+// instance's executor via `CompletionCell` (Fable R4, R5, P9, C1).
+template <class Resp, class Work>
+inline Task<Result<Resp>> run_on_lane(std::shared_ptr<Lane> lane, Invocation inv, std::string method, Work work) {
+    auto task = detail::lane_task<Resp>(std::move(lane), std::move(inv), std::move(method), std::move(work));
+    task.erase_at_end([](Result<Resp>& r) noexcept { detail::wipe_any(r); });
+    return task;
 }
 
 // Copied initialization data handed to the module author's factory (INTERFACE §2.6).
@@ -1381,16 +1410,14 @@ inline Result<std::pair<cbor::Value, std::uint64_t>> check_configuration_input(
     std::span<const std::uint8_t> bytes, const ConfigurationRoots& expected, schema::At root_at) {
     auto env = decode_payload(bytes);
     if (!env) return unexpected(to_failure(env.error()));
-    if (!env->is(cbor::Kind::Map) || env->entries().size() != 3) {
-        env->wipe_tree();
+    const WipeAtEnd wipe_env(*env, true);
+    if (!env->is(cbor::Kind::Map) || env->entries().size() != 3)
         return unexpected(Failure(ErrorCode::InvalidParams, "the configuration input is not one"));
-    }
     const cbor::Value* commitment = env->find("schema_commitment");
     const cbor::Value* value = env->find("value");
     const cbor::Value* revision = env->find("value_revision");
     if (commitment == nullptr || value == nullptr || revision == nullptr || !commitment->is(cbor::Kind::Map) ||
         !value->is(cbor::Kind::Bytes) || !revision->is(cbor::Kind::Uint)) {
-        env->wipe_tree();
         return unexpected(Failure(ErrorCode::InvalidParams, "the configuration input is not one"));
     }
     auto field_text_eq = [&](const cbor::Value& m, std::string_view k, std::string_view want) {
@@ -1412,21 +1439,18 @@ inline Result<std::pair<cbor::Value, std::uint64_t>> check_configuration_input(
         got_root != nullptr && got_sub != nullptr;
     const auto data = value->data();
     const std::uint64_t rev = revision->arg();
-    if (!valid_commitment || data.empty() || data.size() > kMaxConfigValueBytes) {
-        env->wipe_tree();
+    if (!valid_commitment || data.empty() || data.size() > kMaxConfigValueBytes)
         return unexpected(Failure(ErrorCode::InvalidParams, "the configuration input is not one"));
-    }
     if (std::memcmp(got_root, expected.schema_root.data(), 32) != 0 ||
         std::memcmp(got_sub, expected.subtree_root.data(), 32) != 0) {
-        env->wipe_tree();
         return unexpected(Failure(ErrorCode::VersionMismatch, "the configuration is for another configuration schema"));
     }
     auto v = decode_payload(data);
     env->wipe_tree();
     if (!v) return unexpected(to_failure(v.error()));
+    const WipeAtEnd wipe_v(*v, true);
     std::vector<cbor::Value> path;
     if (!schema::validate(root_at, *v, path, false)) {
-        v->wipe_tree();
         Failure f(ErrorCode::InvalidParams);
         f.detail = invalid_params_detail(InvalidParamsReason::ConfigurationSchemaMismatch, path);
         return unexpected(std::move(f));
@@ -1522,7 +1546,8 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
         auto checked = check_configuration_input(*init.configuration, roots, root_at);
         if (!checked) return failure_result(std::move(checked).error());
         init.configuration_revision = checked->second;
-        ConfigT cfg = from_checked<ConfigT>(checked->first);
+        const WipeAtEnd wipe_checked(checked->first, true);
+        ConfigT cfg = from_checked<ConfigT>(checked->first, true);
         const WipeAtEnd<ConfigT> wipe_cfg(cfg, true);
         checked->first.wipe_tree();
         return create_instance<Base>(std::move(core), out_context, [&] { return create_fn(init, cfg); });
@@ -1582,7 +1607,8 @@ inline logos_result_t shared_apply_configuration(logos_module_context_t* module,
             return failure_result(std::move(chk).error());
         auto checked = check_configuration_input(bytes_view(cfg_cbor, cfg_len), roots, root_at);
         if (!checked) return failure_result(std::move(checked).error());
-        ConfigT cfg = from_checked<ConfigT>(checked->first);
+        const WipeAtEnd wipe_checked(checked->first, true);
+        ConfigT cfg = from_checked<ConfigT>(checked->first, true);
         const WipeAtEnd<ConfigT> wipe_cfg(cfg, true);
         checked->first.wipe_tree();
         Result<void> r;
@@ -1651,21 +1677,17 @@ inline logos_result_t shared_dispatch(logos_module_context_t* module, const char
 template <class Resp>
 inline Result<std::vector<std::uint8_t>> encode_checked_bytes(const Resp& resp, schema::At resp_at,
                                                               bool sensitive_resp) {
-    std::vector<std::uint8_t> out = encode_unchecked(resp);
+    std::vector<std::uint8_t> out = encode_unchecked(resp, true);
+    EraseUnfinished unfinished(out);
     cbor::DecodeOptions o;
     o.keep_invalid_utf8 = true;
     auto rv = cbor::decode(out, o);
-    if (!rv) {
-        wipe(out);
-        return unexpected(module_error("the response does not match its schema"));
-    }
+    if (!rv) return unexpected(module_error("the response does not match its schema"));
+    const WipeAtEnd wipe_rv(*rv, true);
     std::vector<cbor::Value> rpath;
-    const bool ok = schema::validate(resp_at, *rv, rpath, sensitive_resp);
-    rv->wipe_tree();
-    if (!ok) {
-        wipe(out);
+    if (!schema::validate(resp_at, *rv, rpath, sensitive_resp))
         return unexpected(module_error("the response does not match its schema"));
-    }
+    unfinished.finished();
     return out;
 }
 
@@ -1712,14 +1734,14 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& 
                                                          CallHandler&& call_handler) {
     auto v = decode_payload(params);
     if (!v) return unexpected(to_failure(v.error()));
+    const WipeAtEnd wipe_v(*v, true);
     std::vector<cbor::Value> path;
     if (!schema::validate(req_at, *v, path, sensitive_req)) {
-        v->wipe_tree();
         Failure f(ErrorCode::InvalidParams);
         f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
         return unexpected(std::move(f));
     }
-    Req req = from_checked<Req>(*v);
+    Req req = from_checked<Req>(*v, sensitive_req);
     const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
     Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, req, call_handler, sensitive_resp);
@@ -1804,15 +1826,15 @@ inline void async_dispatch_method(ProviderContext<Base>& ctx, std::shared_ptr<de
         st->complete_err(to_failure(v.error()));
         return;
     }
+    const WipeAtEnd wipe_v(*v, true);
     std::vector<cbor::Value> path;
     if (!schema::validate(req_at, *v, path, sensitive_req)) {
-        v->wipe_tree();
         Failure f(ErrorCode::InvalidParams);
         f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
         st->complete_err(std::move(f));
         return;
     }
-    Req req = from_checked<Req>(*v);
+    Req req = from_checked<Req>(*v, sensitive_req);
     const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
     Executor* ex = ctx.core->resume_executor_ensure_started();
@@ -1901,14 +1923,14 @@ inline Result<std::vector<std::uint8_t>> dispatch_async_method_sync(ProviderCont
                                                                     CallAsync call_async) {
     auto v = decode_payload(params);
     if (!v) return unexpected(to_failure(v.error()));
+    const WipeAtEnd wipe_v(*v, true);
     std::vector<cbor::Value> path;
     if (!schema::validate(req_at, *v, path, sensitive_req)) {
-        v->wipe_tree();
         Failure f(ErrorCode::InvalidParams);
         f.detail = invalid_params_detail(InvalidParamsReason::SchemaMismatch, path);
         return unexpected(std::move(f));
     }
-    Req req = from_checked<Req>(*v);
+    Req req = from_checked<Req>(*v, sensitive_req);
     const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
     auto resp = sync_call_async_handler<Req, Resp>(ctx, method, std::move(req), std::move(call_async), sensitive_req,
@@ -1972,17 +1994,16 @@ inline void async_request_cancel(logos_module_context_t* module, logos_provider_
 // Encodes and validates a handler's response into a checked `cbor::Value` for typed `_CALL_` outputs.
 template <class Resp>
 inline Result<cbor::Value> encode_checked_value(const Resp& resp, schema::At resp_at, bool sensitive_resp) {
-    std::vector<std::uint8_t> out = encode_unchecked(resp);
+    std::vector<std::uint8_t> out = encode_unchecked(resp, true);
+    const WipeAtEnd wipe_out(out, true);
     cbor::DecodeOptions o;
     o.keep_invalid_utf8 = true;
     auto rv = cbor::decode(out, o);
-    wipe(out);
     if (!rv) return unexpected(module_error("the response does not match its schema"));
+    const WipeAtEnd wipe_rv(*rv, true);  // moved from, when it is what is returned
     std::vector<cbor::Value> rpath;
-    if (!schema::validate(resp_at, *rv, rpath, sensitive_resp)) {
-        rv->wipe_tree();
+    if (!schema::validate(resp_at, *rv, rpath, sensitive_resp))
         return unexpected(module_error("the response does not match its schema"));
-    }
     return std::move(*rv);
 }
 
@@ -2071,22 +2092,8 @@ struct COutFrame {
     const cbor::Value* cur = nullptr;
 };
 
-// [SPEC INTERFACE §1.4.1, G276] Erases what a conversion of C inputs has built when it does not finish:
-// a refused part, or an allocation that throws. So a step builds in `*f.dst`, never beside it.
-class EraseUnfinished {
-public:
-    explicit EraseUnfinished(cbor::Value& v) noexcept : v_(&v) {}
-    EraseUnfinished(const EraseUnfinished&) = delete;
-    EraseUnfinished& operator=(const EraseUnfinished&) = delete;
-    ~EraseUnfinished() {
-        if (v_ != nullptr) v_->wipe_tree();
-    }
-    void finished() noexcept { v_ = nullptr; }
-
-private:
-    cbor::Value* v_;
-};
-
+// [SPEC INTERFACE §1.4.1, G276] A conversion of C inputs that does not finish, for a refused part or an
+// allocation that throws, erases what it has built. So a step builds in `*f.dst`, never beside it.
 inline Result<cbor::Value> run_c_in(CInStep root_step, const void* src, std::size_t depth = 0) {
     cbor::Value root;
     EraseUnfinished erase(root);
@@ -2183,9 +2190,10 @@ inline Result<bool> c_in_logos_schema_commitment_t(CInFrame& f, CInFrame&) {
     es.reserve(4);
     for (const auto& [key, text] : {std::pair{"commitment_model", s.commitment_model},
                                     std::pair{"hash_profile", s.hash_profile}, std::pair{"hash_suite", s.hash_suite}}) {
+        es.push_back(cbor::Entry{cbor::Value::text(key), cbor::Value{}});
         auto t = c_in_text(text);
         if (!t) return unexpected(std::move(t).error());
-        es.push_back(cbor::Entry{cbor::Value::text(key), std::move(*t)});
+        es.back().value = std::move(*t);
     }
     es.push_back(
         cbor::Entry{cbor::Value::text("schema_root"), cbor::Value::bytes(std::span<const std::uint8_t>(s.schema_root, 32))});

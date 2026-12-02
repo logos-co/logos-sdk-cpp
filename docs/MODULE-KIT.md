@@ -153,7 +153,8 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
   aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code
   or abort-on-failure should run under `hosted_dynamic` (`placement = "process"`).
-- The SDK erases its own copies of a marked method's request and response (IF §1.4.1). What the module
+- The SDK erases its own copies of a marked method's request and response (IF §1.4.1), also when an
+  allocation fails on the way, and what it held of any `run_on_lane` result, marked or not. What the module
   copied, or was given by value (an async handler's request, a completion's result), is the module's to
   erase: call `wipe_typed(value)` on it, or keep it in a `Sensitive<T>`.
 

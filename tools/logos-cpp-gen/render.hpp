@@ -2351,6 +2351,7 @@ private:
             s += "        auto _logos_in_val = ::logos::sdk::provider::run_c_in(&" + c_in_fn_name(rdef->type_name) + ", " +
                  p_req->name + ", 0);\n";
             s += "        if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());\n";
+            erase_at_end("_logos_in_val", sc.sensitive_request);
         } else if (!req_members.empty()) {
             s += "        " + req_struct + " _logos_in_args{";
             for (std::size_t i = 0; i < req_members.size(); ++i)
@@ -2359,6 +2360,7 @@ private:
             erase_at_end("_logos_in_args", sc.sensitive_request);
             s += "        auto _logos_in_val = ::logos::sdk::provider::run_c_in(&" + req_in_fn + ", &_logos_in_args, 0);\n";
             s += "        if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());\n";
+            erase_at_end("_logos_in_val", sc.sensitive_request);
         } else {
             s += "        ::logos::sdk::Result<::logos::sdk::cbor::Value> _logos_in_val(::logos::sdk::cbor::Value::map({}));\n";
         }
@@ -2373,7 +2375,8 @@ private:
         s += "        }\n";
 
         // 3. Convert to C++ Request & invoke handler
-        s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val);\n";
+        s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val" +
+             (sc.sensitive_request ? ", true" : "") + ");\n";
         erase_at_end("_logos_req", sc.sensitive_request);
         s += "        _logos_in_val->wipe_tree();\n";
         if (opts_.async_api) {
@@ -2405,6 +2408,7 @@ private:
         s += "        auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&" +
              tns + "::document, " + std::to_string(resp_ni) + "u}, " + (sc.sensitive_response ? "true" : "false") + ");\n";
         s += "        if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());\n";
+        erase_at_end("_logos_checked", sc.sensitive_response);
 
         // 5. Convert checked CBOR Value into local C outputs via CallArena
         s += "        ::logos::sdk::CallArena _logos_arena;\n";

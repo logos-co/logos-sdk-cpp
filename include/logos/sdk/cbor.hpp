@@ -13,8 +13,8 @@
 // keeps it and marks it instead, so the validator can refuse it with a path (stepSDK-plan.md §3.2).
 // U+0000 is valid UTF-8 and is kept: the validator refuses it in a `tstr` (INTERFACE l.476).
 //
-// A decode that fails wipes the partial tree it built (G276): nothing above it saw the tree, which
-// may hold payload bytes.
+// A decode that fails, or throws, wipes the partial tree it built (G276): nothing above it saw the
+// tree, which may hold payload bytes.
 //
 // The encoder writes the canonical encoding: shortest heads, definite lengths, map entries in
 // encoded-key order. Generated encoders (C2) write fields in a precomputed order through `Writer`.
@@ -455,7 +455,12 @@ struct Decoder {
     Value item;
     bool has_item = false;
 
-    // [G276] What a failed decode leaves: the open containers and the item being attached.
+    Decoder() = default;
+    Decoder(const Decoder&) = delete;
+    Decoder& operator=(const Decoder&) = delete;
+    ~Decoder() { wipe_all(); }
+
+    // [G276] What an unfinished decode leaves: the open containers and the item being attached.
     void wipe_all() noexcept {
         for (Frame& f : stack) {
             wipe(f.node);
@@ -634,9 +639,7 @@ struct Decoder {
 inline Expected<Value, DecodeError> decode(std::span<const std::uint8_t> d, const DecodeOptions& o = {}) {
     if (auto wf = detail::check_well_formed(d, o); !wf) return unexpected(wf.error());
     Decoder dec;
-    auto r = dec.run(d, o);
-    if (!r) dec.wipe_all();
-    return r;
+    return dec.run(d, o);
 }
 
 // The encoder. `Writer` appends canonical heads and items to a byte vector; generated encoders use it

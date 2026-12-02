@@ -65,6 +65,39 @@ TEST(c2_marked_typed_call_erases_its_locals) {
     logos_ledger_module_MODULE_destroy(module);
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+// Each `new` of the entry throws in turn. One that the erasing itself makes is caught there, and what it did
+// not reach then stays: not counted.
+TEST(c2_marked_typed_call_out_of_memory_erases_its_locals) {
+    const std::string secret = secret_scan::long_secret();
+    const auto* bytes = reinterpret_cast<const std::uint8_t*>(secret.data());
+    bool failed = true;
+    for (int n = 1; n < 200 && failed; ++n) {
+        fake_host::Host host;
+        const logos_module_init_input_t in = [&] {
+            logos_module_init_input_t i = fake_host::make_input(host);
+            i.publish = [](void*, const char*, const std::uint8_t*, std::size_t) { return LOGOS_OK; };
+            return i;
+        }();
+        logos_module_context_t* module = nullptr;
+        CHECK(logos_ledger_module_MODULE_init(&in, &module).code == LOGOS_OK);
+        logos_response_owner_t owner{};
+        logos_bstr_size_1_256_t sealed = nullptr;
+        std::size_t sealed_len = 0;
+        secret_scan::start();
+        secret_scan::fail_new(n);
+        const logos_result_t r =
+            logos_ledger_module_CALL_ledger_Seal(module, &owner, bytes, secret.size(), &sealed, &sealed_len);
+        failed = secret_scan::fail_new(0) == 0;
+        if (owner.release != nullptr) owner.release(owner.state);
+        const int left = secret_scan::stop();
+        if (r.code != LOGOS_OK || !failed) CHECK_EQ(left, 0);
+        logos_ledger_module_MODULE_destroy(module);
+    }
+    CHECK(!failed);
+}
+#endif
+
 }  // namespace
 
 namespace logos::module {

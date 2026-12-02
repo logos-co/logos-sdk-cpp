@@ -418,12 +418,13 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Seal(
         const ::logos::sdk::WipeAtEnd _logos_wipe_in_args(_logos_in_args, true);
         auto _logos_in_val = ::logos::sdk::provider::run_c_in(&c_in_half_logos_ledger_module_CALL_ledger_Seal, &_logos_in_args, 0);
         if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());
+        const ::logos::sdk::WipeAtEnd _logos_wipe_in_val(_logos_in_val, true);
         std::vector<::logos::sdk::cbor::Value> _logos_req_path;
         if (!::logos::sdk::schema::validate(::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 16u}, *_logos_in_val, _logos_req_path, true)) {
             _logos_in_val->wipe_tree();
             return ::logos::sdk::failure_result(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, {}, ::logos::sdk::invalid_params_detail(::logos::sdk::InvalidParamsReason::SchemaMismatch, _logos_req_path)));
         }
-        ::ledger::Seal_request _logos_req = ::logos::sdk::from_checked<::ledger::Seal_request>(*_logos_in_val);
+        ::ledger::Seal_request _logos_req = ::logos::sdk::from_checked<::ledger::Seal_request>(*_logos_in_val, true);
         const ::logos::sdk::WipeAtEnd _logos_wipe_req(_logos_req, true);
         _logos_in_val->wipe_tree();
         ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
@@ -432,6 +433,7 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Seal(
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 18u}, true);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
+        const ::logos::sdk::WipeAtEnd _logos_wipe_checked(_logos_checked, true);
         ::logos::sdk::CallArena _logos_arena;
         RespLocals_logos_ledger_module_CALL_ledger_Seal _logos_local_resp{};
         const ::logos::sdk::WipeAtEnd _logos_wipe_local_resp(_logos_local_resp, true);

@@ -383,12 +383,13 @@ LOGOS_MODULE_EXPORT logos_result_t logos_coverage_module_CALL_coverage_Mark(
         const ::logos::sdk::WipeAtEnd _logos_wipe_in_args(_logos_in_args, true);
         auto _logos_in_val = ::logos::sdk::provider::run_c_in(&c_in_half_logos_coverage_module_CALL_coverage_Mark, &_logos_in_args, 0);
         if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());
+        const ::logos::sdk::WipeAtEnd _logos_wipe_in_val(_logos_in_val, true);
         std::vector<::logos::sdk::cbor::Value> _logos_req_path;
         if (!::logos::sdk::schema::validate(::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 11u}, *_logos_in_val, _logos_req_path, true)) {
             _logos_in_val->wipe_tree();
             return ::logos::sdk::failure_result(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, {}, ::logos::sdk::invalid_params_detail(::logos::sdk::InvalidParamsReason::SchemaMismatch, _logos_req_path)));
         }
-        ::coverage::Mark_request _logos_req = ::logos::sdk::from_checked<::coverage::Mark_request>(*_logos_in_val);
+        ::coverage::Mark_request _logos_req = ::logos::sdk::from_checked<::coverage::Mark_request>(*_logos_in_val, true);
         const ::logos::sdk::WipeAtEnd _logos_wipe_req(_logos_req, true);
         _logos_in_val->wipe_tree();
         ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);

@@ -37,6 +37,45 @@
 // file, where they are instantiated.
 #pragma GCC visibility push(hidden)
 
+// A map of two texts, as generated code has it: the common document has only nested ones, and for those the
+// SDK allocates its own list of what to erase or to drop.
+struct Flat {
+    std::string first;
+    std::string second;
+};
+
+namespace logos::sdk::gen {
+
+namespace flat {
+inline constexpr std::array<schema::Node, 2> nodes{{
+    {.kind = schema::NodeKind::Map, .first = 0, .count = 2, .order = 0},
+    {.kind = schema::NodeKind::Primitive, .scalar = schema::Scalar::Tstr},
+}};
+inline constexpr std::array<schema::Field, 2> fields{{
+    {.name = "a", .optional = false, .node = 1},
+    {.name = "b", .optional = false, .node = 1},
+}};
+inline constexpr std::array<std::uint32_t, 2> indices{{0, 1}};
+inline constexpr schema::Document document{.name_space = "flat", .nodes = nodes, .fields = fields, .indices = indices};
+}  // namespace flat
+
+template <>
+struct Codec<Flat> {
+    static constexpr bool scalar = false;
+    static schema::At at() noexcept { return {&flat::document, 0}; }
+    static void read(DecWork& w, const cbor::Value& v, Flat& x) {
+        read_member<Tstr>(w, *field(v, "a"), x.first);
+        read_member<Tstr>(w, *field(v, "b"), x.second);
+    }
+    static void write(EncWork& w, const Flat& x) {
+        w.w.map(2);
+        write_field<Tstr>(w, "a", x.first);
+        write_field<Tstr>(w, "b", x.second);
+    }
+};
+
+}  // namespace logos::sdk::gen
+
 namespace {
 
 using namespace logos::sdk;
@@ -888,7 +927,154 @@ TEST(entry_partly_converted_input_is_erased_when_a_step_throws) {
     CHECK_EQ(secret_scan::stop(), 0);
 }
 
+// What `body` left in memory when each `new` of it threw in turn. One that the erasing itself makes is
+// caught there, and what it did not reach then stays: not counted.
+template <class F>
+int left_when_each_new_fails(F&& body) {
+    int left = 0;
+    for (int n = 1; n < 200; ++n) {
+        secret_scan::start();
+        secret_scan::fail_new(n);
+        const bool done = catch_all(body);
+        const bool failed = secret_scan::fail_new(0) == 0;
+        const int found = secret_scan::stop();
+        if (!done || !failed) left += found;
+        if (!failed) return n > 2 && done ? left : -1;
+    }
+    return -1;
+}
+
+Flat secret_flat() { return Flat{.first = secret_scan::long_secret(), .second = secret_scan::long_secret()}; }
+const schema::At kFlatAt = gen::Codec<Flat>::at();
+
+TEST(entry_codec_out_of_memory_leaves_nothing_marked) {
+    const Flat x = secret_flat();
+    const std::vector<std::uint8_t> bytes = encode_unchecked(x);
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 auto d = decode<Flat>(bytes, true);
+                 if (d) wipe_typed(*d);
+             }),
+             0);
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 auto e = encode(x, true);
+                 if (e) wipe(*e);
+             }),
+             0);
+}
+
+TEST(entry_dispatch_out_of_memory_leaves_nothing_marked) {
+    const std::vector<std::uint8_t> request = encode_unchecked(secret_flat());
+    const std::vector<std::uint8_t> reason = encode_unchecked(Reason{});
+    Flat response = secret_flat();
+    Instance inst(/*confined=*/false);
+    Ctx& ctx = inst.ctx();
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 (void)provider::dispatch_method<Flat, Reason>(
+                     ctx, kFlatAt, gen::Codec<Reason>::at(), true, false, request,
+                     [](Invocation&, const Flat&) -> Result<Reason> { return Reason{}; });
+             }),
+             0);
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 const int due = secret_scan::fail_new(0);
+                 Flat mine = response;
+                 const WipeAtEnd wipe_mine(mine, true);
+                 secret_scan::fail_new(due);
+                 auto r = provider::dispatch_method<Reason, Flat>(
+                     ctx, gen::Codec<Reason>::at(), kFlatAt, false, true, reason,
+                     [&](Invocation&, const Reason&) -> Result<Flat> { return std::move(mine); });
+                 if (r) wipe(*r);
+             }),
+             0);
+}
+
+TEST(entry_typed_input_out_of_memory_leaves_nothing_marked) {
+    const std::string secret = secret_scan::long_secret();
+    logos_schema_commitment_t commitment{};
+    commitment.commitment_model = secret.c_str();
+    commitment.hash_profile = secret.c_str();
+    commitment.hash_suite = secret.c_str();
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 auto v = provider::run_c_in(&provider::c_in_logos_schema_commitment_t, &commitment);
+                 if (v) v->wipe_tree();
+             }),
+             0);
+    const Flat x = secret_flat();
+    CHECK_EQ(left_when_each_new_fails([&] {
+                 auto v = provider::encode_checked_value(x, kFlatAt, true);
+                 if (v) v->wipe_tree();
+             }),
+             0);
+}
+
+TEST(entry_configuration_out_of_memory_leaves_nothing) {
+    const std::vector<std::uint8_t> input = configuration_input(secret_detail());
+    // Its value is nested, so only the steps before it is decoded.
+    for (int n = 1; n <= 12; ++n) {
+        secret_scan::start();
+        secret_scan::fail_new(n);
+        CHECK(!catch_all([&] {
+            (void)provider::check_configuration_input(input, ConfigurationRoots{}, gen::Codec<Detail>::at());
+        }));
+        CHECK_EQ(secret_scan::fail_new(0), 0);
+        CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
 #endif
+
+// The SDK does not know whether what a lane job gives is marked, so it erases what it held of any.
+Task<Result<Reason>> reads_on_lane(Base&, Invocation inv, Reason) {
+    auto lane = inv.services().add_lane({});
+    Result<Detail> r = co_await run_on_lane<Detail>(lane, inv.borrow_view(), "m",
+                                                    [](Invocation&) -> Result<Detail> { return secret_detail(); });
+    const bool ok = r.has_value();
+    wipe_typed(r);  // the handler's own
+    Result<std::string> s = co_await run_on_lane<std::string>(
+        lane, inv.borrow_view(), "m", [](Invocation&) -> Result<std::string> { return std::string(secret_scan::kSecret); });
+    const bool ok2 = s.has_value();
+    if (s) wipe(*s);
+    if (!ok || !ok2) co_return unexpected(Failure(ErrorCode::Module));
+    co_return Reason{};
+}
+
+TEST(entry_lane_results_are_erased) {
+    const std::vector<std::uint8_t> params = encode_unchecked(Reason{});
+    const schema::At at = gen::Codec<Reason>::at();
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        secret_scan::start();
+        auto r = provider::dispatch_async_method_sync<Reason, Reason>(inst.ctx(), "m", at, at, false, false, params,
+                                                                      &reads_on_lane);
+        CHECK(r.has_value());
+        inst.destroy();
+        CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
+
+Task<Result<Reason>> fails_while_on_lane(Base&, Invocation inv, Reason) {
+    auto lane = inv.services().add_lane({});
+    Result<Detail> r = co_await run_on_lane<Detail>(lane, inv.borrow_view(), "m",
+                                                    [](Invocation& i) -> Result<Detail> {
+                                                        i.services().report_failure_deferred("other");
+                                                        return secret_detail();
+                                                    });
+    if (!r) co_return unexpected(std::move(r).error());
+    wipe_typed(r);
+    co_return Reason{};
+}
+
+TEST(entry_lane_result_of_a_failed_instance_is_erased) {
+    const std::vector<std::uint8_t> params = encode_unchecked(Reason{});
+    const schema::At at = gen::Codec<Reason>::at();
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        secret_scan::start();
+        auto r = provider::dispatch_async_method_sync<Reason, Reason>(inst.ctx(), "m", at, at, false, false, params,
+                                                                      &fails_while_on_lane);
+        CHECK(!r.has_value());
+        inst.destroy();
+        CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
 
 // --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
 

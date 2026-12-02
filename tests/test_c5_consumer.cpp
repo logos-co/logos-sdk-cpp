@@ -1729,6 +1729,21 @@ TEST(c5_awaited_call_whose_callback_cannot_be_allocated_is_answered) {
 }
 
 #if LOGOS_SDK_EXCEPTIONS
+// The response is the binding's until it is given back (and erased, when it is marked).
+TEST(c5_response_that_cannot_be_copied_is_given_back) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    c.rstate.on_call = [] { secret_scan::fail_new(2); };  // after the mock's own buffer, the copy
+    bool returned = true;
+    std::thread::id tid;
+    std::thread([&] {
+        tid = std::this_thread::get_id();
+        returned = catch_all([&] { (void)c.route->call_raw("m", kEmptyMap, true); });
+        secret_scan::fail_new(0);
+    }).join();
+    CHECK(!returned);
+    CHECK_EQ(c.rstate.ops_on_thread(tid), 2);  // the call, and the response's release
+}
 
 // [IMPL] An event is delivered or the subscription ends, as INTERFACE l.1472 has it for the binding: one whose
 // copy or whose place in the queue cannot be allocated ends it as the bound does (G339). It leaves no copy.
