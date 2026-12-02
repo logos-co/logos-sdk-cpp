@@ -15,12 +15,21 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #if LOGOS_SDK_EXCEPTIONS
 #include <stdexcept>
 #endif
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
+
+// [G617] The unit suites are not built hidden, and gcc gives the frames of the SDK's coroutine templates
+// the program's default visibility, greater than their parameters' (-Wattributes). To the end of the
+// file, where they are instantiated.
+#pragma GCC visibility push(hidden)
 
 namespace {
 
@@ -37,6 +46,7 @@ struct ReportCall {
 struct Host {
     std::atomic<int> reports{0};
     std::atomic<int> report_releases{0};
+    std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
     logos_runtime_control_binding_t rc{};
     ReportCall report{&report_releases};
 };
@@ -83,7 +93,9 @@ logos_module_init_input_t make_input(Host& h) {
     in.struct_size = sizeof(in);
     in.runtime_control = &h.rc;
     in.invocation_access.state = &h;
-    in.invocation_access.current = [](void*) -> const logos_invocation_context_t* { return nullptr; };
+    in.invocation_access.current = [](void* s) -> const logos_invocation_context_t* {
+        return static_cast<Host*>(s)->current.load();
+    };
     return in;
 }
 
@@ -156,6 +168,215 @@ struct Call {
         return true;
     }
 };
+
+// --- an async invocation, as the Runtime holds one -----------------------------------------------
+
+// Its memory stays until the test ends, so a use of the context after `execution_release`, which a
+// Runtime may have freed by then, is counted instead of read.
+struct FakeInvocation {
+    logos_provider_invocation_t raw{};
+    logos_invocation_context_t ctx{};
+    std::vector<std::uint8_t> params;
+    std::atomic<bool> cancelled{false};
+    std::atomic<int> completions{0};
+    std::atomic<int> releases{0};
+    std::atomic<int> late_uses{0};
+    std::atomic<int> code{-1};
+    std::string message;  // read after `released` opens
+    Gate released;
+    std::function<void()> in_publish;
+    std::function<void()> in_release;
+    std::atomic<int> in_context_op{0};
+    std::atomic<int> released_during_op{0};
+
+    explicit FakeInvocation(const char* method);
+
+    void use() {
+        if (releases.load() > 0) late_uses.fetch_add(1);
+    }
+};
+
+FakeInvocation& fake(const logos_invocation_context_t* c) { return *static_cast<FakeInvocation*>(c->state); }
+
+const logos_invocation_context_vtable_t kFakeContextVtable = {
+    kInvocationContextAbiVersion,
+    sizeof(logos_invocation_context_vtable_t),
+    [](const logos_invocation_context_t* c, logos_caller_view_t* out) {
+        fake(c).use();
+        static const char kRt[] = "rt";
+        out->kind = LOGOS_CALLER_SYSTEM_SERVICE;
+        out->runtime_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), 2};
+        out->module_instance_id = logos_utf8_view_t{nullptr, 0};
+        return ok_result();
+    },
+    [](const logos_invocation_context_t* c) {
+        fake(c).use();
+        return fake(c).cancelled.load();
+    },
+    [](const logos_invocation_context_t* c, const char*, const std::uint8_t*, std::size_t) {
+        fake(c).use();
+        fake(c).in_context_op.fetch_add(1);
+        if (fake(c).in_publish) fake(c).in_publish();
+        fake(c).in_context_op.fetch_sub(1);
+        return ok_result();
+    },
+};
+
+FakeInvocation& fake(logos_provider_invocation_t* raw) { return fake(raw->context); }
+
+using Reason = ::logos::invalid_params_reason;
+
+FakeInvocation::FakeInvocation(const char* method) : params(encode_unchecked(Reason{})) {
+    ctx = logos_invocation_context_t{&kFakeContextVtable, this};
+    raw.abi_version = kAsyncProviderAbiVersion;
+    raw.struct_size = sizeof(raw);
+    raw.method = method;
+    raw.params_cbor = params.data();
+    raw.params_cbor_len = params.size();
+    raw.context = &ctx;
+    raw.complete = [](logos_provider_invocation_t* inv, logos_result_t r, const std::uint8_t*, std::size_t,
+                      logos_response_owner_t owner) {
+        FakeInvocation& f = fake(inv);
+        f.completions.fetch_add(1);
+        f.code.store(static_cast<int>(r.code));
+        if (r.message != nullptr) f.message = r.message;
+        if (owner.release != nullptr) owner.release(owner.state);
+    };
+    raw.execution_release = [](logos_provider_invocation_t* inv) {
+        FakeInvocation& f = fake(inv);
+        if (f.in_context_op.load() > 0) f.released_during_op.fetch_add(1);
+        f.releases.fetch_add(1);
+        if (f.in_release) std::exchange(f.in_release, nullptr)();
+        f.released.set();
+    };
+}
+
+using Handler = Task<Result<Reason>> (*)(Base&, Invocation, Reason);
+
+void submit(Instance& inst, FakeInvocation& inv, Handler handler) {
+    provider::async_submit<Base>(inst.raw, &inv.raw,
+                                 [&](Ctx& ctx, const std::shared_ptr<detail::InvocationState>& st,
+                                     std::string_view method, std::span<const std::uint8_t> params) {
+                                     const schema::At at = gen::Codec<Reason>::at();
+                                     provider::async_dispatch_method<Reason, Reason>(ctx, st, method, at, at, false,
+                                                                                     false, params, handler);
+                                 });
+}
+
+// What the test and a handler share; each test that uses it starts with a fresh one.
+struct Shared {
+    Gate started;
+    Gate go;
+    std::shared_ptr<Lane> lane;
+    std::shared_ptr<CompletionCell<bool>> cell;
+    std::optional<Invocation> kept;
+};
+std::shared_ptr<Shared> g_shared;
+
+// A handler that waits for something that never comes.
+Task<Result<Reason>> hold(Base&, Invocation inv, Reason r) {
+    auto sh = g_shared;
+    sh->cell = std::make_shared<CompletionCell<bool>>(*inv.services().core_ptr()->resume_executor_ensure_started());
+    sh->started.set();
+    (void)co_await *sh->cell;
+    co_return r;
+}
+
+// --- F9: the borrow of an invocation ends with it ------------------------------------------------
+
+Task<Result<Reason>> keep_view(Base&, Invocation inv, Reason r) {
+    g_shared->kept.emplace(inv.borrow_view());
+    co_return r;
+}
+
+TEST(entry_context_refused_once_released) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    FakeInvocation inv("keep_view");
+    submit(inst, inv, &keep_view);
+    CHECK(inv.released.wait());
+    const Invocation& view = *g_shared->kept;
+    (void)view.is_cancelled();
+    auto who = view.caller();
+    CHECK(!who && who.error().code == ErrorCode::NotReady);
+    const std::uint8_t empty_map[] = {0xa0};
+    auto pub = view.publish_scoped_encoded("e", empty_map);
+    CHECK(!pub && pub.error().code == ErrorCode::NotReady);
+    CHECK_EQ(inv.late_uses.load(), 0);
+    g_shared.reset();
+}
+
+// [G336] The context a synchronous entry captured is refused once the entry has returned.
+TEST(entry_captured_context_refused_after_the_entry) {
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        FakeInvocation inv("sync");
+        inst.host.current.store(&inv.ctx);
+        std::optional<Invocation> kept;
+        auto r = provider::invoke_sync_handler<int, int>(inst.ctx(), 1, [&](Invocation& i, const int& x) -> Result<int> {
+            kept.emplace(i.borrow_view());
+            CHECK(i.caller().has_value());
+            return x;
+        });
+        CHECK(r.has_value());
+        inst.host.current.store(nullptr);
+        inv.releases.store(1);  // the entry has returned: the borrow is over
+        auto who = kept->caller();
+        CHECK(!who && who.error().code == ErrorCode::NotReady);
+        CHECK(!kept->is_cancelled());
+        CHECK_EQ(inv.late_uses.load(), 0);
+    }
+}
+
+// [IMPL] An operation the SDK has begun may not be admitted by the Runtime yet, so the release follows
+// it. The completion waits for nothing.
+TEST(entry_release_follows_the_operations_in_progress) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    FakeInvocation inv("hold");
+    auto in_op = std::make_shared<Gate>();
+    auto op_go = std::make_shared<Gate>();
+    inv.in_publish = [&] {
+        in_op->set();
+        (void)op_go->wait();
+    };
+    submit(inst, inv, &hold);
+    CHECK(g_shared->started.wait());
+    std::shared_ptr<detail::InvocationState> st = inst.ctx().core->outstanding.find(&inv.raw);
+    CHECK(st != nullptr);
+    std::thread publisher([&] {
+        const Invocation view(inst.ctx().services, st, false);
+        const std::uint8_t empty_map[] = {0xa0};
+        (void)view.publish_scoped_encoded("e", empty_map);
+    });
+    CHECK(in_op->wait());
+    CHECK(st->complete_err(Failure(ErrorCode::Cancelled)));  // returns while the operation runs
+    CHECK_EQ(inv.completions.load(), 1);
+    op_go->set();
+    publisher.join();
+    CHECK(inv.released.wait());
+    CHECK_EQ(inv.released_during_op.load(), 0);
+    CHECK_EQ(inv.releases.load(), 1);
+    CHECK_EQ(inst.ctx().core->outstanding.count(), 0u);
+    g_shared.reset();
+}
+
+// [SPEC INTERFACE §2.9.2] The Runtime may reuse the invocation's memory once it is released.
+TEST(entry_released_address_can_be_submitted_again) {
+    g_shared = std::make_shared<Shared>();
+    Instance inst(/*confined=*/true);
+    FakeInvocation inv("keep_view");
+    inv.in_release = [&] { submit(inst, inv, &hold); };
+    submit(inst, inv, &keep_view);
+    CHECK(inv.released.wait());
+    CHECK(g_shared->started.wait());
+    CHECK_EQ(inst.ctx().core->outstanding.count(), 1u);
+    CHECK(inst.ctx().core->outstanding.find(&inv.raw) != nullptr);
+    inst.destroy();
+    CHECK_EQ(inv.completions.load(), 2);
+    CHECK_EQ(inv.releases.load(), 2);
+    g_shared.reset();
+}
 
 // --- F1: every waiter is answered when the instance fails ----------------------------------------
 

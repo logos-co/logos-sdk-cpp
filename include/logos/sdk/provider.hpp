@@ -271,12 +271,18 @@ public:
         count_.fetch_add(1, std::memory_order_relaxed);
     }
 
-    void erase(logos_provider_invocation_t* raw) noexcept {
-        std::lock_guard<std::mutex> lock(m_);
-        if (map_.erase(raw) > 0) {
-            count_.fetch_sub(1, std::memory_order_relaxed);
-            if (map_.empty()) empty_cv_.notify_all();
+    // [SPEC INTERFACE §2.9.2] Calls `execution_release`. The entry goes first: once released, the
+    // Runtime may submit another invocation at the same address. Destroy waits for the call to return.
+    void release(logos_provider_invocation_t* raw) noexcept {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (map_.erase(raw) > 0) count_.fetch_sub(1, std::memory_order_relaxed);
+            ++releasing_;
         }
+        raw->execution_release(raw);
+        std::lock_guard<std::mutex> lock(m_);
+        --releasing_;
+        if (map_.empty() && releasing_ == 0) empty_cv_.notify_all();
     }
 
     std::shared_ptr<InvocationState> find(logos_provider_invocation_t* raw) const noexcept {
@@ -295,6 +301,7 @@ private:
     mutable std::mutex m_;
     std::condition_variable empty_cv_;
     std::unordered_map<logos_provider_invocation_t*, std::shared_ptr<InvocationState>> map_;
+    std::size_t releasing_ = 0;  // `execution_release` calls in progress
     std::atomic<std::uint64_t> count_{0};
 };
 
@@ -474,6 +481,14 @@ struct InvocationState {
     std::vector<std::shared_ptr<CompletionCell<bool>>> cancel_cells;
     std::vector<Closure> cancel_callbacks;
 
+    // [SPEC INTERFACE §2.9.2, §2.9.3; G336] The borrow of the invocation's context: its uses in
+    // progress, and whether it has ended. No use begins after the end.
+    mutable std::mutex ctx_mu;
+    mutable std::condition_variable ctx_cv;
+    mutable std::size_t ctx_uses = 0;
+    mutable bool ctx_release_due = false;
+    bool ctx_ended = false;
+
     InvocationState(InstanceCore* c, logos_provider_invocation_t* inv = nullptr,
                     const logos_invocation_context_t* cap = nullptr) noexcept
         : core(c), raw_inv(inv), captured_ctx(cap) {}
@@ -482,19 +497,85 @@ struct InvocationState {
     bool is_completed() const noexcept { return completed.load(std::memory_order_acquire); }
     bool is_teardown_cancelled() const noexcept { return teardown_cancelled.load(std::memory_order_acquire); }
 
+    // What was signalled, without asking the Runtime: the context is never used under `cancel_mu`.
+    bool is_cancel_signalled() const noexcept {
+        return is_teardown_cancelled() || runtime_cancelled.load(std::memory_order_acquire);
+    }
+
     bool is_runtime_cancelled() const noexcept {
         if (runtime_cancelled.load(std::memory_order_acquire)) return true;
-        const logos_invocation_context_t* c = invocation_ctx();
+        const ContextUse use(*this);
+        const logos_invocation_context_t* c = use.get();
         if (c != nullptr && abi_check::check_invocation_context(c)) return c->vtable->is_cancelled(c);
         return false;
     }
 
     bool is_cancelled() const noexcept { return is_teardown_cancelled() || is_runtime_cancelled(); }
 
-    const logos_invocation_context_t* invocation_ctx() const noexcept {
-        if (raw_inv != nullptr) return raw_inv->context;
-        if (captured_ctx != nullptr) return captured_ctx;
-        return core != nullptr ? core->current_invocation_sync() : nullptr;
+    // One use of the invocation's context; `get()` is null once the borrow has ended. [IMPL] The last
+    // use after the end makes the `execution_release` that was due, so a use the SDK has begun and the
+    // Runtime has not admitted yet never meets a released invocation, and completion waits for nothing.
+    class ContextUse {
+    public:
+        explicit ContextUse(const InvocationState& st) noexcept : st_(st) {
+            std::lock_guard<std::mutex> lock(st_.ctx_mu);
+            if (st_.ctx_ended) return;
+            ++st_.ctx_uses;
+            held_ = true;
+        }
+        ContextUse(const ContextUse&) = delete;
+        ContextUse& operator=(const ContextUse&) = delete;
+        ~ContextUse() {
+            if (!held_) return;
+            bool release = false;
+            {
+                std::lock_guard<std::mutex> lock(st_.ctx_mu);
+                if (--st_.ctx_uses > 0 || !st_.ctx_ended) return;
+                release = std::exchange(st_.ctx_release_due, false);
+                st_.ctx_cv.notify_all();
+            }
+            if (release) st_.release_execution();
+        }
+
+        const logos_invocation_context_t* get() const noexcept {
+            if (!held_) return nullptr;
+            if (st_.raw_inv != nullptr) return st_.raw_inv->context;
+            if (st_.captured_ctx != nullptr) return st_.captured_ctx;
+            return st_.core != nullptr ? st_.core->current_invocation_sync() : nullptr;
+        }
+
+    private:
+        const InvocationState& st_;
+        bool held_ = false;
+    };
+
+    void release_execution() const noexcept {
+        if (core != nullptr) {
+            core->outstanding.release(raw_inv);
+        } else {
+            raw_inv->execution_release(raw_inv);
+        }
+    }
+
+    // [SPEC INTERFACE §2.9.2] Once, after `complete`: no new use of the context, then the release.
+    void end_execution() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(ctx_mu);
+            ctx_ended = true;
+            if (ctx_uses > 0) {
+                ctx_release_due = true;
+                return;
+            }
+        }
+        release_execution();
+    }
+
+    // [G336] Before a synchronous entry returns, every operation of its call on the context it
+    // captured has finished, and no other begins.
+    void end_entry() noexcept {
+        std::unique_lock<std::mutex> lock(ctx_mu);
+        ctx_ended = true;
+        ctx_cv.wait(lock, [this] { return ctx_uses == 0; });
     }
 
     void signal_cancel(bool is_teardown) noexcept {
@@ -528,7 +609,7 @@ struct InvocationState {
         bool fire_now = false;
         {
             std::lock_guard<std::mutex> lock(cancel_mu);
-            if (is_cancelled()) {
+            if (is_cancel_signalled()) {
                 fire_now = true;
             } else {
                 catch_all([&] { cancel_callbacks.push_back(std::move(cb)); });
@@ -539,8 +620,11 @@ struct InvocationState {
 
     bool wait_for_cancel(std::chrono::milliseconds timeout) noexcept {
         if (is_cancelled()) return true;
-        std::unique_lock<std::mutex> lock(cancel_mu);
-        return cancel_cv.wait_for(lock, timeout, [this] { return is_cancelled(); });
+        {
+            std::unique_lock<std::mutex> lock(cancel_mu);
+            if (cancel_cv.wait_for(lock, timeout, [this] { return is_cancel_signalled(); })) return true;
+        }
+        return is_cancelled();
     }
 
     // [SPEC INTERFACE §2.9.2] Completes an async provider invocation with OK + response bytes
@@ -560,8 +644,7 @@ struct InvocationState {
             wipe(bytes);
             inv->complete(inv, logos_result_t{LOGOS_ERR_MODULE, nullptr, nullptr, 0}, nullptr, 0,
                           logos_response_owner_t{});
-            inv->execution_release(inv);
-            if (core != nullptr) core->outstanding.erase(inv);
+            end_execution();
             return true;
         }
         box->response = std::move(bytes);
@@ -569,8 +652,7 @@ struct InvocationState {
         const std::size_t len = box->response.size();
         const logos_response_owner_t owner{box, &AsyncResponsePayload::release};
         inv->complete(inv, ok_result(), ptr, len, owner);
-        inv->execution_release(inv);
-        if (core != nullptr) core->outstanding.erase(inv);
+        end_execution();
         return true;
     }
 
@@ -594,8 +676,7 @@ struct InvocationState {
         if (box == nullptr) {
             inv->complete(inv, logos_result_t{to_c(norm.code), nullptr, nullptr, 0}, nullptr, 0,
                           logos_response_owner_t{});
-            inv->execution_release(inv);
-            if (core != nullptr) core->outstanding.erase(inv);
+            end_execution();
             return true;
         }
         logos_result_t res{to_c(norm.code), nullptr, nullptr, 0};
@@ -610,8 +691,7 @@ struct InvocationState {
         }
         const logos_response_owner_t owner{box, &AsyncResponsePayload::release};
         inv->complete(inv, res, nullptr, 0, owner);
-        inv->execution_release(inv);
-        if (core != nullptr) core->outstanding.erase(inv);
+        end_execution();
         return true;
     }
 };
@@ -631,7 +711,7 @@ inline void OutstandingSet::cancel_all_for_teardown() noexcept {
 inline void OutstandingSet::wait_and_complete_not_ready(std::chrono::milliseconds timeout) noexcept {
     {
         std::unique_lock<std::mutex> lock(m_);
-        empty_cv_.wait_for(lock, timeout, [this] { return map_.empty(); });
+        empty_cv_.wait_for(lock, timeout, [this] { return map_.empty() && releasing_ == 0; });
     }
     std::vector<std::shared_ptr<InvocationState>> survivors;
     {
@@ -642,7 +722,23 @@ inline void OutstandingSet::wait_and_complete_not_ready(std::chrono::millisecond
     for (auto& st : survivors) {
         if (st) st->complete_err(Failure(ErrorCode::NotReady, "module instance is stopping"));
     }
+    // Every one is completed; what is left is a release in progress or one that follows a context
+    // operation, which touches this set last.
+    std::unique_lock<std::mutex> lock(m_);
+    empty_cv_.wait(lock, [this] { return map_.empty() && releasing_ == 0; });
 }
+
+// Ends a synchronous call's borrow of its context when the entry returns (G336).
+class EntryEnd {
+public:
+    explicit EntryEnd(InvocationState& st) noexcept : st_(st) {}
+    EntryEnd(const EntryEnd&) = delete;
+    EntryEnd& operator=(const EntryEnd&) = delete;
+    ~EntryEnd() { st_.end_entry(); }
+
+private:
+    InvocationState& st_;
+};
 
 }  // namespace detail
 
@@ -687,7 +783,7 @@ public:
         Executor* ex = state_->core != nullptr ? state_->core->resume_executor_ensure_started() : nullptr;
         if (ex == nullptr) return false;
         std::lock_guard<std::mutex> lock(state_->cancel_mu);
-        if (state_->is_cancelled()) return false;
+        if (state_->is_cancel_signalled()) return false;
         cell_ = std::make_shared<CompletionCell<bool>>(*ex);
         inner_.emplace(cell_->operator co_await());
         state_->cancel_cells.push_back(cell_);
@@ -895,7 +991,8 @@ public:
 
     Result<Caller> caller() const {
         if (!state_) return services_.caller();
-        return detail::InstanceCore::read_caller_from_ctx(state_->invocation_ctx());
+        const detail::InvocationState::ContextUse use(*state_);
+        return detail::InstanceCore::read_caller_from_ctx(use.get());
     }
 
     bool is_cancelled() const noexcept { return state_ ? state_->is_cancelled() : services_.is_cancelled(); }
@@ -914,7 +1011,8 @@ public:
 
     Result<void> publish_scoped_encoded(std::string_view event_id, std::span<const std::uint8_t> data) const {
         if (!state_) return services_.publish_scoped_encoded(event_id, data);
-        return detail::InstanceCore::publish_scoped_on_ctx(state_->invocation_ctx(), event_id, data);
+        const detail::InvocationState::ContextUse use(*state_);
+        return detail::InstanceCore::publish_scoped_on_ctx(use.get(), event_id, data);
     }
 
     template <class Event>
@@ -1409,12 +1507,14 @@ inline Result<std::vector<std::uint8_t>> encode_checked_bytes(const Resp& resp, 
 // Invokes a sync handler directly (shared) or on the module thread (confined).
 template <class Req, class Resp, class Base, class CallHandler>
 inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& req, CallHandler&& call_handler) {
-    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    const auto st =
+        std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, ctx.core->current_invocation_sync());
+    const detail::EntryEnd end(*st);
     if (ctx.core->confined && ctx.core->module_thread) {
         Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
         bool panicked = false;
         const bool ran = ctx.core->module_thread->call_sync([&] {
-            Invocation inv(ctx.services, cap);
+            Invocation inv(ctx.services, st, /*owns_completion=*/false);
             if (!catch_all([&] { resp = call_handler(inv, req); })) panicked = true;
         });
         if (panicked) {
@@ -1427,7 +1527,7 @@ inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& r
         if (!ran) return unexpected(not_run_failure(*ctx.core));
         return resp;
     }
-    Invocation inv(ctx.services, cap);
+    Invocation inv(ctx.services, st, /*owns_completion=*/false);
     return call_handler(inv, req);
 }
 
@@ -1448,26 +1548,7 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& 
     }
     Req req = from_checked<Req>(*v);
     v->wipe_tree();
-    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
-    Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
-    if (ctx.core->confined && ctx.core->module_thread) {
-        bool panicked = false;
-        const bool ran = ctx.core->module_thread->call_sync([&] {
-            Invocation inv(ctx.services, cap);
-            if (!catch_all([&] { resp = call_handler(inv, req); })) panicked = true;
-        });
-        if (panicked) {
-#if LOGOS_SDK_EXCEPTIONS
-            throw int(1);  // caught by outer `guarded_report` with exact method name
-#else
-            return unexpected(module_error("panic"));
-#endif
-        }
-        if (!ran) return unexpected(not_run_failure(*ctx.core));
-    } else {
-        Invocation inv(ctx.services, cap);
-        resp = call_handler(inv, req);
-    }
+    Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, req, call_handler);
     if (!resp) return unexpected(std::move(resp).error());
     return encode_checked_bytes(*resp, resp_at, sensitive_resp);
 }
@@ -1594,6 +1675,7 @@ inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::str
     if (ex == nullptr) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
     auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap);
+    const detail::EntryEnd end(*st);
     auto mu = std::make_shared<std::mutex>();
     auto cv = std::make_shared<std::condition_variable>();
     auto done = std::make_shared<bool>(false);
