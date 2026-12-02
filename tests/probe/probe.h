@@ -1,6 +1,7 @@
 /* tests/probe/probe.h: the C ABI of C1's probe library, a stand-in module library built as C6's
- * modules will be (hidden visibility, the export list, the C++ runtime linked statically on Linux),
- * loaded by host.c. Not a Logos module interface: only C1's building blocks behind exported entries. */
+ * modules will be (hidden visibility, the export list, the C++ runtime linked statically on Linux, where
+ * a second set shares the process's), loaded by host.c. Not a Logos module interface: only C1's building
+ * blocks behind exported entries. */
 #ifndef C1PROBE_H
 #define C1PROBE_H
 

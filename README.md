@@ -48,13 +48,16 @@ CMake (`cmake/LogosSdkConfig.cmake`) or with the flake's `lib.mkLogosCppModule`.
 `tools/logos-module-check.py` (`logos-module-check`) checks a built module library: its exports, its C++
 runtime, its symbol versions and its run path.
 
+`_MODULE_init` sets a terminate handler whose text is fixed (`guard.hpp`) and pins the library for it. It
+goes on when that fails: the handler that was there before then still writes an exception's `what()`.
+
 ## Checks
 
 Each compiler leg (`nix/checks.nix`, `tests/run-leg.sh`) runs the unit suites, core's 231 oracle
 vectors, the differential run against the Nim kit's decoder (100 000 inputs, three option sets), the
 layout of every type in `logos_types.h` as the C and the C++ compiler lay it out, and a probe library
 built as a module library is (hidden visibility, the export list, on Linux the C++ runtime linked
-statically), loaded twice by a C host.
+statically), loaded in copies by a C host; on Linux again with the process's C++ runtime.
 
 The renderer's checks (`nix/c2.nix`): every description core commits, described again from the sources it
 carries, byte for byte; the renders compared with the committed goldens (`include/logos/sdk/gen/`,

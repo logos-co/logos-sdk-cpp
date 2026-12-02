@@ -100,7 +100,7 @@ else
   ext=so
 fi
 built=1
-for n in a b; do
+for n in a b c; do
   $CXX $libflags -o libc1probe_$n.$ext "$root"/tests/probe/probe.cpp || { bad "probe library $n does not build"; built=0; }
 done
 if [ $built = 1 ]; then
@@ -128,7 +128,18 @@ if [ $built = 1 ]; then
   done
   if $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -ldl -pthread 2> host.cc.err ||
      $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -pthread; then
-    if ./host ./libc1probe_a.$ext ./libc1probe_b.$ext > host.txt 2> host.err; then say "ok   $(tail -1 host.txt)"; grep '^     ' host.txt || true; else cat host.txt; bad "probe host"; fi
+    if ./host ./libc1probe_a.$ext ./libc1probe_b.$ext ./libc1probe_c.$ext > host.txt 2> host.err; then say "ok   $(tail -1 host.txt)"; grep '^     ' host.txt || true; else cat host.txt; bad "probe host"; fi
+    # Again with the process's C++ runtime, whose terminate handlers then form one chain.
+    if [ "$os" != Darwin ]; then
+      sharedflags=$(echo "$libflags" | sed 's/-static-libstdc++ -static-libgcc//')
+      if $CXX $sharedflags -o libc1shared_a.so "$root"/tests/probe/probe.cpp &&
+         readelf -dW libc1shared_a.so | grep NEEDED | grep -q 'libstdc++\|libc++' &&
+         cp libc1shared_a.so libc1shared_b.so && cp libc1shared_a.so libc1shared_c.so; then
+        if ./host ./libc1shared_a.so ./libc1shared_b.so ./libc1shared_c.so > host.txt 2> host.err; then say "ok   shared C++ runtime: $(tail -1 host.txt)"; else cat host.txt; bad "probe host, shared C++ runtime"; fi
+      else
+        bad "probe libraries with a shared C++ runtime do not build"
+      fi
+    fi
   else
     cat host.cc.err; bad "host does not compile"
   fi

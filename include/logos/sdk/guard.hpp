@@ -36,8 +36,11 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(__APPLE__)
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#endif
+#if defined(__linux__)
+#include <sys/auxv.h>
 #endif
 
 LOGOS_SDK_BEGIN
@@ -135,11 +138,19 @@ inline std::atomic<std::terminate_handler> previous_terminate{nullptr};
     std::abort();
 }
 
-#if defined(__APPLE__)
-// A later library's handler may lead to this one for as long as the process lives.
+#if !defined(_WIN32)
+// Where the process shares a C++ runtime, it or a later library's handler may lead to this one for as long as
+// the process lives. A conforming host never unmaps a module (RUNTIME l.370): this is for one that does.
 inline bool keep_library_loaded() noexcept {
     Dl_info self{};
-    return dladdr(reinterpret_cast<const void*>(&on_terminate), &self) != 0 && self.dli_fname != nullptr &&
+    if (dladdr(reinterpret_cast<const void*>(&on_terminate), &self) == 0) return false;
+#if defined(__linux__)
+    // The main program is never unmapped, and cannot be opened by its name.
+    Dl_info program{};
+    if (dladdr(reinterpret_cast<const void*>(getauxval(AT_PHDR)), &program) != 0 && program.dli_fbase == self.dli_fbase)
+        return true;
+#endif
+    return self.dli_fname != nullptr &&
            dlopen(self.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
 }
 #endif
@@ -147,14 +158,13 @@ inline bool keep_library_loaded() noexcept {
 }  // namespace detail
 
 // [IMPL] Sets `on_terminate`, once for this library; `_MODULE_init` calls it. The handler is the C++
-// runtime's. Where that is linked into the library (Linux) no other code has it. Where the process shares
-// one (macOS) `on_terminate` still decides only for threads in this library's guarded code and leaves the
-// others to the handler before it, and the library stays loaded; false, and nothing is set, when that
-// cannot be had. `stays_loaded` says it is known to: the main program.
+// runtime's, which is this library's own or the process's: `on_terminate` decides only for threads in this
+// library's guarded code and leaves the others to the handler before it. The library then stays loaded;
+// false, and nothing is set, when that cannot be had. `stays_loaded` says it is known to: the main program.
 // A thread of the module's own is not guarded: what it lets escape is written as before.
 inline bool install_terminate_handler([[maybe_unused]] bool stays_loaded = false) noexcept {
     static const bool installed = [&]() noexcept {
-#if defined(__APPLE__)
+#if !defined(_WIN32)
         if (!stays_loaded && !detail::keep_library_loaded()) return false;
 #endif
         detail::previous_terminate.store(std::get_terminate(), std::memory_order_release);

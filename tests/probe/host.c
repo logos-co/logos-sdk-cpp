@@ -12,10 +12,12 @@
  * - 8 threads x 1000 calls on one instance;
  * - with exceptions on, one that meets std::terminate in guarded code ends the process with fixed text,
  *   never its own (IF l.375), with both copies loaded and after the second is closed; on a thread of the
- *   module's own the handler before the SDK's runs.
- * The first copy is loaded RTLD_GLOBAL, the worst case for symbol binding; the second RTLD_LOCAL.
+ *   module's own the handler before the SDK's runs;
+ * - a third copy stays mapped when it is closed, though only a thread that has ended used it: its handler
+ *   may still be the process's.
+ * The first copy is loaded RTLD_GLOBAL, the worst case for symbol binding; the others RTLD_LOCAL.
  *
- * Usage: host LIB_A LIB_B */
+ * Usage: host LIB_A LIB_B LIB_C */
 #include "probe.h"
 
 #include <dlfcn.h>
@@ -365,9 +367,26 @@ static void terminates(const lib_t* l) {
     CHECK(strstr(err, "PLANTED-TOKEN") != NULL);
 }
 
+static void* use_once(void* arg) {
+    const lib_t* l = arg;
+    l->destroy(l->create());
+    return NULL;
+}
+
+/* A thread's destructors keep a library mapped as well, so the one that uses this copy ends first. */
+static void stays_mapped(const lib_t* other, const char* path) {
+    pthread_t t;
+    lib_t c = load("C", path, RTLD_NOW | RTLD_LOCAL);
+    CHECK(pthread_create(&t, NULL, use_once, &c) == 0);
+    pthread_join(t, NULL);
+    CHECK(dlclose(c.handle) == 0);
+    CHECK(dlopen(path, RTLD_NOW | RTLD_NOLOAD) != NULL);
+    terminates(other);
+}
+
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        fprintf(stderr, "usage: host LIB_A LIB_B\n");
+    if (argc != 4) {
+        fprintf(stderr, "usage: host LIB_A LIB_B LIB_C\n");
         return 2;
     }
     lib_t a = load("A", argv[1], RTLD_NOW | RTLD_GLOBAL);
@@ -385,6 +404,7 @@ int main(int argc, char** argv) {
     terminates(&b);
     CHECK(dlclose(b.handle) == 0);
     terminates(&a);
+    stays_mapped(&a, argv[3]);
     printf("%s host: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
     return failures == 0 ? 0 : 1;
 }
