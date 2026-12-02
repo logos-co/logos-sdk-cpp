@@ -2390,16 +2390,12 @@ private:
                             (sc.sensitive_response ? "true" : "false")
                       : std::string()) +
                  ");\n";
-        } else if (opts_.confined) {
+        } else {
             s += "        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<" + req_t + ", " + resp_t +
-                 ">(*_logos_ctx, _logos_req,\n"
+                 ">(*_logos_ctx, " + quoted(sc.bare) + ", _logos_req,\n"
                  "            [&](::logos::sdk::Invocation& _logos_inv, const " + req_t +
                  "& _logos_r) { return _logos_ctx->instance->" + method_cpp_name(sc.bare) +
                  "(_logos_inv, _logos_r); }" + (sc.sensitive_response ? ", true" : "") + ");\n";
-        } else {
-            s += "        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);\n";
-            s += "        auto _logos_resp = _logos_ctx->instance->" + method_cpp_name(sc.bare) +
-                 "(_logos_inv, _logos_req);\n";
         }
         erase_at_end("_logos_resp", sc.sensitive_response);
         s += "        if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());\n";
@@ -2503,10 +2499,10 @@ private:
                          "(std::move(inv), std::move(req)); });\n    }\n";
                 } else {
                     s += "        return ::logos::sdk::provider::dispatch_method<" + req_t + ", " + resp_t + ">(\n";
-                    s += "            ctx, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(req_ni) +
-                         "u}, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(resp_ni) + "u}, " +
-                         (m.sensitive_request ? "true" : "false") + ", " + (m.sensitive_response ? "true" : "false") +
-                         ", params,\n";
+                    s += "            ctx, " + quoted(m.bare) + ", ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(req_ni) + "u}, ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(resp_ni) + "u}, " + (m.sensitive_request ? "true" : "false") + ", " +
+                         (m.sensitive_response ? "true" : "false") + ", params,\n";
                     s += "            [&](::logos::sdk::Invocation& inv, const " + req_t + "& req) { return ctx.instance->" +
                          method_cpp_name(m.bare) + "(inv, req); });\n    }\n";
                 }

@@ -620,12 +620,17 @@ struct InvocationState {
                     const logos_invocation_context_t* cap = nullptr, std::string m = {}) noexcept
         : core(c), raw_inv(inv), captured_ctx(cap), method(std::move(m)) {}
 
-    // [G611, G612] Answers a call that still waits when the instance fails: its own exception by name,
-    // another's with the failed instance's text. Its lane jobs then see it cancelled.
+    // [G611, G790] What a call of a failed instance answers, whatever its handler gave: its own exception by
+    // name, another's with the failed instance's text.
+    Failure failed_answer() const {
+        return Failure(ErrorCode::Module, panicked.load(std::memory_order_acquire) ? panic_text(method)
+                                                                                   : std::string(kFailedInstanceText));
+    }
+
+    // [G611, G612] Answers a call that still waits when the instance fails. Its lane jobs then see it cancelled.
     void answer_failed() noexcept {
         catch_all([&] {
-            Failure f(ErrorCode::Module, panicked.load(std::memory_order_acquire) ? panic_text(method)
-                                                                                  : std::string(kFailedInstanceText));
+            Failure f = failed_answer();
             if (sync_wait) {
                 sync_wait->settle(*core, [&] { sync_wait->failure.emplace(std::move(f)); });
             } else {
@@ -1267,7 +1272,7 @@ inline Task<Result<Resp>> lane_task(std::shared_ptr<Lane> lane, Invocation inv, 
             LaneOutcome<Resp> r([&]() -> Result<Resp> { return fn(view); });
             own.st = nullptr;
             if (st && st->core != nullptr && st->core->failed.failed()) {
-                cell->complete(LaneOutcome<Resp>(Failure(ErrorCode::Module, std::string(kFailedInstanceText))));
+                cell->complete(LaneOutcome<Resp>(st->failed_answer()));
                 return;
             }
             cell->complete(std::move(r));
@@ -1692,18 +1697,19 @@ inline Result<std::vector<std::uint8_t>> encode_checked_bytes(const Resp& resp, 
 }
 
 // Invokes a sync handler directly (shared) or on the module thread (confined). A marked response is in
-// one named result, the caller's own by NRVO, and the handler's is wiped once moved from (§1.4.1).
+// one named result, the caller's own by NRVO, and the handler's is wiped once moved from (§1.4.1). The
+// result of a call whose instance failed meanwhile is replaced (G790).
 template <class Req, class Resp, class Base, class CallHandler>
-inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& req, CallHandler&& call_handler,
-                                        bool sensitive_resp = false) {
+inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, std::string_view method, const Req& req,
+                                        CallHandler&& call_handler, bool sensitive_resp = false) {
     Result<Resp> resp = unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     const auto run = [&](Invocation& inv) {
         Result<Resp> r = call_handler(inv, req);
         const WipeAtEnd<Result<Resp>> wipe_r(r, sensitive_resp);
         resp = std::move(r);
     };
-    const auto st =
-        std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, ctx.core->current_invocation_sync());
+    const auto st = std::make_shared<detail::InvocationState>(
+        ctx.core.get(), nullptr, ctx.core->current_invocation_sync(), std::string(method));
     const detail::EntryEnd end(*st);
     if (ctx.core->confined && ctx.core->module_thread) {
         bool panicked = false;
@@ -1719,18 +1725,22 @@ inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, const Req& r
 #endif
         }
         if (!ran) resp = unexpected(not_run_failure(*ctx.core));
-        return resp;
+    } else {
+        Invocation inv(ctx.services, st, /*owns_completion=*/false);
+        run(inv);
     }
-    Invocation inv(ctx.services, st, /*owns_completion=*/false);
-    run(inv);
+    if (ctx.core->failed.failed()) {
+        if (sensitive_resp) wipe_typed(resp);
+        resp = unexpected(st->failed_answer());
+    }
     return resp;
 }
 
 // Validates request bytes, invokes sync handler (on module thread when confined), encodes and validates response.
 template <class Req, class Resp, class Base, class CallHandler>
-inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& ctx, schema::At req_at,
-                                                         schema::At resp_at, bool sensitive_req, bool sensitive_resp,
-                                                         std::span<const std::uint8_t> params,
+inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& ctx, std::string_view method,
+                                                         schema::At req_at, schema::At resp_at, bool sensitive_req,
+                                                         bool sensitive_resp, std::span<const std::uint8_t> params,
                                                          CallHandler&& call_handler) {
     auto v = decode_payload(params);
     if (!v) return unexpected(to_failure(v.error()));
@@ -1744,7 +1754,7 @@ inline Result<std::vector<std::uint8_t>> dispatch_method(ProviderContext<Base>& 
     Req req = from_checked<Req>(*v, sensitive_req);
     const WipeAtEnd<Req> wipe_req(req, sensitive_req);
     v->wipe_tree();
-    Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, req, call_handler, sensitive_resp);
+    Result<Resp> resp = invoke_sync_handler<Req, Resp>(ctx, method, req, call_handler, sensitive_resp);
     const WipeAtEnd<Result<Resp>> wipe_resp(resp, sensitive_resp);
     if (!resp) return unexpected(std::move(resp).error());
     return encode_checked_bytes(*resp, resp_at, sensitive_resp);
@@ -1801,7 +1811,7 @@ inline Task<void> run_async_handler_task(ProviderContext<Base>* ctx, std::shared
     co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), res, sensitive_resp);
 #endif
     if (ctx->core->failed.failed()) {
-        st->complete_err(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        st->complete_err(st->failed_answer());
         co_return;
     }
     if (!res) {
@@ -1879,9 +1889,9 @@ inline Task<void> run_sync_bridge_task(ProviderContext<Base>* ctx, std::shared_p
     (void)method;
     co_await await_handler(call_async(*ctx->instance, std::move(inv), std::move(req)), r, sensitive_resp);
 #endif
-    if (ctx->core->failed.failed() && r.has_value()) {
+    if (ctx->core->failed.failed()) {
         if (sensitive_resp) wipe_typed(r);
-        r = unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText)));
+        r = unexpected(st->failed_answer());
     }
     st->sync_wait->settle(*ctx->core, [&] { *out = std::move(r); });
 }

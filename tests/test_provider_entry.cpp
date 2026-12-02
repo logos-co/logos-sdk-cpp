@@ -303,7 +303,7 @@ TEST(entry_captured_context_refused_after_the_entry) {
         FakeInvocation inv("sync");
         inst.host.current.store(&inv.ctx);
         std::optional<Invocation> kept;
-        auto r = provider::invoke_sync_handler<int, int>(inst.ctx(), 1, [&](Invocation& i, const int& x) -> Result<int> {
+        auto r = provider::invoke_sync_handler<int, int>(inst.ctx(), "m", 1, [&](Invocation& i, const int& x) -> Result<int> {
             kept.emplace(i.borrow_view());
             CHECK(i.caller().has_value());
             return x;
@@ -391,7 +391,7 @@ TEST(entry_confined_failure_answers_queued_sync_call) {
     auto ran = std::make_shared<std::atomic<bool>>(false);
     Call call([&ctx, ran] {
         return provider::guarded_report(ctx, "queued", [&]() -> logos_result_t {
-            auto r = provider::invoke_sync_handler<int, int>(ctx, 1, [&](Invocation&, const int& x) -> Result<int> {
+            auto r = provider::invoke_sync_handler<int, int>(ctx, "m", 1, [&](Invocation&, const int& x) -> Result<int> {
                 ran->store(true);
                 return x;
             });
@@ -875,7 +875,7 @@ TEST(entry_marked_request_is_erased_after_dispatch) {
         std::size_t seen = 0;
         secret_scan::start();
         auto r = provider::dispatch_method<Detail, Reason>(
-            ctx, kDetailAt, gen::Codec<Reason>::at(), true, false, params,
+            ctx, "m", kDetailAt, gen::Codec<Reason>::at(), true, false, params,
             [&](Invocation&, const Detail& req) -> Result<Reason> {
                 seen = std::get<0>((*req.path)[1].arm).size();
                 return Reason{};
@@ -970,7 +970,7 @@ TEST(entry_dispatch_out_of_memory_leaves_nothing_marked) {
     Ctx& ctx = inst.ctx();
     CHECK_EQ(left_when_each_new_fails([&] {
                  (void)provider::dispatch_method<Flat, Reason>(
-                     ctx, kFlatAt, gen::Codec<Reason>::at(), true, false, request,
+                     ctx, "m", kFlatAt, gen::Codec<Reason>::at(), true, false, request,
                      [](Invocation&, const Flat&) -> Result<Reason> { return Reason{}; });
              }),
              0);
@@ -980,7 +980,7 @@ TEST(entry_dispatch_out_of_memory_leaves_nothing_marked) {
                  const WipeAtEnd wipe_mine(mine, true);
                  secret_scan::fail_new(due);
                  auto r = provider::dispatch_method<Reason, Flat>(
-                     ctx, gen::Codec<Reason>::at(), kFlatAt, false, true, reason,
+                     ctx, "m", gen::Codec<Reason>::at(), kFlatAt, false, true, reason,
                      [&](Invocation&, const Reason&) -> Result<Flat> { return std::move(mine); });
                  if (r) wipe(*r);
              }),
@@ -1076,6 +1076,57 @@ TEST(entry_lane_result_of_a_failed_instance_is_erased) {
     }
 }
 
+// --- What a call answers when its instance fails while its handler runs (G790) -------------------------
+
+template <class F>
+bool until(F&& done) {
+    for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(2ms);
+    return done();
+}
+
+template <class T>
+bool answers(const Result<T>& r, std::string_view text) {
+    return !r && r.error().code == ErrorCode::Module && r.error().message == text;
+}
+
+// Its handler's outcome is replaced whatever it is, and a marked one erased.
+TEST(entry_sync_handler_of_an_instance_that_fails_answers_module_error) {
+    const std::vector<std::uint8_t> params = encode_unchecked(Reason{});
+    for (const bool confined : {false, true}) {
+        for (const bool ok : {false, true}) {
+            Instance inst(confined);
+            secret_scan::start();
+            auto r = provider::dispatch_method<Reason, Detail>(
+                inst.ctx(), "m", gen::Codec<Reason>::at(), gen::Codec<Detail>::at(), false, true, params,
+                [&](Invocation& inv, const Reason&) -> Result<Detail> {
+                    inv.services().report_failure_deferred("other");
+                    if (!ok) return unexpected(Failure(ErrorCode::NotReady, "not now"));
+                    return secret_detail();
+                });
+            CHECK_EQ(secret_scan::stop(), 0);
+            CHECK(answers(r, kFailedInstanceText));
+        }
+    }
+}
+
+Task<Result<Reason>> errs_on_a_failed_instance(Base&, Invocation inv, Reason) {
+    inv.services().report_failure_deferred("other");
+    co_return unexpected(Failure(ErrorCode::NotReady, "not now"));
+}
+
+TEST(entry_async_handler_of_an_instance_that_fails_answers_module_error) {
+    for (const bool confined : {false, true}) {
+        Instance inst(confined);
+        auto r = provider::sync_call_async_handler<Reason, Reason>(inst.ctx(), "m", Reason{}, &errs_on_a_failed_instance);
+        CHECK(answers(r, kFailedInstanceText));
+        Instance other(confined);
+        FakeInvocation inv("m");
+        submit(other, inv, &errs_on_a_failed_instance);
+        CHECK(inv.released.wait());
+        CHECK_EQ(inv.message, std::string(kFailedInstanceText));
+    }
+}
+
 // --- F15: the SDK's copies of a configuration are erased too -----------------------------------------
 
 // A `configuration_input` for an all-zero schema.
@@ -1141,7 +1192,7 @@ TEST(entry_marked_response_is_erased_after_dispatch) {
         Ctx& ctx = inst.ctx();
         secret_scan::start();
         auto r = provider::dispatch_method<Reason, Detail>(
-            ctx, gen::Codec<Reason>::at(), kDetailAt, false, true, params,
+            ctx, "m", gen::Codec<Reason>::at(), kDetailAt, false, true, params,
             [&](Invocation&, const Reason&) -> Result<Detail> { return secret_detail(); });
         CHECK(r.has_value());
         wipe(*r);  // the entry's own, as `shared_dispatch` does

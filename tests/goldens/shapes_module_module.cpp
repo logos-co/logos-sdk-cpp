@@ -159,17 +159,17 @@ constexpr uint8_t call_surface_descriptor[2122] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "pick") {
         return ::logos::sdk::provider::dispatch_method<::shapes::Pick_request, ::shapes::Pick_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 18u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 25u}, false, false, params,
+            ctx, "pick", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 18u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 25u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::shapes::Pick_request& req) { return ctx.instance->pick(inv, req); });
     }
     if (bare == "ping") {
         return ::logos::sdk::provider::dispatch_method<::shapes::Ping_request, ::shapes::Ping_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 31u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 32u}, false, false, params,
+            ctx, "ping", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 31u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 32u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::shapes::Ping_request& req) { return ctx.instance->ping(inv, req); });
     }
     if (bare == "reflect") {
         return ::logos::sdk::provider::dispatch_method<::shapes::Reflect_request, ::shapes::Reflect_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 33u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 72u}, false, false, params,
+            ctx, "reflect", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 33u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 72u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::shapes::Reflect_request& req) { return ctx.instance->reflect(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -1404,8 +1404,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_shapes_module_CALL_shapes_Pick(
         }
         ::shapes::Pick_request _logos_req = ::logos::sdk::from_checked<::shapes::Pick_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->pick(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::shapes::Pick_request, ::shapes::Pick_response>(*_logos_ctx, "pick", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::shapes::Pick_request& _logos_r) { return _logos_ctx->instance->pick(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 25u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -1437,8 +1437,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_shapes_module_CALL_shapes_Ping(
         }
         ::shapes::Ping_request _logos_req = ::logos::sdk::from_checked<::shapes::Ping_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->ping(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::shapes::Ping_request, ::shapes::Ping_response>(*_logos_ctx, "ping", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::shapes::Ping_request& _logos_r) { return _logos_ctx->instance->ping(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 32u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -1528,8 +1528,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_shapes_module_CALL_shapes_Reflect(
         }
         ::shapes::Reflect_request _logos_req = ::logos::sdk::from_checked<::shapes::Reflect_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->reflect(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::shapes::Reflect_request, ::shapes::Reflect_response>(*_logos_ctx, "reflect", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::shapes::Reflect_request& _logos_r) { return _logos_ctx->instance->reflect(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_shapes::document, 72u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

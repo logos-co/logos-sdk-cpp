@@ -23,6 +23,8 @@ namespace {
 
 using namespace logos::sdk;
 
+bool g_fails = false;  // the instance, while `seal` runs
+
 struct Ledger final : logos::module::LedgerModuleBase {
     Result<::ledger::Post_response> post(Invocation&, const ::ledger::Post_request&) override {
         return unexpected(Failure(ErrorCode::NotReady));
@@ -30,7 +32,8 @@ struct Ledger final : logos::module::LedgerModuleBase {
     Result<::ledger::Probe_response> probe(Invocation&, const ::ledger::Probe_request&) override {
         return unexpected(Failure(ErrorCode::NotReady));
     }
-    Result<::ledger::Seal_response> seal(Invocation&, const ::ledger::Seal_request& req) override {
+    Result<::ledger::Seal_response> seal(Invocation& inv, const ::ledger::Seal_request& req) override {
+        if (g_fails) inv.services().report_failure_deferred("other");
         ::ledger::Seal_response r;
         r.sealed = req.secret;
         return r;
@@ -62,6 +65,28 @@ TEST(c2_marked_typed_call_erases_its_locals) {
     if (owner.release != nullptr) owner.release(owner.state);
     CHECK_EQ(secret_scan::stop(), 0);
     CHECK(same);
+    logos_ledger_module_MODULE_destroy(module);
+}
+
+// The entry of a shared module, too, answers MODULE_ERROR when the instance failed meanwhile (G790).
+TEST(c2_typed_call_of_an_instance_that_fails_answers_module_error) {
+    fake_host::Host host;
+    logos_module_init_input_t in = fake_host::make_input(host, /*publishes=*/true);
+    logos_module_context_t* module = nullptr;
+    CHECK(logos_ledger_module_MODULE_init(&in, &module).code == LOGOS_OK);
+    const std::string secret = secret_scan::long_secret();
+    logos_response_owner_t owner{};
+    logos_bstr_size_1_256_t sealed = nullptr;
+    std::size_t sealed_len = 0;
+    g_fails = true;
+    secret_scan::start();
+    const logos_result_t r = logos_ledger_module_CALL_ledger_Seal(
+        module, &owner, reinterpret_cast<const std::uint8_t*>(secret.data()), secret.size(), &sealed, &sealed_len);
+    CHECK_EQ(secret_scan::stop(), 0);
+    g_fails = false;
+    CHECK(r.code == LOGOS_ERR_MODULE);
+    CHECK(r.message != nullptr && std::string_view(r.message) == kFailedInstanceText);
+    CHECK(owner.release == nullptr);
     logos_ledger_module_MODULE_destroy(module);
 }
 

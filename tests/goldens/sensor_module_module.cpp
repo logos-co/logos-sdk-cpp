@@ -104,12 +104,12 @@ constexpr uint8_t call_surface_descriptor[1234] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "configure") {
         return ::logos::sdk::provider::dispatch_method<::sensor::control::Configure_request, ::sensor::control::Configure_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_sensor_NS_control::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_sensor_NS_control::document, 2u}, false, false, params,
+            ctx, "configure", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_sensor_NS_control::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_sensor_NS_control::document, 2u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::sensor::control::Configure_request& req) { return ctx.instance->configure(inv, req); });
     }
     if (bare == "snapshot") {
         return ::logos::sdk::provider::dispatch_method<::metrics_provider::Snapshot_request, ::metrics_provider::Snapshot_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_metrics_provider::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_metrics_provider::document, 1u}, false, false, params,
+            ctx, "snapshot", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_metrics_provider::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_metrics_provider::document, 1u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::metrics_provider::Snapshot_request& req) { return ctx.instance->snapshot(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -239,8 +239,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_sensor_module_CALL_sensor_NS_control_Co
         }
         ::sensor::control::Configure_request _logos_req = ::logos::sdk::from_checked<::sensor::control::Configure_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->configure(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::sensor::control::Configure_request, ::sensor::control::Configure_response>(*_logos_ctx, "configure", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::sensor::control::Configure_request& _logos_r) { return _logos_ctx->instance->configure(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_sensor_NS_control::document, 2u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -269,8 +269,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_sensor_module_CALL_metrics_provider_Sna
         }
         ::metrics_provider::Snapshot_request _logos_req = ::logos::sdk::from_checked<::metrics_provider::Snapshot_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->snapshot(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::metrics_provider::Snapshot_request, ::metrics_provider::Snapshot_response>(*_logos_ctx, "snapshot", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::metrics_provider::Snapshot_request& _logos_r) { return _logos_ctx->instance->snapshot(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_metrics_provider::document, 1u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

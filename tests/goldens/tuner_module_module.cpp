@@ -73,7 +73,7 @@ constexpr uint8_t call_surface_descriptor[739] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "now") {
         return ::logos::sdk::provider::dispatch_method<::radio::Now_request, ::radio::Now_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_radio::document, 3u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_radio::document, 5u}, false, false, params,
+            ctx, "now", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_radio::document, 3u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_radio::document, 5u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::radio::Now_request& req) { return ctx.instance->now(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -233,8 +233,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_tuner_module_CALL_radio_Now(
         }
         ::radio::Now_request _logos_req = ::logos::sdk::from_checked<::radio::Now_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->now(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::radio::Now_request, ::radio::Now_response>(*_logos_ctx, "now", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::radio::Now_request& _logos_r) { return _logos_ctx->instance->now(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_radio::document, 5u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

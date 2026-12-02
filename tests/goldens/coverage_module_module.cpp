@@ -105,7 +105,7 @@ constexpr uint8_t call_surface_descriptor[1264] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "mark") {
         return ::logos::sdk::provider::dispatch_method<::coverage::Mark_request, ::coverage::Mark_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 11u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 16u}, true, false, params,
+            ctx, "mark", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 11u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 16u}, true, false, params,
             [&](::logos::sdk::Invocation& inv, const ::coverage::Mark_request& req) { return ctx.instance->mark(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -392,8 +392,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_coverage_module_CALL_coverage_Mark(
         ::coverage::Mark_request _logos_req = ::logos::sdk::from_checked<::coverage::Mark_request>(*_logos_in_val, true);
         const ::logos::sdk::WipeAtEnd _logos_wipe_req(_logos_req, true);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->mark(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::coverage::Mark_request, ::coverage::Mark_response>(*_logos_ctx, "mark", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::coverage::Mark_request& _logos_r) { return _logos_ctx->instance->mark(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_coverage::document, 16u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
