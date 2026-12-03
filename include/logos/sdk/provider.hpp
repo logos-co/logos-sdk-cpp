@@ -397,9 +397,13 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
 
     bool start_confined() noexcept {
         if (!confined) return true;
-        module_thread = std::make_shared<ModuleThreadState>(&failed, &InstanceCore::panic_hook, this);
+        if (!catch_all([&] {
+                module_thread = std::make_shared<ModuleThreadState>(&failed, &InstanceCore::panic_hook, this);
+                publisher = std::make_unique<ConfinedPublisher>();
+            })) {
+            return false;
+        }
         if (!module_thread->start()) return false;
-        publisher = std::make_unique<ConfinedPublisher>();
         if (!publisher->start(publish_fn, publish_user_data)) {
             module_thread->close();
             return false;

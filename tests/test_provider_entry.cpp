@@ -853,6 +853,42 @@ TEST(entry_init_without_memory_for_its_context_keeps_nothing) {
     }
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+// Each `new` of the host's thread throws in turn, the ones of starting the threads too. `create` runs on the
+// module thread, whose own do not.
+TEST(entry_confined_init_out_of_memory_keeps_nothing) {
+    int not_started = 0;
+    bool failed = true;
+    int n = 1;
+    for (; n < 100 && failed; ++n) {
+        Host host;
+        FakeRoute route;
+        host.route = &route;
+        const logos_module_init_input_t in = make_input(host);
+        std::weak_ptr<Opened> opened;
+        bool created = false;
+        logos_module_context_t* raw = nullptr;
+        secret_scan::fail_new(n);
+        const logos_result_t r = provider::init_unconfigured_impl<ConfiguredBase>(
+            &in, &raw, /*declares_events=*/false, /*confined=*/true,
+            [&](const ModuleInit& init) -> Result<std::unique_ptr<ConfiguredBase>> {
+                opened = Opened::with(init.services);
+                created = true;
+                return std::make_unique<ConfiguredBase>();
+            });
+        failed = secret_scan::fail_new(0) == 0;
+        CHECK((r.code == LOGOS_OK) == (raw != nullptr));
+        if (r.message != nullptr && std::string_view(r.message) == "failed to start confined module threads")
+            ++not_started;
+        if (raw == nullptr) CHECK_EQ(route.released, std::string(created ? "call subscription route " : ""));
+        if (raw != nullptr) provider::shared_destroy<ConfiguredBase>(raw);
+        CHECK(opened.expired());
+    }
+    CHECK(!failed);
+    CHECK(not_started > 0);
+}
+#endif
+
 // --- F2: a marked method's payload is erased wherever the SDK held it (INTERFACE §1.4.1) ----------
 
 // A payload whose strings are the secret, one in the string's own buffer and one on the heap.

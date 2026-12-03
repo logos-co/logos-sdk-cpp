@@ -355,6 +355,19 @@ TEST(c4_lane_whose_worker_cannot_start_is_refused) {
     CHECK(started);
     CHECK(refused > 3);
 }
+
+// Nor does one that cannot be made end the process.
+TEST(c4_lane_without_memory_throws) {
+    bool failed = true;
+    for (int n = 1; n < 20 && failed; ++n) {
+        std::optional<Lane> lane;
+        secret_scan::fail_new(n);
+        const bool made = catch_all([&] { lane.emplace(LaneConfig{}, nullptr, nullptr, nullptr); });
+        failed = secret_scan::fail_new(0) == 0;
+        CHECK(made == !failed);
+    }
+    CHECK(!failed);
+}
 #endif
 
 TEST(c4_release_set_one_releaser_per_entry) {

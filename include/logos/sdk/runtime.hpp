@@ -151,8 +151,9 @@ inline bool is_on_module_thread() noexcept { return detail::g_on_module_thread; 
 
 class LazyServiceThread final : public Executor {
 public:
+    // Not `noexcept`, as the next two classes' and a lane's: an empty `std::deque` allocates in libstdc++.
     explicit LazyServiceThread(FailedState* failed = nullptr, PanicReportFn on_panic = nullptr,
-                               void* panic_ctx = nullptr) noexcept
+                               void* panic_ctx = nullptr)
         : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
     LazyServiceThread(const LazyServiceThread&) = delete;
     LazyServiceThread& operator=(const LazyServiceThread&) = delete;
@@ -310,7 +311,7 @@ private:
 
 class ModuleThreadState final : public Executor {
 public:
-    ModuleThreadState(FailedState* failed, PanicReportFn on_panic, void* panic_ctx) noexcept
+    ModuleThreadState(FailedState* failed, PanicReportFn on_panic, void* panic_ctx)
         : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
     ModuleThreadState(const ModuleThreadState&) = delete;
     ModuleThreadState& operator=(const ModuleThreadState&) = delete;
@@ -558,7 +559,7 @@ inline constexpr std::size_t kPublisherMaxBytes = 1024u * 1024u;
 
 class ConfinedPublisher {
 public:
-    ConfinedPublisher() noexcept = default;
+    ConfinedPublisher() = default;
     ConfinedPublisher(const ConfinedPublisher&) = delete;
     ConfinedPublisher& operator=(const ConfinedPublisher&) = delete;
     ~ConfinedPublisher() { drain_and_close(); }
@@ -842,7 +843,6 @@ struct PreparedCallEntry final : ReleaseEntry {
         leave_op();
     }
 
-    // [SPEC INTERFACE l.2039] Waits for any active `submit` or `cancel` before calling `release`,
     // The use of the entry by the preparation of its call, to the end of a scope: also of one that throws, which
     // a release would wait for without end. Unless `prepared`, the binding gave no call to release.
     class Preparing {
@@ -861,6 +861,7 @@ struct PreparedCallEntry final : ReleaseEntry {
         bool prepared_ = false;
     };
 
+    // [SPEC INTERFACE l.2039] Waits for any active `submit` or `cancel` before calling `release`,
     // then drops `keepalive` only after `release` returns (guaranteeing `user_data` stays valid
     // through any in-flight completion callback).
     void release_now() noexcept override {
@@ -1035,7 +1036,7 @@ public:
 
 private:
     struct State : std::enable_shared_from_this<State> {
-        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc, std::weak_ptr<void> o) noexcept
+        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc, std::weak_ptr<void> o)
             : cfg(std::move(c)), owner(std::move(o)), failed(f), on_panic(p), panic_ctx(pc) {
             if (cfg.workers == 0) cfg.workers = 1;
             if (cfg.queue_bound == 0) cfg.queue_bound = 1;
