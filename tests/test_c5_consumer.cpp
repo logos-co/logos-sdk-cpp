@@ -3025,6 +3025,13 @@ void check_owned_frames() {
             }
             CHECK_EQ(ex.q.size(), 0u);  // nothing resumes the frame that is gone
 
+            {
+                const OwnedFrame frame = await_owned(async_call<Resp>(*route, routes, runtime_control));
+                (runtime_control ? rc.calls : rstate).calls.back()->fire_complete(LOGOS_OK, kEmptyMap);
+                CHECK_EQ(ex.q.size(), 1u);
+            }
+            ex.run_all();  // nor does a resume that was posted before
+
             auto call = async_call<Resp>(*route, routes, runtime_control);
             int code = -1;
             const OwnedFrame frame = await_kept(call, code);
@@ -3035,7 +3042,7 @@ void check_owned_frames() {
             CHECK(frame.h.done());
             CHECK_EQ(code, static_cast<int>(cancels ? ErrorCode::Cancelled : ErrorCode::NotReady));
             const MockRouteState& calls = runtime_control ? rc.calls : rstate;
-            CHECK_EQ(calls.calls.size(), 2u);
+            CHECK_EQ(calls.calls.size(), 3u);
             for (const auto& c : calls.calls) CHECK_EQ(c->release_count.load(), 1);
             routes.close();
             set->sweep_all();

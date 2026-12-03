@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <coroutine>
+#include <memory>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -35,7 +36,7 @@
 LOGOS_SDK_BEGIN
 
 template <class T>
-class CompletionCell {
+class CompletionCell : public std::enable_shared_from_this<CompletionCell<T>> {
 public:
     explicit CompletionCell(Executor& executor) noexcept : executor_(&executor) {}
     CompletionCell(const CompletionCell&) = delete;
@@ -51,15 +52,24 @@ public:
         // A coroutine is suspended here and nothing else resumes it, so the cell is still alive.
         const std::coroutine_handle<> h = waiter_;
         Executor* ex = executor_;
-        if (ex->post(Closure([h] { h.resume(); }))) return true;  // the cell may be gone from here on
+        // The resume holds the cell, if it is shared: the frame may be destroyed before it runs (`abandon`).
+        if (ex->post(Closure([h, self = this->weak_from_this().lock()] {
+                if (!self || !self->abandoned_.load(std::memory_order_acquire)) h.resume();
+            }))) {
+            return true;  // the cell may be gone from here on
+        }
         refused_.store(true, std::memory_order_release);
         return false;
     }
 
-    // The frame that waits here is being destroyed: an outcome that comes from now on resumes nothing.
+    // The frame that waits here is being destroyed, on the thread that would resume it: an outcome that comes from now
+    // on resumes nothing, nor does a resume that is posted already.
     void abandon() noexcept {
+        abandoned_.store(true, std::memory_order_release);
         int expected = kWaiting;
-        state_.compare_exchange_strong(expected, kEmpty, std::memory_order_acq_rel);
+        if (!state_.compare_exchange_strong(expected, kEmpty, std::memory_order_acq_rel) && expected == kDone) {
+            outcome_.reset();  // a marked one is wiped here, not when that resume goes
+        }
     }
 
     bool ready() const noexcept { return state_.load(std::memory_order_acquire) == kDone; }
@@ -97,6 +107,7 @@ private:
     std::atomic<bool> completed_{false};
     std::atomic<bool> awaited_{false};
     std::atomic<bool> refused_{false};
+    std::atomic<bool> abandoned_{false};
     std::coroutine_handle<> waiter_{};
     std::optional<T> outcome_;
 };
