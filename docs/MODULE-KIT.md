@@ -221,6 +221,9 @@ SDK's threads are joined. `destroy()` is not called.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.
+- **Keep a submitted `PreparedCall` until its completion ran,** or until the instance is destroyed. Releasing or
+  destroying it earlier cancels the call (IF l.2041), and one that is submitted and dropped at once may never
+  reach its provider.
 - `PreparedCall` and `AsyncCall<Resp>` enforce all four INTERFACE §2.9.1 release cases (Case 1
   completion-thread release hand-off, Case 2 wipe on discard, Case 3 phased sweep at destroy step 4,
   Case 4 `in_op` synchronization with active `submit`/`cancel`).

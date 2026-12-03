@@ -562,6 +562,9 @@ struct ConsumerCallBox {
 }  // namespace detail
 
 // Move-only RAII handle for a prepared consumer async call (§3.5 Cases 1-4).
+// [SPEC INTERFACE l.2041] Releasing or destroying the handle of a submitted call before its completion ran
+// cancels the call. So keep the handle until then, or until the instance is destroyed: a call that is submitted
+// and dropped at once may never reach its provider.
 class PreparedCall {
 public:
     PreparedCall() noexcept = default;
