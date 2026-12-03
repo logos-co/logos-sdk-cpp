@@ -2542,4 +2542,68 @@ TEST(c5_undecodable_event_during_an_unsubscription) {
     }
 }
 
+// --- Destroy's sweep and a release on another thread ----------------------------------------------
+
+// [SPEC INTERFACE l.1957] The sweep returns after the releases that other threads have taken, not only when no entry
+// is left. In the old order the sweep returned while the binding's release ran.
+TEST(c5_sweep_waits_for_a_release_on_another_thread) {
+    auto c = std::make_shared<RcConsumer>();
+    CHECK(c->route.has_value());
+    auto in = std::make_shared<std::atomic<bool>>(false);
+    auto swept = std::make_shared<std::atomic<bool>>(false);
+    auto released = std::make_shared<std::atomic<bool>>(false);
+    auto early = std::make_shared<std::atomic<bool>>(false);
+    c->rstate.on_release = [=] {
+        in->store(true);
+        // Until the sweep is over, which it must not be, or long enough for one that does not wait.
+        for (int i = 0; i < 150 && !swept->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        released->store(true);
+    };
+    std::thread author([c] { c->route->release(); });
+    CHECK(eventually([&] { return in->load(); }));
+    std::thread destroy([=] {
+        c->set->sweep_all();
+        early->store(!released->load());
+        swept->store(true);
+    });
+    const bool over = eventually([&] { return swept->load(); });
+    CHECK(over);
+    if (!over) {
+        author.detach();
+        destroy.detach();
+        return;
+    }
+    author.join();
+    destroy.join();
+    CHECK(!early->load());
+    CHECK_EQ(c->rstate.release_count.load(), 1);
+}
+
+// Not for a release of its own thread, which would be for ever; for one of another set neither.
+TEST(c5_sweep_inside_a_release_does_not_wait_for_it) {
+    auto c = std::make_shared<RcConsumer>();
+    auto other = std::make_shared<RcConsumer>();
+    CHECK(c->route.has_value() && other->route.has_value());
+    auto swept = std::make_shared<std::atomic<int>>(0);
+    other->rstate.on_release = [=] {
+        c->set->sweep_all();
+        swept->fetch_add(1);
+    };
+    c->rstate.on_release = [=] {
+        other->set->sweep_all();  // inside a release of its own: the one that this thread is in
+        c->set->sweep_all();
+        swept->fetch_add(1);
+    };
+    std::thread author([c] { c->route->release(); });
+    const bool over = eventually([&] { return swept->load() == 2; });
+    CHECK(over);
+    if (over) {
+        author.join();
+        c->rstate.on_release = nullptr;
+        other->rstate.on_release = nullptr;
+    } else {
+        author.detach();
+    }
+}
+
 }  // namespace

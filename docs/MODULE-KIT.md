@@ -190,7 +190,7 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 3. Close all blocking lanes (queued jobs answered `NOT_READY`, running workers joined/detached),
    then wait up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
 4. Sweep remaining entries in `ReleaseSet` in strict phase order (prepared calls -> subscriptions ->
-   routes), drain and join the confined publisher thread (G337/destroy_order), close and join the
+   routes) and wait for the releases that other threads have begun (a `Detach` job may be inside one), drain and join the confined publisher thread (G337/destroy_order), close and join the
    module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all remaining suspended
    coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
 5. Destroy the author's module object (`instance.reset()`).

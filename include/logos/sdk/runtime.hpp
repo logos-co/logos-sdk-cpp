@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -705,7 +706,7 @@ struct ReleaseEntry {
     virtual void release_now() noexcept = 0;
 };
 
-class ReleaseSet {
+class ReleaseSet : public std::enable_shared_from_this<ReleaseSet> {
 public:
     // Routes and calls of every instance in the library count on: a thread's handler and completion checks
     // go by these alone, and a thread may be in callbacks of two instances.
@@ -723,6 +724,7 @@ public:
     void insert_with_id(std::uint64_t id, std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
         std::lock_guard<std::mutex> lock(m_);
         entries_.emplace(id, Slot{phase, std::move(entry)});
+        cv_.notify_all();  // a sweep that waits for another thread's release takes it
     }
 
     std::shared_ptr<ReleaseEntry> lookup(std::uint64_t id) const {
@@ -733,11 +735,13 @@ public:
 
     // [Fable S7] Takes ownership of `id` under lock and releases it outside lock; no-op if already taken.
     bool release_one(std::uint64_t id) noexcept {
+        std::optional<InProgress> here;  // until what the entry held is gone too
         std::shared_ptr<ReleaseEntry> entry;
         {
-            std::lock_guard<std::mutex> lock(m_);
+            std::unique_lock<std::mutex> lock(m_);
             auto it = entries_.find(id);
             if (it == entries_.end()) return false;
+            here.emplace(*this, lock);
             entry = std::move(it->second.entry);
             entries_.erase(it);
         }
@@ -746,13 +750,19 @@ public:
     }
 
     // [SPEC INTERFACE l.2005] Destroy step 4 sweep: releases calls (phase 0), then subscriptions
-    // (phase 1), then routes (phase 2), repeating until the set is empty.
+    // (phase 1), then routes (phase 2), repeating until the set is empty and the releases that other threads
+    // have taken are over (l.1957): a lane job left running (`DestroyPolicy::Detach`) may be inside one. Those of
+    // this thread are frames below this one.
     void sweep_all() noexcept {
         while (true) {
+            std::optional<InProgress> here;
             std::vector<std::shared_ptr<ReleaseEntry>> batch;
             {
-                std::lock_guard<std::mutex> lock(m_);
+                std::unique_lock<std::mutex> lock(m_);
+                const std::size_t mine = InProgress::of_this_thread(*this);
+                cv_.wait(lock, [&] { return !entries_.empty() || in_progress_ == mine; });
                 if (entries_.empty()) return;
+                here.emplace(*this, lock);
                 int min_phase = entries_.begin()->second.phase;
                 for (const auto& kv : entries_) {
                     if (kv.second.phase < min_phase) min_phase = kv.second.phase;
@@ -783,7 +793,37 @@ private:
         std::shared_ptr<ReleaseEntry> entry;
     };
 
+    // What this thread has taken out of `set` and releases. Such releases may nest; the chain is the thread's stack.
+    class InProgress {
+    public:
+        InProgress(ReleaseSet& set, const std::unique_lock<std::mutex>&) noexcept
+            : set_(set), keep_(set.weak_from_this().lock()), prev_(std::exchange(top, this)) {
+            ++set.in_progress_;
+        }
+        InProgress(const InProgress&) = delete;
+        InProgress& operator=(const InProgress&) = delete;
+        ~InProgress() {
+            top = prev_;
+            std::lock_guard<std::mutex> lock(set_.m_);
+            --set_.in_progress_;
+            set_.cv_.notify_all();
+        }
+        static std::size_t of_this_thread(const ReleaseSet& set) noexcept {
+            std::size_t n = 0;
+            for (const InProgress* p = top; p != nullptr; p = p->prev_) n += &p->set_ == &set ? 1u : 0u;
+            return n;
+        }
+
+    private:
+        static inline thread_local const InProgress* top = nullptr;
+        ReleaseSet& set_;
+        std::shared_ptr<ReleaseSet> keep_;  // the release may let go of the set's last owner
+        const InProgress* prev_;
+    };
+
     mutable std::mutex m_;
+    std::condition_variable cv_;
+    std::size_t in_progress_ = 0;
     std::unordered_map<std::uint64_t, Slot> entries_;
 };
 

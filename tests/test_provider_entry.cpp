@@ -736,6 +736,69 @@ void left_running(bool confined) {
 TEST(entry_shared_detached_job_is_cut_off) { left_running(/*confined=*/false); }
 TEST(entry_confined_detached_job_is_cut_off) { left_running(/*confined=*/true); }
 
+// Opens the gate when the last owner of the job is gone, the worker included.
+struct Finishes {
+    std::shared_ptr<Gate> gate;
+    explicit Finishes(std::shared_ptr<Gate> g) : gate(std::move(g)) {}
+    Finishes(const Finishes&) = delete;
+    Finishes& operator=(const Finishes&) = delete;
+    ~Finishes() { gate->set(); }
+};
+std::shared_ptr<Gate> g_finished;
+
+Task<Result<Reason>> lane_releases(Base&, Invocation inv, Reason r) {
+    auto finishes = std::make_shared<Finishes>(g_finished);
+    co_return co_await run_on_lane<Reason>(
+        g_shared->lane, std::move(inv), "lane_releases",
+        [r, f = std::move(finishes)](Invocation& view) -> Result<Reason> {
+            RouteSet set = RouteSet::create(view.services());
+            if (auto route = set.materialize("r", std::array<std::uint8_t, 32>{}, {})) route->release();
+            return r;
+        });
+}
+
+// [SPEC INTERFACE l.1957-1960] The job may be inside a release that destroy's sweep no longer finds. Destroy waits for
+// it: after it returned, nothing of the instance is inside a handle's release.
+TEST(entry_destroy_waits_for_the_release_of_a_detached_job) {
+    for (const bool confined : {false, true}) {
+        g_shared = std::make_shared<Shared>();
+        g_finished = std::make_shared<Gate>();
+        FakeRoute route;
+        std::atomic<bool> released{false};
+        std::atomic<bool> early{false};
+        FakeInvocation inv("lane_releases");
+        route.on_release = [&, sh = g_shared] {
+            sh->started.set();
+            // Destroy has given the job up (step 3) when it answers the invocation. Then until it is over, which it must
+            // not be, or long enough for one that does not wait.
+            for (int i = 0; i < 2500 && inv.completions.load() == 0; ++i) std::this_thread::sleep_for(2ms);
+            (void)sh->go.wait(300ms);
+            released.store(true);
+        };
+        Instance inst(confined);
+        inst.host.route = &route;
+        LaneConfig cfg;
+        cfg.destroy_policy = DestroyPolicy::Detach;
+        g_shared->lane = inst.ctx().services.add_lane(cfg);
+        submit(inst, inv, &lane_releases);
+        CHECK(g_shared->started.wait());
+        g_shared->lane.reset();
+        Call destroy([&, sh = g_shared] {
+            inst.destroy();
+            early.store(!released.load());
+            sh->go.set();
+            return ok_result();
+        });
+        if (!destroy.join()) std::abort();  // it uses what is above
+        CHECK(!early.load());
+        CHECK(g_finished->wait());
+        CHECK_EQ(route.released, std::string("route "));
+        CHECK_EQ(inv.completions.load(), 1);
+        g_finished.reset();
+        g_shared.reset();
+    }
+}
+
 // --- an init that fails keeps nothing of what `create` opened ----------------------------------------
 
 using Detail = ::logos::invalid_params_detail;

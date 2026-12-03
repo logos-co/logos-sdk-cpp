@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -26,6 +27,7 @@ struct FakeRoute {
     std::mutex mu;
     std::string released;
     logos_subscription_id_t subs = 0;
+    std::function<void()> on_release;  // inside the handle's release
 
     void note(const char* what) {
         std::lock_guard<std::mutex> lock(mu);
@@ -57,7 +59,11 @@ inline const logos_route_vtable_t kRouteVtable = {
         static_cast<FakeRoute*>(r->state)->note("subscription");
         return ok_result();
     },
-    [](logos_route_handle_t* r) { static_cast<FakeRoute*>(r->state)->note("route"); },
+    [](logos_route_handle_t* r) {
+        auto* route = static_cast<FakeRoute*>(r->state);
+        if (route->on_release) route->on_release();
+        route->note("route");
+    },
     [](logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t, const logos_async_options_t*,
        const logos_async_callbacks_t*, logos_async_call_t* out) {
         *out = logos_async_call_t{&kRouteCallVtable, r->state};
