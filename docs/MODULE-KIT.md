@@ -212,6 +212,14 @@ SDK's threads are joined. `destroy()` is not called.
   runs once, and the events queued behind it are dropped, not drained. One line on standard error names the
   event. The usual cause is an event name paired with another event's type, so do not subscribe again without
   a change. A raw subscription gets the bytes as they are.
+- `unsubscribe()` that answers OK discards what is still queued, and nothing reaches the handler after it. One that
+  fails changes nothing: the `Subscription` is still yours, events go on reaching the handler, and you can ask again.
+  (The binding keeps that subscription too, IF l.1422, l.1428. That the SDK does is its own promise.) One runs at a
+  time: a second `unsubscribe()` of the same subscription meanwhile, also on another thread, answers `NOT_READY` and
+  changes nothing. One after a success answers OK.
+- A release ends a subscription whatever the binding answers: dropping the `Subscription`, its route's release,
+  `RouteSet::close()` and destroy. So does an end that the SDK makes itself (the bound, an event that does not
+  decode). If the binding refused to unsubscribe for that end, a later `unsubscribe()` asks it again.
 - Self-unsubscribing inside an event handler is safe and avoids self-join deadlock. Another subscription of the
   same route is not the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as
   it was, and a `Subscription` dropped there is ended later, on the service thread.
@@ -223,7 +231,9 @@ SDK's threads are joined. `destroy()` is not called.
 - The operations on one `Route` (and its copies) run one at a time, its release included (IF l.1934): a
   blocking call holds the route until it returns. Use another route for calls that must run at once. In
   one of the route's end callbacks, calls are refused `NOT_READY`, and `release()` and `unsubscribe()`
-  are done later on the service thread.
+  are done later on the service thread. That `unsubscribe()` answers OK before the binding is asked. If it fails
+  then, nobody is told: the handler hears nothing more, and the subscription stays at the binding until the route's
+  release, which asks again.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.

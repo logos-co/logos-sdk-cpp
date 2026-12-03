@@ -174,6 +174,9 @@ struct MockRouteState {
     std::vector<std::thread::id> op_tids;
     std::function<void()> on_call;
     std::function<void(logos_subscription_id_t)> on_subscribed;
+    std::function<void(logos_subscription_id_t)> on_unsubscribe;  // inside the call, before its answer
+    std::function<void()> on_release;                             // inside the handle's release
+    std::atomic<int> failing_unsubs{0};                           // so many unsubscriptions fail, then none does
 
     struct Op {
         MockRouteState& st;
@@ -279,6 +282,11 @@ logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscriptio
         std::lock_guard<std::mutex> lock(*st->order_mu);
         st->order_log->push_back("sub");
     }
+    if (st->on_unsubscribe) st->on_unsubscribe(sid);
+    if (st->failing_unsubs.load() > 0) {
+        st->failing_unsubs.fetch_sub(1);
+        return logos_result_t{LOGOS_ERR_TRANSPORT, nullptr, nullptr, 0};
+    }
     if (st->unsub_code != LOGOS_OK) return logos_result_t{st->unsub_code, nullptr, nullptr, 0};
     std::lock_guard<std::mutex> lock(st->mu);
     st->subs.erase(sid);
@@ -294,6 +302,7 @@ void mock_route_release(logos_route_handle_t* r) {
         std::lock_guard<std::mutex> lock(*st->order_mu);
         st->order_log->push_back("route");
     }
+    if (st->on_release) st->on_release();
     {
         std::lock_guard<std::mutex> lock(st->mu);
         st->released = true;
@@ -2132,6 +2141,7 @@ TEST(c5_subscription_out_of_memory_is_ended) {
                 const bool subscribed = c.rstate.next_sub != 1;
                 if (failed && subscribed) ++after_subscribe;
                 CHECK_EQ(c.rstate.unsub_count.load(), subscribed ? 1 : 0);
+                sub = unexpected(Failure(ErrorCode::NotReady));  // one whose unsubscription failed is still its owner's
                 if (subscribed && unsub_code != LOGOS_OK) c.rstate.push_event(1, ev);  // the Runtime may still do this
                 route->release();
                 CHECK(alive.expired());
@@ -2241,5 +2251,295 @@ TEST(c5_event_that_cannot_be_kept_ends_the_subscription) {
     }
 }
 #endif
+
+// --- An unsubscription that fails ----------------------------------------------------------------
+
+// On the module thread when `there`: where a confined module's own code runs.
+void run_at(ConfinedConsumer& c, bool there, const std::function<void()>& fn) {
+    if (!there) return fn();
+    std::atomic<bool> done{false};
+    CHECK(c.core->module_thread->post(Closure([&] {
+        fn();
+        done.store(true);
+    })));
+    if (!eventually([&] { return done.load(); })) std::abort();  // it uses what is above
+}
+
+// [SPEC INTERFACE l.1422, l.1428; IMPL] The binding keeps a subscription whose unsubscription failed and goes on
+// delivering, so the SDK does too: the author still has it, hears the events that came during the call and after it,
+// and can ask again. After the one that succeeds no event reaches the handler, whatever the binding does.
+TEST(c5_failed_unsubscription_changes_nothing) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (int form = 0; form < 3; ++form) {  // shared; confined, from another thread and from the module's
+        ConfinedConsumer c(/*confined=*/form > 0);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> seen{0};
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { seen.fetch_add(1); });
+        CHECK(sub.has_value());
+        const logos_subscription_id_t sid = sub->id();
+        const auto handler = c.rstate.subs.at(sid);
+        c.rstate.failing_unsubs.store(1);
+        c.rstate.on_unsubscribe = [&](logos_subscription_id_t) {
+            std::thread([&] { c.rstate.push_event(sid, ev); }).join();
+        };
+        Result<void> first;
+        run_at(c, form == 2, [&] { first = sub->unsubscribe(); });
+        c.rstate.on_unsubscribe = nullptr;
+        CHECK(!first.has_value());
+        CHECK(!first && first.error().code == ErrorCode::Transport);
+        CHECK(static_cast<bool>(*sub));
+        CHECK_EQ(sub->id(), sid);
+        c.rstate.push_event(sid, ev);
+        CHECK(eventually([&] { return seen.load() == 2; }));
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+
+        Result<void> second = unexpected(Failure(ErrorCode::NotReady));
+        run_at(c, form == 2, [&] { second = sub->unsubscribe(); });
+        CHECK(second.has_value());
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        CHECK(!*sub);
+        handler.first("e", ev, sizeof ev, handler.second);  // the binding does not do this
+        CHECK(sub->unsubscribe().has_value());              // and neither asks nor fails
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        route->release();
+        c.close();
+        CHECK_EQ(seen.load(), 2);
+    }
+}
+
+// The same for a handler that ends its own subscription.
+TEST(c5_failed_unsubscription_in_the_own_handler_changes_nothing) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::optional<Subscription> own;
+        std::atomic<int> seen{0};
+        std::atomic<int> ended{0};
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+            if (own->unsubscribe().has_value()) ended.store(seen.load() + 1);
+            seen.fetch_add(1);
+        });
+        CHECK(sub.has_value());
+        const logos_subscription_id_t sid = sub->id();
+        own = std::move(*sub);
+        c.rstate.failing_unsubs.store(2);
+        for (int i = 0; i < 2; ++i) c.rstate.push_event(sid, ev);
+        CHECK(eventually([&] { return seen.load() == 2; }));
+        CHECK_EQ(ended.load(), 0);
+        c.rstate.push_event(sid, ev);
+        CHECK(eventually([&] { return seen.load() == 3; }));
+        CHECK_EQ(ended.load(), 3);
+        CHECK_EQ(c.rstate.unsub_count.load(), 3);
+        route->release();
+        c.close();
+    }
+}
+
+// The binding may still end it, and that end is its own, not one of a subscription to come.
+TEST(c5_end_after_a_failed_unsubscription_is_reported) {
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> ended{-1};
+        auto sub = route->subscribe_raw(
+            "e", [](std::vector<std::uint8_t>) {}, [&](ErrorCode code) { ended.store(static_cast<int>(code)); });
+        CHECK(sub.has_value());
+        c.rstate.failing_unsubs.store(1);
+        CHECK(!sub->unsubscribe().has_value());
+        c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);
+        CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
+        CHECK(sub->unsubscribe().has_value());
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        route->release();
+        c.close();
+    }
+}
+
+// [IMPL] One unsubscription of a subscription at a time: what the first will answer is not known while it runs.
+TEST(c5_second_unsubscription_while_one_runs_is_refused) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (const bool fails : {false, true}) {
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> seen{0};
+            auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { seen.fetch_add(1); });
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            std::atomic<bool> in{false};
+            std::atomic<bool> go{false};
+            c.rstate.failing_unsubs.store(fails ? 1 : 0);
+            c.rstate.on_unsubscribe = [&](logos_subscription_id_t) {
+                in.store(true);
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            };
+            std::atomic<int> first{-1};
+            std::thread other([&] { first.store(sub->unsubscribe().has_value() ? 1 : 0); });
+            CHECK(eventually([&] { return in.load(); }));
+            const Result<void> second = sub->unsubscribe();
+            CHECK(!second.has_value());
+            CHECK(!second && second.error().code == ErrorCode::NotReady);
+            CHECK_EQ(c.rstate.unsub_count.load(), 1);
+            go.store(true);
+            other.join();
+            CHECK_EQ(first.load(), fails ? 0 : 1);
+            if (fails) {
+                c.rstate.push_event(sid, ev);
+                CHECK(eventually([&] { return seen.load() == 1; }));
+            }
+            CHECK(sub->unsubscribe().has_value());
+            CHECK_EQ(c.rstate.unsub_count.load(), fails ? 2 : 1);
+            route->release();
+            c.close();
+        }
+    }
+}
+
+// Inside an end callback of the route it is made later and has answered OK already. The route's release asks again
+// for one that failed, and the handler hears nothing after it.
+TEST(c5_deferred_unsubscription_that_fails_is_left_to_the_release) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        std::optional<Subscription> own;
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> seen{0};
+        std::atomic<int> answered{-1};
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { seen.fetch_add(1); });
+        CHECK(sub.has_value());
+        const logos_subscription_id_t sid = sub->id();
+        own = std::move(*sub);
+        c.rstate.failing_unsubs.store(1);
+        route->set_on_end([&](ErrorCode) { answered.store(own->unsubscribe().has_value() ? 1 : 0); });
+        c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+        CHECK(eventually([&] { return answered.load() != -1 && c.rstate.unsub_count.load() == 1; }));
+        CHECK_EQ(answered.load(), 1);
+        CHECK(own->unsubscribe().has_value());  // the author has given it up
+        c.rstate.on_release = [&] { c.rstate.push_event(sid, ev); };  // the binding may, up to here
+        route->release();
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        c.close();
+        CHECK_EQ(seen.load(), 0);
+    }
+}
+
+// [SPEC INTERFACE l.1961] A release ends the subscription whatever the binding answers: the subscription's own, its
+// route's, and destroy's.
+TEST(c5_release_ends_a_subscription_whose_unsubscription_fails) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 3; ++kind) {
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> seen{0};
+            auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { seen.fetch_add(1); });
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            c.rstate.unsub_code = LOGOS_ERR_TRANSPORT;
+            CHECK(!sub->unsubscribe().has_value());
+            c.rstate.push_event(sid, ev);
+            CHECK(eventually([&] { return seen.load() == 1; }));
+            c.rstate.on_release = [&] { c.rstate.push_event(sid, ev); };  // the binding may, up to here
+            if (kind == 0) {
+                sub = unexpected(Failure(ErrorCode::NotReady));
+                c.rstate.push_event(sid, ev);
+            }
+            if (kind < 2) route->release();
+            c.close();
+            CHECK_EQ(c.rstate.release_count.load(), 1);
+            CHECK_EQ(seen.load(), 1);
+            if (kind > 0) CHECK(sub->unsubscribe().has_value());
+        }
+    }
+}
+
+// An end that the SDK makes stays, whatever the binding answers to its unsubscription. The author's later one asks
+// again when that failed.
+TEST(c5_end_by_the_sdk_stays_when_its_unsubscription_fails) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 3; ++kind) {  // past the bound, no bytes, not decodable
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> seen{0};
+            std::atomic<int> ends{0};
+            std::atomic<int> code{-1};
+            std::atomic<bool> go{false};
+            const auto on_end = [&](ErrorCode ec) {
+                ends.fetch_add(1);
+                code.store(static_cast<int>(ec));
+            };
+            auto sub = kind == 2 ? route->subscribe<Detail>("e", [&](const Detail&) { seen.fetch_add(1); }, on_end)
+                                 : route->subscribe_raw_bounded(
+                                       "e", 1,
+                                       [&](std::vector<std::uint8_t>) {
+                                           while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                           seen.fetch_add(1);
+                                       },
+                                       on_end);
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            c.rstate.failing_unsubs.store(1);
+            const std::uint8_t bad[1] = {0xff};
+            if (kind == 0) {
+                for (int i = 0; i < 4; ++i) c.rstate.push_event(sid, ev);
+            } else {
+                using Bytes = std::span<const std::uint8_t>;
+                c.rstate.push_event(sid, kind == 1 ? Bytes() : Bytes(bad));
+            }
+            go.store(true);
+            CHECK(eventually([&] { return ends.load() == 1; }));
+            CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+            CHECK_EQ(c.rstate.unsub_count.load(), 1);
+            const int heard = seen.load();
+            c.rstate.push_event(sid, ev);  // the binding still has it
+            CHECK(sub->unsubscribe().has_value());
+            CHECK_EQ(c.rstate.unsub_count.load(), 2);
+            route->release();
+            c.close();
+            CHECK_EQ(c.rstate.unsub_count.load(), 2);
+            CHECK_EQ(seen.load(), heard);
+            CHECK_EQ(ends.load(), 1);
+        }
+    }
+}
+
+// No event is lost in silence when the one that does not decode comes while the author's unsubscription runs: if
+// that fails the subscription ends, and if not it was over already.
+TEST(c5_undecodable_event_during_an_unsubscription) {
+    for (const bool confined : {false, true}) {
+        for (const bool fails : {false, true}) {
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> ends{0};
+            auto sub = route->subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
+            CHECK(sub.has_value());
+            c.rstate.failing_unsubs.store(fails ? 1 : 0);
+            c.rstate.on_unsubscribe = [&](logos_subscription_id_t sid) {
+                const std::uint8_t bad[1] = {0xff};
+                if (c.rstate.unsub_count.load() == 1) c.rstate.push_event(sid, bad);
+            };
+            CHECK_EQ(sub->unsubscribe().has_value(), !fails);
+            if (fails) {
+                CHECK(eventually([&] { return ends.load() == 1; }));
+                CHECK_EQ(c.rstate.unsub_count.load(), 2);
+                CHECK(sub->unsubscribe().has_value());
+            }
+            route->release();
+            c.close();
+            CHECK_EQ(c.rstate.unsub_count.load(), fails ? 2 : 1);
+            CHECK_EQ(ends.load(), fails ? 1 : 0);
+        }
+    }
+}
 
 }  // namespace

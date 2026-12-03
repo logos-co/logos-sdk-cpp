@@ -854,8 +854,9 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     InstanceCore* core = nullptr;
     std::size_t delivery_bound = kMaxSubscriptionDeliveries;
     std::atomic<logos_subscription_id_t> sub_id{0};
-    std::atomic<bool> subscribed{false};  // `sub_id` is the subscription's, whatever its value (IF l.1395)
-    std::atomic<bool> unsubscribed{false};
+    std::atomic<bool> subscribed{false};     // `sub_id` is the subscription's, whatever its value (IF l.1395)
+    std::atomic<bool> unsubscribed{false};   // the binding answered OK; set under the handle's lock
+    std::atomic<bool> unsubscribing{false};  // the author's `unsubscribe` runs
     std::atomic<bool> end_fired{false};
 
     EventCallback on_event;
@@ -937,7 +938,10 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         schedule();
     }
 
-    Result<void> unsubscribe_and_stop() noexcept;
+    Result<void> unsubscribe() noexcept;
+    void stop() noexcept;
+    void unsubscribe_and_stop() noexcept;
+    void end_by_sdk() noexcept;
     void end_undecodable() noexcept;
 
     bool start_delivery() noexcept {
@@ -978,7 +982,7 @@ struct SubReleaseEntry final : ReleaseEntry {
     std::shared_ptr<SubShared> sub;
     explicit SubReleaseEntry(std::shared_ptr<SubShared> s) noexcept : sub(std::move(s)) {}
     void release_now() noexcept override {
-        if (sub) (void)sub->unsubscribe_and_stop();
+        if (sub) sub->unsubscribe_and_stop();
     }
 };
 
@@ -1034,16 +1038,22 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         OnHandleGuard on_;
     };
 
-    Result<void> raw_unsubscribe(logos_subscription_id_t sid) noexcept {
+    // Asks the binding to end `sub`, unless it did already or the handle is gone: `asked` says which. A failure
+    // changes nothing (IF l.1428): the route still knows the subscription, and the next one to come here asks again.
+    Result<void> unsubscribe(SubShared& sub, bool& asked) noexcept {
         const Operation op(*this);
-        if (released || handle.vtable == nullptr) return {};
+        asked = sub.subscribed.load(std::memory_order_acquire) && !sub.unsubscribed.load(std::memory_order_acquire) &&
+                !released && handle.vtable != nullptr;
+        if (!asked) return {};
         logos_result_t r{LOGOS_OK, nullptr, nullptr, 0};
-        catch_all([&] { r = handle.vtable->unsubscribe(&handle, sid); });
-        {
+        catch_all([&] { r = handle.vtable->unsubscribe(&handle, sub.id()); });
+        auto status = abi_check::read_status(r);
+        if (status) {
+            sub.unsubscribed.store(true, std::memory_order_release);
             std::lock_guard<std::mutex> lock(subs_mu);
-            subs_by_id.erase(sid);
+            subs_by_id.erase(sub.id());
         }
-        return abi_check::read_status(r);
+        return status;
     }
 
     void close_children_and_release_handle() noexcept {
@@ -1066,10 +1076,9 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         for (auto& sub : subs) {
             if (!sub) continue;
-            if (release_set && sub->release_entry_id != 0) {
-                release_set->release_one(sub->release_entry_id);
-            } else {
-                (void)sub->unsubscribe_and_stop();
+            // One whose entry is gone: its release failed at the binding and is made again, or runs on another thread.
+            if (!release_set || sub->release_entry_id == 0 || !release_set->release_one(sub->release_entry_id)) {
+                sub->unsubscribe_and_stop();
             }
         }
 
@@ -1188,14 +1197,16 @@ struct RouteReleaseEntry final : ReleaseEntry {
     }
 };
 
-inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
-    Result<void> res;
-    const bool known = subscribed.load(std::memory_order_acquire);
-    if (known && !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
-        if (auto r = route_weak.lock()) {
-            res = r->raw_unsubscribe(id());
-        }
-    }
+// The binding's answer. Nothing else is changed, and after an OK the next one gets that without asking.
+inline Result<void> SubShared::unsubscribe() noexcept {
+    if (!subscribed.load(std::memory_order_acquire) || unsubscribed.load(std::memory_order_acquire)) return {};
+    const auto r = route_weak.lock();
+    bool asked = false;
+    return r ? r->unsubscribe(*this, asked) : Result<void>{};
+}
+
+// No handler begins any more, and the one that runs has returned, unless it is this thread's own.
+inline void SubShared::stop() noexcept {
     const bool self_unsub = is_in_sub_handler(this);
     {
         std::lock_guard<std::mutex> lock(q_mu);
@@ -1205,7 +1216,7 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
     }
     if (callbacks) {
         callbacks->close();
-        return res;
+        return;
     }
     q_cv.notify_all();
     std::thread to_finish;
@@ -1220,7 +1231,12 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
             to_finish.join();
         }
     }
-    return res;
+}
+
+// [SPEC INTERFACE l.1961] A release: it ends the subscription whatever the binding answers.
+inline void SubShared::unsubscribe_and_stop() noexcept {
+    (void)unsubscribe();
+    stop();
 }
 
 // A worker whose subscription ended itself: joined on the service thread once its loop is over, or by
@@ -1263,23 +1279,28 @@ inline void SubShared::delivery_loop() noexcept {
     (void)handoff_exec->post(Closure([set = release_set, join_id] { set->release_one(join_id); }));
 }
 
+// [G339] An end that the SDK makes: the subscription is over whatever the binding answers, and `on_end` says so, but
+// not when the author's unsubscription or a release ended it first. Waits for a `subscribe` that has not given the
+// identifier yet, and for an unsubscription in progress.
+inline void SubShared::end_by_sdk() noexcept {
+    const auto r = route_weak.lock();
+    if (!r || end_fired.load(std::memory_order_acquire)) return;
+    bool asked = false;
+    (void)r->unsubscribe(*this, asked);
+    if (asked) fire_end_once(ErrorCode::Module);
+}
+
 // [G339, IMPL] The helper's last step of what the binding promises (IF l.1472): a typed event that does not decode
 // ends the subscription. What waits behind it is dropped, not drained as by the bound: it came after the lost one.
 inline void SubShared::end_undecodable() noexcept {
     {
         std::lock_guard<std::mutex> lock(q_mu);
+        if (closed) return;  // given up already
         closed = true;
         for (auto& ev : events) wipe(ev);
         events.clear();
     }
-    const auto r = route_weak.lock();
-    if (!r) return;
-    {
-        const RouteShared::Operation wait(*r);  // for a `subscribe` that has not given the identifier yet
-    }
-    if (!subscribed.load(std::memory_order_acquire) || unsubscribed.exchange(true, std::memory_order_acq_rel)) return;
-    (void)r->raw_unsubscribe(id());
-    fire_end_once(ErrorCode::Module);
+    end_by_sdk();
 }
 
 inline bool SubShared::deliver_next() noexcept {
@@ -1317,11 +1338,11 @@ inline bool SubShared::deliver_next() noexcept {
         end_undecodable();
         return false;
     }
-    if (is_overflow && subscribed.load(std::memory_order_acquire) &&
-        !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
-        if (auto r = route_weak.lock()) (void)r->raw_unsubscribe(id());
+    if (is_overflow) {
+        end_by_sdk();
+    } else {
+        fire_end_once(*end_code);
     }
-    fire_end_once(*end_code);
     return false;
 }
 
@@ -1470,44 +1491,76 @@ public:
     Subscription(const Subscription&) = delete;
     Subscription& operator=(const Subscription&) = delete;
 
-    Subscription(Subscription&& o) noexcept : shared_(std::move(o.shared_)) {}
+    Subscription(Subscription&& o) noexcept : shared_(o.take()) {}
     Subscription& operator=(Subscription&& o) noexcept {
         if (this != &o) {
             end();
-            shared_ = std::move(o.shared_);
+            auto s = o.take();
+            std::lock_guard<std::mutex> lock(mu_);
+            shared_ = std::move(s);
         }
         return *this;
     }
 
-    // Dropped where `unsubscribe` is refused, the subscription is ended from the service thread.
+    // Ends the subscription whatever the binding answers; where `unsubscribe` is refused or made later, from the
+    // service thread.
     ~Subscription() { end(); }
 
-    logos_subscription_id_t id() const noexcept { return shared_ ? shared_->id() : 0u; }
-    explicit operator bool() const noexcept { return shared_ != nullptr; }
+    logos_subscription_id_t id() const noexcept {
+        const auto s = held();
+        return s ? s->id() : 0u;
+    }
+    explicit operator bool() const noexcept { return held() != nullptr; }
 
+    // After OK the handler hears nothing more, and this object is empty. A failure changes nothing: the subscription
+    // is still the author's, events go on reaching the handler, and the next `unsubscribe` asks the binding again.
+    // [IMPL] It is the SDK's promise to the author: the binding keeps that subscription too (IF l.1422, l.1428). One
+    // at a time: another one while it runs, also on another thread, answers NOT_READY and changes nothing.
+    //
     // Inside an end callback or an operation of its own route the unsubscription is made later, on the
-    // service thread (IF l.1468), and reports OK here.
+    // service thread (IF l.1468), and reports OK here. If it fails there, the handler hears nothing more all the same,
+    // and the route's release asks the binding again.
     // [SPEC INTERFACE l.1937-1940] An event handler ends its own subscription only: for another one of its
     // route this answers NOT_READY and changes nothing.
     Result<void> unsubscribe() noexcept {
-        if (shared_ && !detail::is_on_handle(shared_->route_id) && in_handler_of_another()) {
+        const auto s = held();
+        if (!s) return {};
+        const bool later = detail::is_on_handle(s->route_id);
+        if (!later && in_handler_of_another(*s)) {
             return unexpected(
                 Failure(ErrorCode::NotReady, "cannot end another subscription from inside route's own handler"));
         }
-        auto s = std::move(shared_);
-        if (!s) return {};
-        if (detail::is_on_handle(s->route_id) && hand_off(*s)) return {};
-        auto res = s->unsubscribe_and_stop();
-        if (s->release_set && s->release_entry_id != 0) {
-            s->release_set->release_one(s->release_entry_id);
+        if (s->unsubscribing.exchange(true, std::memory_order_acq_rel)) {
+            return unexpected(Failure(ErrorCode::NotReady, "the subscription's unsubscription is in progress"));
         }
-        return res;
+        const detail::AtEnd over([&]() noexcept { s->unsubscribing.store(false, std::memory_order_release); });
+        if (!later || !hand_off(*s)) {
+            if (auto res = s->unsubscribe(); !res) return res;
+            release_entry(*s);
+        }
+        (void)take();
+        return {};
     }
 
 private:
-    bool in_handler_of_another() const noexcept {
-        return detail::is_in_route_handler(shared_->route_id) &&
-               !detail::is_in_sub_handler(shared_.get());
+    std::shared_ptr<detail::SubShared> held() const noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return shared_;
+    }
+    std::shared_ptr<detail::SubShared> take() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return std::move(shared_);
+    }
+
+    static bool in_handler_of_another(const detail::SubShared& s) noexcept {
+        return detail::is_in_route_handler(s.route_id) && !detail::is_in_sub_handler(&s);
+    }
+
+    // Through the release set, whose sweep waits for it.
+    static void release_entry(detail::SubShared& s) noexcept {
+        if (!s.release_set || s.release_entry_id == 0 || !s.release_set->release_one(s.release_entry_id)) {
+            s.unsubscribe_and_stop();
+        }
     }
 
     static bool hand_off(detail::SubShared& s) noexcept {
@@ -1522,13 +1575,13 @@ private:
     }
 
     void end() noexcept {
-        if (shared_ && in_handler_of_another() && hand_off(*shared_)) {
-            shared_.reset();
-            return;
-        }
-        (void)unsubscribe();
+        const auto s = take();
+        if (!s) return;
+        if ((detail::is_on_handle(s->route_id) || in_handler_of_another(*s)) && hand_off(*s)) return;
+        release_entry(*s);
     }
 
+    mutable std::mutex mu_;  // for `shared_` alone, so that two threads may call `unsubscribe`
     std::shared_ptr<detail::SubShared> shared_;
 };
 
@@ -1822,8 +1875,9 @@ public:
         bool given = false;
         const detail::AtEnd stop([&]() noexcept {
             if (given) return;
-            if (sub->release_entry_id != 0) (void)sub->release_set->release_one(sub->release_entry_id);
-            (void)sub->unsubscribe_and_stop();
+            if (sub->release_entry_id == 0 || !sub->release_set->release_one(sub->release_entry_id)) {
+                sub->unsubscribe_and_stop();
+            }
         });
 
         std::string ev(event_name);
