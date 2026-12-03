@@ -2099,8 +2099,8 @@ public:
                 }
                 for (const auto& r : here.routes) r.release();
             }
-            state->release_set->wait_released(state->id);
-        } while (!detail::may_be_waited_for() && !state->is_empty());
+            // One look: between two, another close could take what a callback handed off, and be in progress with it.
+        } while (!state->release_set->wait_released(state->id, [&] { return state->is_empty(); }));
     }
 
     // Blocking raw Runtime Control call (refused on confined module threads & inside RC end callbacks).

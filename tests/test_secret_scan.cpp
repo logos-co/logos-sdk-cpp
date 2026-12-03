@@ -53,8 +53,12 @@ void give(void* p) noexcept {
 
 thread_local int g_fail_new = 0;
 thread_local int g_fail_nothrow_new = 0;
+thread_local std::size_t g_on_new_size = 0;
+thread_local void (*g_on_new)(void*) = nullptr;
+thread_local void* g_on_new_arg = nullptr;
 
 void* take_or_die(std::size_t n) {
+    if (g_on_new != nullptr && n == g_on_new_size) std::exchange(g_on_new, nullptr)(g_on_new_arg);
 #if LOGOS_SDK_EXCEPTIONS
     if (g_fail_new > 0 && --g_fail_new == 0) throw std::bad_alloc();
 #endif
@@ -95,6 +99,11 @@ int stop() noexcept {
 
 int fail_new(int n) noexcept { return std::exchange(g_fail_new, n); }
 void fail_nothrow_new(int n) noexcept { g_fail_nothrow_new = n; }
+void on_new(std::size_t size, void (*fn)(void*), void* arg) noexcept {
+    g_on_new_size = size;
+    g_on_new_arg = arg;
+    g_on_new = fn;
+}
 
 }  // namespace secret_scan
 

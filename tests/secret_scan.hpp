@@ -5,6 +5,7 @@
 #ifndef LOGOS_TESTS_SECRET_SCAN_HPP
 #define LOGOS_TESTS_SECRET_SCAN_HPP
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -29,6 +30,8 @@ int stop() noexcept;  // the freed blocks that held the secret since `start`
 int fail_new(int n) noexcept;
 // This thread's `n`th `new (std::nothrow)` from here gives null.
 void fail_nothrow_new(int n) noexcept;
+// This thread's next `new` of exactly `size` bytes calls `fn(arg)` first (null: none does).
+void on_new(std::size_t size, void (*fn)(void*), void* arg) noexcept;
 
 }  // namespace secret_scan
 

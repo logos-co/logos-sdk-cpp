@@ -3764,4 +3764,82 @@ TEST(c5_closer_waits_for_a_call_that_the_first_did_not_wait_for) {
     }
 }
 
+struct Gate {
+    std::atomic<bool> in{false};
+    std::atomic<bool> go{false};
+    void pass() {
+        in.store(true);
+        while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bool reached() {
+        return eventually([&] { return in.load(); });
+    }
+};
+
+// A closer that waited has to see at once that nothing is in progress and that nothing is left: a third close that
+// begins between the two takes what the callback handed off. Here the closer is kept between them, at the route set's
+// lock: the thread that closes next has it, where the list of the routes grows. Without the one look, that one is
+// faster than a thread which has to wake up.
+TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
+    for (const bool confined : {false, true}) {
+        InstanceWithRoute i(confined);
+        MockRouteState held_by_callback;
+        MockRouteState held_by_other;
+        MockRouteState many;
+        i.rc.route = &held_by_callback;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        i.rc.route = &held_by_other;
+        auto third = i.routes.materialize("r3", std::array<std::uint8_t, 32>{}, {});
+        i.rc.route = &many;
+        CHECK(i.route.has_value() && second.has_value() && third.has_value());
+        Gate service;
+        Gate callback;
+        Gate other;
+        Gate grows;
+        held_by_callback.on_release = [&] { callback.pass(); };
+        held_by_other.on_release = [&] { other.pass(); };
+        // It does not come to what is handed off.
+        CHECK(i.c.core->service_thread.post(Closure([&] { service.pass(); })));
+        HeldHandler h;
+        i.route->set_on_end([&](ErrorCode) {
+            i.routes.close();
+            h.hold();
+        });
+
+        std::thread releaser([&] { third->release(); });
+        CHECK(other.reached());
+        std::thread runtime([&] { i.c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT); });
+        CHECK(callback.reached());  // its close has taken every route
+        std::thread closer = h.closer([&] { i.routes.close(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));  // it finds none, and waits for two releases
+        callback.go.store(true);
+        CHECK(eventually([&] { return h.in.load(); }));  // the first route is the set's again
+
+        std::thread next = h.closer([&] {
+            constexpr std::size_t kRoutes = 256;  // the list grows to so many
+            secret_scan::on_new(
+                kRoutes * sizeof(Route), [](void* gate) { static_cast<Gate*>(gate)->pass(); }, &grows);
+            for (std::size_t n = 0; n < kRoutes && !grows.in.load(); ++n) {
+                if (!i.routes.materialize("r", std::array<std::uint8_t, 32>{}, {})) std::abort();
+            }
+            i.routes.close();
+        });
+        CHECK(grows.reached());
+        other.go.store(true);
+        releaser.join();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the closer comes to the lock
+        grows.go.store(true);
+        h.end(2, /*polls=*/50);
+        closer.join();
+        next.join();
+        runtime.join();
+        CHECK_EQ(h.early.load(), 0);
+        service.go.store(true);
+        i.c.close();
+        CHECK_EQ(i.c.rstate.release_count.load(), 1);
+        CHECK_EQ(held_by_callback.release_count.load() + held_by_other.release_count.load(), 2);
+        CHECK(many.release_count.load() > 64);
+    }
+}
+
 }  // namespace

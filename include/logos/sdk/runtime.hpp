@@ -820,19 +820,23 @@ public:
     // use afterwards, as the first does. So it waits until what others release of `id`, and of what belongs to it, is
     // over. [IMPL] Not where a release may be waiting for this thread. Who waits here is in no release, so nothing that
     // is waited for here waits for it.
-    void wait_released(std::uint64_t id) noexcept {
-        if (detail::may_be_waited_for()) return;
+    // Gives what `test` answers then, before another release or close can begin, and true where this does not wait.
+    // Lock order: this set's is held, then comes a route set's, then its list's. Nothing under those takes this one.
+    template <class Test>
+    bool wait_released(std::uint64_t id, const Test& test) noexcept {
+        if (detail::may_be_waited_for()) return true;
         std::unique_lock<std::mutex> lock(m_);
         cv_.wait(lock, [&] {
             const InProgress* p = in_progress_;
             while (p != nullptr && p->id_ != id && p->within_.route != id && p->within_.route_set != id) p = p->next_;
             return p == nullptr;
         });
+        return test();
     }
 
     void release_and_wait(std::uint64_t id) noexcept {
         release_one(id);
-        wait_released(id);
+        (void)wait_released(id, [] { return true; });
     }
 
     // [SPEC INTERFACE l.2005] Destroy step 4 sweep: releases calls (phase 0), then subscriptions
