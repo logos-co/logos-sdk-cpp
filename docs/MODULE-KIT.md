@@ -115,6 +115,9 @@ artifacts, and `logos-module-check` does not run on them.
 - **Serial executor warning:** In confined mode (and on the shared-mode service thread), coroutine
   continuations run serially on one thread. Never block inside a coroutine with mutex waits, file
   I/O, or CPU-heavy loops — offload blocking work to a **blocking lane**.
+- **Frames of your own coroutine types:** destroy one that is suspended on an SDK awaitable or on `run_on_lane` only on
+  the thread that would resume it, or in your module object's destructor, when that thread has ended. Nothing resumes
+  it afterwards, and a lane job that still runs keeps what it captured. On any other thread it races with the resume.
 - **Re-entry on that thread (INTERFACE l.1924-1928, G335):** a synchronous entry that arrives on the
   serial thread itself, for example from a direct subscriber, runs its coroutine to the end there. Other
   posted work runs meanwhile, so state may change across a call that can re-enter your module.
@@ -254,6 +257,8 @@ SDK's threads are joined. `destroy()` is not called.
   none inside a provider handler on another thread that a synchronous call on one of the set's routes waits for. Each
   of the two waits for the other for ever. A handler that such a call runs on its own thread (IF l.1924-1928) does not
   wait: what uses the route is done on the service thread, after the call.
+- And let no handler or completion wait for something that only the service thread runs, such as a release made later
+  or, in shared mode, a coroutine's resume. That thread may be waiting for the handler, in a release of its own.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.
