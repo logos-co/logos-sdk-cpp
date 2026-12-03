@@ -247,8 +247,9 @@ SDK's threads are joined. `destroy()` is not called.
 - **Every close and release waits** for the operation in progress, and for the handlers and completions of what it
   ends that are running: `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of
   a handle's scope, and destroy. So make none of them while you hold a lock that one of those handlers or completions
-  takes (IF l.1485, l.2043), and none inside a provider handler that a synchronous call on one of the set's routes
-  waits for. Each of the two waits for the other for ever.
+  takes (IF l.1485, l.2043), and none inside a provider handler on another thread that a synchronous call on one of
+  the set's routes waits for. Each of the two waits for the other for ever. A handler that such a call runs on its own
+  thread (IF l.1924-1928) does not wait: what uses the route is done on the service thread, after the call.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.

@@ -2084,27 +2084,30 @@ public:
     }
 
     // Blocking raw Runtime Control call (refused on confined module threads & inside RC end callbacks).
+    // Each operation holds what it uses: the module may be entered again on this thread meanwhile, and drop the route
+    // set there (INTERFACE l.1924-1928).
     Result<std::vector<std::uint8_t>> call_rc_raw(std::string_view method,
                                                   std::span<const std::uint8_t> params_cbor) const {
-        if (!state_ || state_->rc == nullptr) {
+        const std::shared_ptr<State> state = state_;
+        if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
         if (is_on_module_thread()) {
             return unexpected(
                 Failure(ErrorCode::NotReady, "blocking Runtime Control call is forbidden on a confined module thread"));
         }
-        const detail::InstanceCore::BindingUse use(state_->core);
+        const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
-        if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         std::string m(method);
         std::uint8_t* out_ptr = nullptr;
         std::size_t out_len = 0;
         const logos_result_t r =
-            state_->rc->vtable->call(state_->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
+            state->rc->vtable->call(state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
         // Also when the copy below throws.
         const detail::AtEnd release_buf([&]() noexcept {
             if (out_ptr != nullptr) {
-                catch_all([&] { state_->rc->vtable->release_response(state_->rc, out_ptr, out_len); });
+                catch_all([&] { state->rc->vtable->release_response(state->rc, out_ptr, out_len); });
             }
         });
         auto st = abi_check::read_status(r);
@@ -2127,21 +2130,22 @@ public:
     Result<PreparedCall> prepare_rc_raw(std::string_view method, std::span<const std::uint8_t> params_cbor,
                                         std::optional<std::uint64_t> timeout_ms, CompletionCallback on_done,
                                         bool sensitive_resp = false) const {
-        if (!state_ || state_->rc == nullptr) {
+        const std::shared_ptr<State> state = state_;
+        if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
         if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
-        const detail::InstanceCore::BindingUse use(state_->core);
+        const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
-        if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
 
-        const std::uint64_t call_id = state_->release_set->alloc_id();
+        const std::uint64_t call_id = state->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
-        box->open = state_->open_rc_calls;
+        box->open = state->open_rc_calls;
         box->on_done = std::move(on_done);
-        box->core = state_->core;
-        box->callbacks = detail::ModuleCallbacks::for_core(state_->core);
+        box->core = state->core;
+        box->callbacks = detail::ModuleCallbacks::for_core(state->core);
         box->sensitive = sensitive_resp;
 
         auto entry = std::make_shared<PreparedCallEntry>();
@@ -2160,21 +2164,21 @@ public:
         cbs.user_data = box.get();
 
         const std::string m(method);
-        state_->open_rc_calls->add(call_id);
+        state->open_rc_calls->add(call_id);
         Result<void> st;
         {
             PreparedCallEntry::Preparing preparing(*entry);
-            state_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
-            st = abi_check::read_status(state_->rc->vtable->prepare_call(
-                state_->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call));
+            state->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
+            st = abi_check::read_status(state->rc->vtable->prepare_call(
+                state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call));
             if (st) st = abi_check::check_async_call(&entry->call);
             if (st) preparing.prepared();
         }
         if (!st) {
-            state_->release_set->release_one(call_id);
+            state->release_set->release_one(call_id);
             return unexpected(std::move(st).error());
         }
-        return PreparedCall(state_->release_set, state_->effective_handoff_exec(), call_id, std::move(entry));
+        return PreparedCall(state->release_set, state->effective_handoff_exec(), call_id, std::move(entry));
     }
 
     template <class Req, class Resp, class OnDone>
@@ -2221,31 +2225,14 @@ public:
     Result<Route> materialize(std::string_view route_id, const std::array<std::uint8_t, 32>& expected_contract_root,
                               std::span<const std::uint8_t> schema_cbor, EndCallback on_end = {},
                               SubEndCallback on_sub_end = {}) const {
-        if (!state_ || state_->rc == nullptr) {
-            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
-        }
-        const detail::InstanceCore::BindingUse use(state_->core);
-        if (!use) return unexpected(use.refusal());
-        if (auto chk = abi_check::check_runtime_control(state_->rc); !chk) return unexpected(std::move(chk).error());
-        std::string rid(route_id);
-        logos_route_handle_t raw{};
-        const logos_result_t r = state_->rc->vtable->materialize_route(
-            state_->rc, rid.c_str(), expected_contract_root.data(), schema_cbor.data(), schema_cbor.size(), &raw);
-        auto st = abi_check::read_status(r);
-        if (!st) return unexpected(std::move(st).error());
-        auto route = Route::from_raw(raw, state_->release_set, state_->effective_handoff_exec(),
-                                     state_->resume_exec, state_->core, std::move(on_end), std::move(on_sub_end));
-        if (!route) return unexpected(std::move(route).error());
-        {
-            std::lock_guard<std::mutex> lock(state_->mu);
-            state_->routes.push_back(*route);
-        }
-        return route;
+        return materialize_in(state_, route_id, expected_contract_root, schema_cbor, std::move(on_end),
+                              std::move(on_sub_end));
     }
 
     // Calls Runtime Control `establish_route` and materializes every returned route.
     Result<OpenedRoutes> open_route(const RouteRequest& req, EndCallback on_end = {},
                                     SubEndCallback on_sub_end = {}) const {
+        const std::shared_ptr<State> state = state_;
         RouteRequest effective = req;
         if (effective.request_key.empty()) effective.request_key = fresh_request_key();
         std::vector<std::uint8_t> req_bytes = detail::encode_establish_route_request(effective);
@@ -2290,7 +2277,8 @@ public:
 
         out.routes.reserve(records.size());
         for (auto& rec : records) {
-            auto mat = materialize(rec.route_id, effective.contract_root, effective.schema_cbor, on_end, on_sub_end);
+            auto mat = materialize_in(state, rec.route_id, effective.contract_root, effective.schema_cbor, on_end,
+                                      on_sub_end);
             out.routes.push_back(OpenedRoute{std::move(rec), std::move(mat)});
         }
         return out;
@@ -2363,6 +2351,32 @@ private:
             return handoff_exec;
         }
     };
+
+    static Result<Route> materialize_in(const std::shared_ptr<State> state, std::string_view route_id,
+                                        const std::array<std::uint8_t, 32>& expected_contract_root,
+                                        std::span<const std::uint8_t> schema_cbor, EndCallback on_end,
+                                        SubEndCallback on_sub_end) {
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        const detail::InstanceCore::BindingUse use(state->core);
+        if (!use) return unexpected(use.refusal());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+        std::string rid(route_id);
+        logos_route_handle_t raw{};
+        const logos_result_t r = state->rc->vtable->materialize_route(
+            state->rc, rid.c_str(), expected_contract_root.data(), schema_cbor.data(), schema_cbor.size(), &raw);
+        auto st = abi_check::read_status(r);
+        if (!st) return unexpected(std::move(st).error());
+        auto route = Route::from_raw(raw, state->release_set, state->effective_handoff_exec(),
+                                     state->resume_exec, state->core, std::move(on_end), std::move(on_sub_end));
+        if (!route) return unexpected(std::move(route).error());
+        {
+            std::lock_guard<std::mutex> lock(state->mu);
+            state->routes.push_back(*route);
+        }
+        return route;
+    }
 
     RouteSet(const logos_runtime_control_binding_t* rc, std::shared_ptr<ReleaseSet> release_set,
              Executor* handoff_exec, Executor* resume_exec, detail::InstanceCore* core) {

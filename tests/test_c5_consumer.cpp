@@ -155,6 +155,8 @@ struct MockRouteState {
     void* sub_end_ud = nullptr;
     logos_subscription_id_t next_sub = 1;
     logos_error_code_t unsub_code = LOGOS_OK;
+    logos_error_code_t sub_code = LOGOS_OK;
+    logos_error_code_t prepare_code = LOGOS_OK;
     std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
     std::vector<std::shared_ptr<MockAsyncCallState>> calls;
     std::atomic<int> call_count{0};
@@ -268,6 +270,7 @@ logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_
     auto* st = static_cast<MockRouteState*>(r->state);
     const NotThrown own_memory;
     const MockRouteState::Op op(*st);
+    if (st->sub_code != LOGOS_OK) return logos_result_t{st->sub_code, nullptr, nullptr, 0};
     logos_subscription_id_t id = 0;
     {
         std::lock_guard<std::mutex> lock(st->mu);
@@ -322,6 +325,7 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
     auto* st = static_cast<MockRouteState*>(r->state);
     const NotThrown own_memory;
     const MockRouteState::Op op(*st);
+    if (st->prepare_code != LOGOS_OK) return logos_result_t{st->prepare_code, nullptr, nullptr, 0};
     auto cs = std::make_shared<MockAsyncCallState>();
     cs->complete = cbs->complete;
     cs->user_data = cbs->user_data;
@@ -1589,15 +1593,30 @@ TEST(c5_marked_payloads_are_erased_after_an_awaited_call) {
 struct MockRc {
     MockRouteState calls;
     MockRouteState* route = nullptr;
+    std::function<void()> on_call;  // a call is refused without it
+    std::vector<std::uint8_t> response = {0xa0};
+    std::atomic<int> buffers{0};  // responses that are not released
     logos_runtime_control_binding_t binding{};
 
     static const logos_runtime_control_vtable_t* vtable() {
         static const logos_runtime_control_vtable_t v = {
             kRuntimeControlVtableAbiVersion,
             sizeof(logos_runtime_control_vtable_t),
-            [](const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
-               std::size_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
-            [](const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {},
+            [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
+               std::uint8_t** out, std::size_t* n) {
+                auto* self = static_cast<MockRc*>(b->state);
+                if (!self->on_call) return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+                self->on_call();
+                self->buffers.fetch_add(1);
+                *n = self->response.size();
+                *out = new std::uint8_t[*n];
+                std::memcpy(*out, self->response.data(), *n);
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t* b, std::uint8_t* p, std::size_t) {
+                static_cast<MockRc*>(b->state)->buffers.fetch_sub(1);
+                delete[] p;
+            },
             [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
                logos_subscription_id_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
             [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return ok_result(); },
@@ -3017,6 +3036,164 @@ void check_owned_frames() {
 TEST(c5_released_call_answers_the_coroutine_that_is_there) {
     check_owned_frames<Detail>();
     check_owned_frames<std::vector<std::uint8_t>>();
+}
+
+// --- Handles that go where an operation is ------------------------------------------------------------
+
+// The last handles of an instance, wherever they are put.
+struct LastHandles {
+    std::unique_ptr<RouteSet> routes;
+    std::unique_ptr<Route> route;
+    std::unique_ptr<Subscription> sub;
+    std::shared_ptr<int> alive = std::make_shared<int>(0);
+};
+
+// One of the instance's route set, with its route and a subscription. `which` leaves one of them, or all.
+LastHandles last_handles(ConfinedConsumer& c, int which) {
+    LastHandles h;
+    h.routes = std::make_unique<RouteSet>(RouteSet::create(Services(c.core.get())));
+    auto route = h.routes->materialize("r", std::array<std::uint8_t, 32>{}, {});
+    CHECK(route.has_value());
+    auto sub = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(sub.has_value());
+    if (which == 1 || which == 3) h.route = std::make_unique<Route>(std::move(*route));
+    if (which == 2 || which == 3) h.sub = std::make_unique<Subscription>(std::move(*sub));
+    return h;
+}
+
+// Runs `fn` on a thread of its own, or on the module's, and ends the program when it does not return.
+void run_to_end(ConfinedConsumer& c, bool there, const std::function<void()>& fn) {
+    if (there) return run_at(c, true, fn);
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+        fn();
+        done.store(true);
+    });
+    if (!eventually([&] { return done.load(); })) std::abort();  // a deadlock
+    t.join();
+}
+
+// [IMPL] A callback that a refused operation was given goes with what it holds once that operation is over: the last
+// handle of the route set, the route or a subscription may be in it, and their end uses the route.
+TEST(c5_refused_operation_drops_the_last_handle_after_itself) {
+    for (int form = 0; form < 3; ++form) {  // shared; confined, from another thread and from the module's
+        for (int op = 0; op < 3; ++op) {    // a call on the route, one of Runtime Control, a subscription
+            for (int which = 0; which < 4; ++which) {
+                MockRouteState second;
+                ConfinedConsumer c(/*confined=*/form > 0);
+                MockRc rc(c.rstate);
+                c.rc = rc.binding;
+                LastHandles h = last_handles(c, which);
+                RouteSet* const routes = h.routes.get();
+                std::unique_ptr<Route> other;  // the one that the operation is on, if it is not the last
+                if (op != 1 && !h.route) {
+                    rc.route = &second;
+                    auto again = routes->materialize("r2", std::array<std::uint8_t, 32>{}, {});
+                    CHECK(again.has_value());
+                    other = std::make_unique<Route>(std::move(*again));
+                }
+                Route* const route = h.route ? h.route.get() : other.get();
+                for (MockRouteState* st : {&c.rstate, &second, &rc.calls}) {
+                    st->prepare_code = st->sub_code = LOGOS_ERR_NOT_AUTHORISED;
+                }
+                const std::weak_ptr<int> alive = h.alive;
+                std::atomic<int> code{-1};
+                run_to_end(c, form == 2, [&] {
+                    const auto note = [&](const auto& r) { code.store(r ? 0 : static_cast<int>(r.error().code)); };
+                    auto held = [h = std::move(h)](std::vector<std::uint8_t>) {};
+                    auto done = [held = std::move(held)](Result<std::vector<std::uint8_t>>) {};
+                    if (op == 0) note(route->prepare_raw("m", kEmptyMap, std::nullopt, std::move(done)));
+                    if (op == 1) note(routes->prepare_rc_raw("m", kEmptyMap, std::nullopt, std::move(done)));
+                    if (op == 2) {
+                        note(route->subscribe_raw("e", [done = std::move(done)](std::vector<std::uint8_t>) {}));
+                    }
+                });
+                CHECK_EQ(code.load(), static_cast<int>(ErrorCode::NotAuthorised));
+                CHECK(alive.expired());
+                CHECK_EQ(c.rstate.overlaps.load() + second.overlaps.load(), 0);
+                CHECK_EQ(c.rstate.uses_after_release.load() + second.uses_after_release.load(), 0);
+                c.close();
+                CHECK_EQ(c.rstate.subs.size(), 0u);
+            }
+        }
+    }
+}
+
+// [SPEC INTERFACE l.1934-1940] A synchronous call that re-enters the module on its own thread: a handler that closes
+// or drops the handles there does not wait for the call below it. What uses the route is done on the service thread,
+// once the call has returned; the call itself still answers.
+TEST(c5_handles_closed_inside_a_synchronous_call_go_after_it) {
+    for (const bool confined : {false, true}) {
+        for (const bool runtime_control : {false, true}) {
+            for (int kind = 0; kind < 5; ++kind) {
+                ConfinedConsumer c(confined);
+                MockRc rc(c.rstate);
+                c.rc = rc.binding;
+                LastHandles h = last_handles(c, 3);
+                RouteSet* const routes = h.routes.get();
+                Route* const route = h.route.get();
+                std::atomic<int> released_inside{-1};
+                const auto close = [&] {
+                    if (kind == 0) h.routes->close();
+                    if (kind == 1) h.route->release();
+                    if (kind == 2) h.routes.reset();
+                    if (kind == 3) (void)h.sub->unsubscribe();
+                    if (kind == 4) h = LastHandles{};
+                    released_inside.store(c.rstate.release_count.load());
+                };
+                (runtime_control ? rc.on_call : c.rstate.on_call) = close;
+                std::atomic<int> size{-1};
+                run_to_end(c, /*there=*/false, [&] {
+                    auto r = runtime_control ? routes->call_rc_raw("m", kEmptyMap) : route->call_raw("m", kEmptyMap);
+                    size.store(r ? static_cast<int>(r->size()) : -2);
+                });
+                CHECK_EQ(size.load(), 1);
+                CHECK_EQ(rc.buffers.load(), 0);
+                const int released = kind == 3 ? 0 : 1;
+                CHECK_EQ(released_inside.load(), runtime_control ? released : 0);
+                CHECK(eventually([&] { return c.rstate.release_count.load() == released; }));
+                CHECK(eventually([&] { return c.rstate.unsub_count.load() == 1; }));
+                CHECK_EQ(c.rstate.overlaps.load(), 0);
+                CHECK_EQ(c.rstate.uses_after_release.load(), 0);
+                c.close();
+                CHECK_EQ(c.rstate.release_count.load(), 1);
+            }
+        }
+    }
+}
+
+// The same inside `open_route`, whose routes are still materialized, and are the caller's.
+TEST(c5_route_set_dropped_inside_open_route_still_opens) {
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        MockRc rc(c.rstate);
+        c.rc = rc.binding;
+        auto routes = std::make_unique<RouteSet>(RouteSet::create(Services(c.core.get())));
+        rc.on_call = [&] { routes.reset(); };
+        rc.response.clear();
+        cbor::Writer w(rc.response);
+        w.map(3);
+        w.text("routes");
+        w.array(1);
+        w.map(3);
+        w.text("route");
+        w.text("r");
+        w.text("state");
+        w.text("ready");
+        w.text("module");
+        w.text("m");
+        w.text("partial");
+        w.boolean(false);
+        w.text("continuations");
+        w.array(0);
+        auto opened = routes->open_route(RouteRequest{});
+        CHECK(opened.has_value());
+        CHECK(opened && opened->routes.size() == 1u && opened->routes.front().route.has_value());
+        CHECK_EQ(rc.buffers.load(), 0);
+        if (opened) opened->routes.front().route->release();
+        CHECK_EQ(c.rstate.release_count.load(), 1);
+        c.close();
+    }
 }
 
 }  // namespace
