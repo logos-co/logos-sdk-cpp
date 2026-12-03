@@ -2363,8 +2363,8 @@ private:
         const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
         std::vector<Route> routes;
 
-        // A close in progress, and the routes it took. One that was handed off goes back at its end: a close on a thread
-        // that waits is the first there, and so waits for the callback that this one is in.
+        // A close in progress, and the routes it took. One that was handed off goes back at its end: a close on a
+        // thread that waits is the first there, and so waits for the callback that this one is in.
         struct Closing {
             State& state;
             const ReleaseSet::InProgress in_progress;
