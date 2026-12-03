@@ -519,13 +519,14 @@ struct ConsumerCallBox {
     ConsumerCallBox() = default;
     ConsumerCallBox(const ConsumerCallBox&) = delete;
     ConsumerCallBox& operator=(const ConsumerCallBox&) = delete;
-    // The box goes once the call's `release` has returned, and no completion comes any more. [IMPL] A coroutine that
-    // waits for one is answered what a submission after the release is (`PreparedCallEntry::submit_now`).
+    // The box goes once the call's `release` has returned, and no completion comes any more. A coroutine that waits for
+    // one waits for a submitted call, and the release of that is its local cancellation (IF l.2041, l.2024).
     ~ConsumerCallBox() {
         if (callbacks) callbacks->close();
         if (open) open->remove(call_id);
         if (on_done && on_done.answers_waiter()) {
-            RawCallOutcome out(unexpected(Failure(ErrorCode::NotReady, "async call already released")), false);
+            RawCallOutcome out(
+                unexpected(Failure(ErrorCode::Cancelled, "async call released without a completion")), false);
             run(core, on_done, out);
         }
     }

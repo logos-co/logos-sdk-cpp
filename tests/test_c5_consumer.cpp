@@ -2911,7 +2911,7 @@ TEST(c5_awaited_call_is_answered_when_its_call_is_released) {
                 over.store(true);
             }
             CHECK(eventually([&] { return code.load() != -1; }));
-            CHECK_EQ(code.load(), static_cast<int>(cancels ? ErrorCode::Cancelled : ErrorCode::NotReady));
+            CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Cancelled));
             CHECK(eventually([&] { return i.c.core->task_tracker.live_tasks() == 0; }));
             i.c.close();
             CHECK_EQ(calls.calls.size(), 1u);
@@ -3023,7 +3023,7 @@ void check_owned_frames() {
             CHECK_EQ(ex.q.size(), 1u);
             ex.run_all();
             CHECK(frame.h.done());
-            CHECK_EQ(code, static_cast<int>(cancels ? ErrorCode::Cancelled : ErrorCode::NotReady));
+            CHECK_EQ(code, static_cast<int>(ErrorCode::Cancelled));
             const MockRouteState& calls = runtime_control ? rc.calls : rstate;
             CHECK_EQ(calls.calls.size(), 3u);
             for (const auto& c : calls.calls) CHECK_EQ(c->release_count.load(), 1);
