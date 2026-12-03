@@ -163,7 +163,8 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
      So do not block a thread until an `on_done` callback has run: `co_await` the call, or make a blocking
      one on a lane. A handler suspended at a `co_await` is not resumed in confined mode, and its call is
      answered. In shared mode it still resumes on the service thread, so what follows the `co_await` runs on
-     a failed instance.
+     a failed instance. Code after a `co_await` may never run, in either mode and without any failure (destroy
+     ends a suspended handler there), so put no duty after it that a destructor cannot do.
   3. The SDK submits one prepared `report_failure` call to Runtime Control with fixed text
      `"panic in \`<method>\`"` — never the `what()` message (preventing sensitive data leaks).
 - **`std::terminate`** (an exception that meets a `noexcept`, one thrown while another unwinds) ends the
@@ -205,10 +206,15 @@ SDK's threads are joined. `destroy()` is not called.
   `::logos::client::<Module>Client(route)`.
 - Every `Subscription` enforces G339's **1024-event** delivery bound: exceeding 1024 queued events drains
   already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. An event that there is no
-  memory for ends it in the same way. Self-unsubscribing inside
-  an event handler is safe and avoids self-join deadlock. Another subscription of the same route is not
-  the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as it was, and
-  a `Subscription` dropped there is ended later, on the service thread.
+  memory for, or that has no bytes, ends it in the same way.
+- A typed subscription (`subscribe<Ev>`, or a generated client's) also ends when an event does not decode as
+  `Ev`: the helper cannot deliver it, and skips none (IF l.1472). It is unsubscribed, `on_end(ErrorCode::Module)`
+  runs once, and the events queued behind it are dropped, not drained. One line on standard error names the
+  event. The usual cause is an event name paired with another event's type, so do not subscribe again without
+  a change. A raw subscription gets the bytes as they are.
+- Self-unsubscribing inside an event handler is safe and avoids self-join deadlock. Another subscription of the
+  same route is not the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as
+  it was, and a `Subscription` dropped there is ended later, on the service thread.
 - A completion or event callback that there is no memory for is refused: `prepare_*`, `call_*_async` and
   `subscribe` answer `MODULE_ERROR`, and make no call or subscription.
 - In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
@@ -223,7 +229,7 @@ SDK's threads are joined. `destroy()` is not called.
   service thread.
 - **Keep a submitted `PreparedCall` until its completion ran,** or until the instance is destroyed. Releasing or
   destroying it earlier cancels the call (IF l.2041), and one that is submitted and dropped at once may never
-  reach its provider.
+  reach its provider. An `AsyncCall` dropped before it was awaited to the end cancels its call too.
 - `PreparedCall` and `AsyncCall<Resp>` enforce all four INTERFACE §2.9.1 release cases (Case 1
   completion-thread release hand-off, Case 2 wipe on discard, Case 3 phased sweep at destroy step 4,
   Case 4 `in_op` synchronization with active `submit`/`cancel`).
