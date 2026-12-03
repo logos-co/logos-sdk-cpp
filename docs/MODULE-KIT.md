@@ -143,8 +143,8 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   `destroy_policy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception under
   process isolation).
 - A `Detach` job that outlives destroy is cut off: its invocation is answered, and `publish`, Runtime
-  Control, the context and `add_lane` answer `NOT_READY` or nothing. Destroy waits for a use of those that
-  has already begun. The job must not touch the module object, which is gone.
+  Control, the context and `add_lane` answer `NOT_READY` or nothing. Destroy waits for a use of those, and for
+  a release of a route, subscription or call, that has already begun. The job must not touch the module object, which is gone.
 - Periodically check `inv.is_cancelled()` in long-running jobs so drains finish cleanly.
 - Queued jobs cancelled before pickup are removed and answered `CANCELLED`.
 
@@ -190,7 +190,8 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 3. Close all blocking lanes (queued jobs answered `NOT_READY`, running workers joined/detached),
    then wait up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
 4. Sweep remaining entries in `ReleaseSet` in strict phase order (prepared calls -> subscriptions ->
-   routes) and wait for the releases that other threads have begun (a `Detach` job may be inside one), drain and join the confined publisher thread (G337/destroy_order), close and join the
+   routes) and wait for the releases that other threads have begun (a `Detach` job may be inside one),
+   drain and join the confined publisher thread (G337/destroy_order), close and join the
    module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all remaining suspended
    coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
 5. Destroy the author's module object (`instance.reset()`).
@@ -234,6 +235,11 @@ SDK's threads are joined. `destroy()` is not called.
   are done later on the service thread. That `unsubscribe()` answers OK before the binding is asked. If it fails
   then, nobody is told: the handler hears nothing more, and the subscription stays at the binding until the route's
   release, which asks again.
+- **Every close and release waits** for the operation in progress, and for the handlers and completions of what it
+  ends that are running: `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of
+  a handle's scope, and destroy. So make none of them while you hold a lock that one of those handlers or completions
+  takes (IF l.1485, l.2043), and none inside a provider handler that a synchronous call on one of the set's routes
+  waits for. Each of the two waits for the other for ever.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.

@@ -769,8 +769,8 @@ TEST(entry_destroy_waits_for_the_release_of_a_detached_job) {
         FakeInvocation inv("lane_releases");
         route.on_release = [&, sh = g_shared] {
             sh->started.set();
-            // Destroy has given the job up (step 3) when it answers the invocation. Then until it is over, which it must
-            // not be, or long enough for one that does not wait.
+            // Destroy has given the job up (step 3) when it answers the invocation. Then until it is over, which it
+            // must not be, or long enough for one that does not wait.
             for (int i = 0; i < 2500 && inv.completions.load() == 0; ++i) std::this_thread::sleep_for(2ms);
             (void)sh->go.wait(300ms);
             released.store(true);
