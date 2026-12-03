@@ -226,9 +226,10 @@ SDK's threads are joined. `destroy()` is not called.
 - That OK comes after the handler that runs has returned (IF l.1416-1419), so you can free what it uses. It does so
   when another thread releases the route, closes the route set or destroys the instance meanwhile, and these wait for
   the handler too, whichever comes first. A thread that is itself in a handler or an end callback of that route does
-  not wait, nor do the places below wait for an end that another thread began. A handler that ended its own
-  subscription is still in its last frame. Another thread that then calls `unsubscribe()`, drops the `Subscription` or
-  releases the route waits for it.
+  not wait. In shared mode the places below do not wait either for an end that another thread began, once that one
+  has taken the subscription's worker to join it. Until then, and in confined mode, they wait as the first one does. A
+  handler that ended its own subscription is still in its last frame. Another thread that then calls `unsubscribe()`,
+  drops the `Subscription` or releases the route waits for it.
 - A release ends a subscription whatever the binding answers: dropping the `Subscription`, its route's release,
   `RouteSet::close()` and destroy. So does an end that the SDK makes itself (the bound, an event that does not
   decode). If the binding refused to unsubscribe for that end, a later `unsubscribe()` asks it again.
