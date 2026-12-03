@@ -392,7 +392,7 @@ bool soon(const std::function<bool()>& done) {
     return done();
 }
 
-// Gone is released: whoever does not find the entry returns after the one that took it, unless it is deferred.
+// Gone is released: whoever waits for it returns after the one that took it.
 TEST(c4_release_set_waits_for_a_release_on_another_thread) {
     for (const bool sweeps : {false, true}) {
         ReleaseSet set;
@@ -409,13 +409,13 @@ TEST(c4_release_set_waits_for_a_release_on_another_thread) {
             (void)set.release_one(id);
         });
         CHECK(soon([&] { return in.load(); }));
-        CHECK(!set.release_one(id, /*wait=*/false));
+        CHECK(!set.release_one(id));
         CHECK(!over.load());
         std::atomic<int> early{-1};
         std::atomic<bool> begun{false};
         std::thread second([&] {
             begun.store(true);
-            (void)set.release_one(id);
+            set.release_and_wait(id);
             early.store(over.load() ? 0 : 1);
         });
         CHECK(soon([&] { return begun.load(); }));
@@ -463,7 +463,9 @@ TEST(c4_release_set_releases_that_want_each_other_end) {
             ids[static_cast<std::size_t>(k)] = set.insert(std::make_shared<HookRelease>([&, k] {
                 in.fetch_add(1);
                 if (!soon([&] { return in.load() == n; })) std::abort();
-                if (set.release_one(ids[static_cast<std::size_t>((k + 1) % n)])) std::abort();
+                const auto next = ids[static_cast<std::size_t>((k + 1) % n)];
+                if (set.lookup(next) != nullptr) std::abort();
+                set.release_and_wait(next);
             }));
         }
         std::vector<std::thread> threads;

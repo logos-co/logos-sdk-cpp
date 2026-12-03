@@ -78,6 +78,8 @@ struct MockAsyncCallState {
     std::vector<std::uint8_t> inline_resp;
     logos_error_code_t inline_code = LOGOS_OK;
     bool cancels_at_release = false;  // completes a submitted call inside its release (IF l.2041)
+    std::function<void()> on_submit;  // inside the submission, and not its completion
+    std::function<void()> on_cancel;
 
     // Optional log of release order (for Case 3 phase-order test).
     std::mutex* order_mu = nullptr;
@@ -108,12 +110,14 @@ void mock_call_submit(logos_async_call_t* c) {
     if (st->complete_inline_on_submit) {
         st->fire_complete(st->inline_code, st->inline_resp);
     }
+    if (st->on_submit) st->on_submit();
     st->in_submit.store(false, std::memory_order_release);
 }
 
 void mock_call_cancel(logos_async_call_t* c) {
     auto* st = static_cast<MockAsyncCallState*>(c->state);
     st->cancel_count.fetch_add(1, std::memory_order_acq_rel);
+    if (st->on_cancel) st->on_cancel();
 }
 
 void mock_call_release(logos_async_call_t* c) {
@@ -3445,6 +3449,315 @@ TEST(c5_closer_in_what_a_callback_held_does_not_wait) {
         i.c.close();
         CHECK_EQ(i.c.rstate.release_count.load(), 1);
         for (const auto& c : (runtime_control ? i.rc.calls : i.c.rstate).calls) CHECK_EQ(c->release_count.load(), 1);
+    }
+}
+
+// --- Who waits for another thread's release, and who does not ------------------------------------------
+
+// The release of a route drops a handler that owned a call on another route, and waits for that call's completion. The
+// completion closes the first route: it must not wait for the release that waits for it.
+TEST(c5_completion_does_not_wait_for_a_release_that_drops_its_call) {
+    for (int form = 0; form < 8; ++form) {
+        const bool confined = (form & 1) != 0;
+        MockRouteState other;
+        InstanceWithRoute i(confined);
+        i.rc.route = &other;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        CHECK(i.route.has_value() && second.has_value());
+        std::atomic<bool> in{false};
+        std::atomic<bool> out{false};
+        auto prep = second->prepare_raw("m", kEmptyMap, std::nullopt, [&](Result<std::vector<std::uint8_t>>) {
+            in.store(true);
+            if (!eventually([&] { return other.calls.front()->release_count.load() == 1; })) return;
+            i.close_by(form / 4);
+            out.store(true);
+        });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        auto owned = std::make_shared<PreparedCall>(std::move(*prep));
+        if ((form & 2) != 0) {
+            i.route->set_on_end([owned = std::move(owned)](ErrorCode) {});
+        } else {
+            (void)i.route->subscribe_raw("e", [owned = std::move(owned)](std::vector<std::uint8_t>) {});
+        }
+        std::thread runtime([&] { other.calls.front()->fire_complete(LOGOS_OK, kEmptyMap); });
+        CHECK(eventually([&] { return in.load(); }));
+        std::atomic<bool> over{false};
+        std::thread first([&] {
+            i.route->release();
+            over.store(true);
+        });
+        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        first.join();
+        runtime.join();
+        i.c.close();
+        CHECK_EQ(i.c.rstate.release_count.load() + other.release_count.load(), 2);
+        CHECK_EQ(other.calls.front()->release_count.load(), 1);
+    }
+}
+
+// The same with a handler that runs: it drops a call, whose completion ends the handler's subscription, as the second.
+// Confined, that completion waits behind the handler and goes with its call.
+TEST(c5_completion_does_not_wait_for_a_handler_that_drops_its_call) {
+    for (const bool drops : {false, true}) {
+        MockRouteState other;
+        InstanceWithRoute i(/*confined=*/false);
+        i.rc.route = &other;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        CHECK(i.route.has_value() && second.has_value());
+        std::optional<Subscription> sub;
+        std::atomic<bool> in{false};
+        std::atomic<bool> out{false};
+        auto prep = second->prepare_raw("m", kEmptyMap, std::nullopt, [&](Result<std::vector<std::uint8_t>>) {
+            in.store(true);
+            if (!eventually([&] { return i.c.rstate.unsub_count.load() == 1; })) return;
+            if (drops) {
+                sub.reset();
+            } else {
+                (void)sub->unsubscribe();
+            }
+            out.store(true);
+        });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        auto made = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { prep->release(); });
+        CHECK(made.has_value());
+        sub = std::move(*made);
+        const logos_subscription_id_t sid = sub->id();
+        std::thread runtime([&] { other.calls.front()->fire_complete(LOGOS_OK, kEmptyMap); });
+        CHECK(eventually([&] { return in.load(); }));
+        i.c.rstate.push_event(sid, kEmptyMap);
+        CHECK(eventually([&] { return other.calls.front()->release_count.load() == 1; }));
+        std::atomic<bool> over{false};
+        std::thread first([&] {
+            i.route->release();
+            over.store(true);
+        });
+        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        first.join();
+        runtime.join();
+        i.c.close();
+        CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+        CHECK_EQ(i.c.rstate.release_count.load(), 1);
+    }
+}
+
+// Where a thread may be waited for, in something that the release it would wait for has no part in.
+enum class Elsewhere {
+    completion, rc_completion, handler, end_callback, subscription_end,
+    operation, rc_operation, submission, cancellation, dropped_handler, service_thread,
+};
+constexpr const char* kElsewhere[] = {
+    "a completion", "a Runtime Control completion", "an event handler", "an end callback", "a subscription's end",
+    "an operation on a route", "a Runtime Control call", "a submission", "a cancellation", "what a release drops",
+    "the service thread",
+};
+
+struct OnDrop {
+    std::function<void()> fn;
+    ~OnDrop() { fn(); }
+};
+
+// Runs `body` there, with another route of the instance's route set.
+struct RunsElsewhere {
+    InstanceWithRoute& i;
+    MockRouteState other;
+    Result<Route> route = unexpected(Failure(ErrorCode::NotReady));
+    std::optional<PreparedCall> prep;
+    std::optional<Subscription> sub;
+    std::thread runtime;
+
+    explicit RunsElsewhere(InstanceWithRoute& instance) : i(instance) {
+        i.rc.route = &other;
+        route = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        CHECK(route.has_value());
+    }
+    void prepare(bool runtime_control, CompletionCallback done) {
+        auto made = runtime_control ? i.routes.prepare_rc_raw("m", kEmptyMap, std::nullopt, std::move(done))
+                                    : route->prepare_raw("m", kEmptyMap, std::nullopt, std::move(done));
+        CHECK(made.has_value());
+        prep = std::move(*made);
+    }
+    void run(Elsewhere where, std::function<void()> body) {
+        const auto ignore = [](Result<std::vector<std::uint8_t>>) {};
+        switch (where) {
+            case Elsewhere::completion:
+            case Elsewhere::rc_completion: {
+                const bool runtime_control = where == Elsewhere::rc_completion;
+                prepare(runtime_control, [body](Result<std::vector<std::uint8_t>>) { body(); });
+                CHECK(prep->submit().has_value());
+                MockRouteState& calls = runtime_control ? i.rc.calls : other;
+                runtime = std::thread([&calls] { calls.calls.back()->fire_complete(LOGOS_OK, kEmptyMap); });
+                return;
+            }
+            case Elsewhere::handler:
+            case Elsewhere::subscription_end: {
+                const bool ends = where == Elsewhere::subscription_end;
+                if (ends) route->set_on_subscription_end([body](logos_subscription_id_t, ErrorCode) { body(); });
+                auto made = route->subscribe_raw("e", [body](std::vector<std::uint8_t>) { body(); });
+                CHECK(made.has_value());
+                sub = std::move(*made);
+                if (!ends) return other.push_event(sub->id(), kEmptyMap);
+                runtime = std::thread([this, id = sub->id()] { other.fire_sub_end(id, LOGOS_ERR_NOT_AUTHORISED); });
+                return;
+            }
+            case Elsewhere::end_callback:
+                route->set_on_end([body](ErrorCode) { body(); });
+                runtime = std::thread([this] { other.fire_route_end(LOGOS_ERR_TRANSPORT); });
+                return;
+            case Elsewhere::operation:
+                other.on_call = body;
+                runtime = std::thread([this] { (void)route->call_raw("m", kEmptyMap); });
+                return;
+            case Elsewhere::rc_operation:
+                i.rc.on_call = body;
+                runtime = std::thread([this] { (void)i.routes.call_rc_raw("m", kEmptyMap); });
+                return;
+            case Elsewhere::submission:
+            case Elsewhere::cancellation: {
+                prepare(false, ignore);
+                const bool submits = where == Elsewhere::submission;
+                (submits ? other.calls.back()->on_submit : other.calls.back()->on_cancel) = body;
+                runtime = std::thread([this, submits] { submits ? (void)prep->submit() : prep->cancel(); });
+                return;
+            }
+            case Elsewhere::dropped_handler:
+                prepare(false, [held = std::make_shared<OnDrop>(body)](Result<std::vector<std::uint8_t>>) {});
+                runtime = std::thread([this] { prep.reset(); });
+                return;
+            case Elsewhere::service_thread:
+                CHECK(i.c.core->service_thread.post(Closure(body)));
+                return;
+        }
+    }
+};
+
+// [IMPL] The second one returns while the first is in progress: a route's release, a call's, an unsubscription.
+void check_returns_at_once(Elsewhere where) {
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 4; ++kind) {
+            if (kind == 3 && confined) continue;  // there it waits for the module thread, which waits for nobody
+            // Closing the set inside an operation on one of its calls is for that operation to wait for.
+            const bool in_call_operation = where == Elsewhere::submission || where == Elsewhere::cancellation;
+            if (kind == 1 && in_call_operation) continue;
+            InstanceWithRoute i(confined);
+            CHECK(i.route.has_value());
+            RunsElsewhere there(i);
+            HeldHandler h;
+            std::optional<PreparedCall> call;
+            std::optional<Subscription> sub;
+            std::thread runtime;
+            std::thread first;
+            if (kind < 2) {
+                i.c.rstate.on_release = [&] { h.hold(); };
+                first = std::thread([&] { i.route->release(); });
+            } else if (kind == 2) {
+                // Its completion is held on the Runtime's thread, which the module's own may be wanted for.
+                auto made =
+                    i.route->prepare_raw("m", kEmptyMap, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+                CHECK(made.has_value());
+                call = std::move(*made);
+                i.c.rstate.calls.back()->in_complete.store(1);
+                runtime = std::thread([&] {
+                    h.hold();
+                    i.c.rstate.calls.back()->in_complete.store(0);
+                });
+                first = std::thread([&] { call.reset(); });
+                CHECK(eventually([&] { return i.c.rstate.calls.back()->release_count.load() == 1; }));
+            } else {
+                auto made = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { h.hold(); });
+                CHECK(made.has_value());
+                sub = std::move(*made);
+                i.c.rstate.push_event(sub->id(), kEmptyMap);
+                CHECK(eventually([&] { return h.in.load(); }));
+                first = std::thread([&] { i.route->release(); });
+                CHECK(eventually([&] { return i.c.rstate.unsub_count.load() == 1; }));
+            }
+            CHECK(eventually([&] { return h.in.load(); }));
+            std::atomic<int> returned{0};  // 1: before the first one was let go
+            there.run(where, [&] {
+                if (kind == 0 || kind == 2) i.route->release();
+                if (kind == 1) i.routes.close();
+                if (kind == 3 && !sub->unsubscribe()) std::abort();
+                returned.store(h.left.load() ? 2 : 1);
+            });
+            (void)eventually([&] { return returned.load() != 0; });
+            const bool at_once = returned.load() == 1;
+            if (!at_once) std::printf("in %s: %d\n", kElsewhere[static_cast<int>(where)], kind);
+            CHECK(at_once);
+            h.go.store(true);
+            if (!eventually([&] { return returned.load() != 0; })) std::abort();
+            first.join();
+            if (runtime.joinable()) runtime.join();
+            if (there.runtime.joinable()) there.runtime.join();
+            i.c.close();
+            CHECK_EQ(i.c.rstate.release_count.load(), 1);
+            CHECK_EQ(there.other.release_count.load(), 1);
+        }
+    }
+}
+
+TEST(c5_completion_waits_for_no_other_release) { check_returns_at_once(Elsewhere::completion); }
+TEST(c5_rc_completion_waits_for_no_other_release) { check_returns_at_once(Elsewhere::rc_completion); }
+TEST(c5_event_handler_waits_for_no_other_release) { check_returns_at_once(Elsewhere::handler); }
+TEST(c5_end_callback_waits_for_no_other_release) { check_returns_at_once(Elsewhere::end_callback); }
+TEST(c5_subscription_end_waits_for_no_other_release) { check_returns_at_once(Elsewhere::subscription_end); }
+TEST(c5_route_operation_waits_for_no_other_release) { check_returns_at_once(Elsewhere::operation); }
+TEST(c5_rc_operation_waits_for_no_other_release) { check_returns_at_once(Elsewhere::rc_operation); }
+TEST(c5_submission_waits_for_no_other_release) { check_returns_at_once(Elsewhere::submission); }
+TEST(c5_cancellation_waits_for_no_other_release) { check_returns_at_once(Elsewhere::cancellation); }
+TEST(c5_dropped_handler_waits_for_no_other_release) { check_returns_at_once(Elsewhere::dropped_handler); }
+TEST(c5_service_thread_waits_for_no_other_release) { check_returns_at_once(Elsewhere::service_thread); }
+
+// A callback that closes what it belongs to hands that off. A closer on a thread that is in none of those places waits
+// for it all the same.
+TEST(c5_closer_waits_for_a_callback_that_closed_first) {
+    for (const bool confined : {false, true}) {
+        for (const Place place : kPlaces) {
+            for (int pair = 0; pair < 4; ++pair) {
+                const int inner = 1 + pair / 2;  // the route's release, its route set's
+                const int outer = 1 + pair % 2;
+                if (!RunningCallback::closes(place, inner) || !RunningCallback::closes(place, outer)) continue;
+                RunningCallback r(confined, place);
+                HeldHandler h;
+                r.run([&] {
+                    r.close_by(inner);
+                    h.hold();
+                });
+                CHECK(eventually([&] { return h.in.load(); }));
+                std::thread closer = h.closer([&] { r.close_by(outer); });
+                h.end(1, /*polls=*/50);
+                closer.join();
+                if (h.early.load() != 0) std::printf("place %d: %d, then %d\n", static_cast<int>(place), inner, outer);
+                CHECK_EQ(h.early.load(), 0);
+                r.end();
+            }
+        }
+    }
+}
+
+// So does one whose first is a release that the callback handed off, on the service thread: that one waits for no other
+// thread's release of a call on the route.
+TEST(c5_closer_waits_for_a_call_that_the_first_did_not_wait_for) {
+    for (const bool confined : {false, true}) {
+        for (int outer = 1; outer < 3; ++outer) {
+            RunningCallback r(confined, Place::completion);
+            HeldHandler h;
+            r.run([&] {
+                if (!eventually([&] { return r.is_closing(); })) std::abort();
+                r.close_by(1);
+                h.hold();
+            });
+            std::thread call = h.closer([&] { r.close_by(0); });
+            CHECK(eventually([&] { return h.in.load(); }));
+            CHECK(eventually([&] { return r.i.c.rstate.release_count.load() == 1; }));
+            std::thread closer = h.closer([&] { r.close_by(outer); });
+            h.end(2, /*polls=*/50);
+            call.join();
+            closer.join();
+            CHECK_EQ(h.early.load(), 0);
+            r.end();
+        }
     }
 }
 
