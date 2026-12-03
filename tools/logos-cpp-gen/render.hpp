@@ -1663,11 +1663,13 @@ private:
                         ind0 + "    auto cnt = ::logos::sdk::provider::c_in_counted(s." + mname(midx) + ", s." +
                         mname(cidx) + ");\n" + ind0 +
                         "    if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());\n" + ind0 +
-                        "    std::vector<::logos::sdk::cbor::Value> items(*cnt);\n" + ind0 +
-                        "    for (std::size_t i = 0; i < *cnt; ++i) {\n" +
-                        emit_scalar_c_in(di, pn.element, "s." + mname(midx) + "[i]", "items[i]", ind0 + "        ") +
-                        ind0 + "    }\n" + ind0 + "    " + slot_expr +
-                        " = ::logos::sdk::cbor::Value::array(std::move(items));\n" + ind0 + "}\n";
+                        // Filled in place: a refused element's conversion erases the request's tree (`run_c_in`).
+                        "    auto& ldst = " + slot_expr + ";\n" + ind0 +
+                        "    ldst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));\n" +
+                        ind0 + "    for (std::size_t i = 0; i < *cnt; ++i) {\n" +
+                        emit_scalar_c_in(di, pn.element, "s." + mname(midx) + "[i]", "ldst.items()[i]",
+                                         ind0 + "        ") +
+                        ind0 + "    }\n" + ind0 + "}\n";
                     wrap_pc0(body);
                 }
                 return;
@@ -2088,10 +2090,11 @@ private:
             fn += "    const auto& s = *static_cast<const " + def.type_name + "*>(f.src);\n";
             fn += "    auto cnt = ::logos::sdk::provider::c_in_counted(s." + lm->name + ", s." + cntm->name + ");\n";
             fn += "    if (!cnt) return ::logos::sdk::unexpected(std::move(cnt).error());\n";
-            fn += "    std::vector<::logos::sdk::cbor::Value> items(*cnt);\n";
+            // Filled in place: a refused element's conversion erases the request's tree (`run_c_in`).
+            fn += "    *f.dst = ::logos::sdk::cbor::Value::array(std::vector<::logos::sdk::cbor::Value>(*cnt));\n";
             fn += "    for (std::size_t i = 0; i < *cnt; ++i) {\n";
-            fn += emit_scalar_c_in(di, n.element, "s." + lm->name + "[i]", "items[i]", "        ");
-            fn += "    }\n    *f.dst = ::logos::sdk::cbor::Value::array(std::move(items));\n    return false;\n}\n\n";
+            fn += emit_scalar_c_in(di, n.element, "s." + lm->name + "[i]", "f.dst->items()[i]", "        ");
+            fn += "    }\n    return false;\n}\n\n";
             return fn;
         }
         // Bstr / empty tuple struct
@@ -2333,6 +2336,12 @@ private:
         s += "    auto* _logos_ctx = reinterpret_cast<ModuleCtx*>(" + p_mod->name + ");\n";
         s += "    return ::logos::sdk::provider::guarded_report(*_logos_ctx, " + quoted(sc.bare) + ", [&]() -> logos_result_t {\n";
 
+        // [SPEC INTERFACE §1.4.1, G276] A marked side's locals are erased at the end of the entry; an
+        // unmarked method's code says nothing of it.
+        const auto erase_at_end = [&s](const std::string& local, bool marked) {
+            if (marked) s += "        const ::logos::sdk::WipeAtEnd _logos_wipe" + local.substr(6) + "(" + local + ", true);\n";
+        };
+
         // 1. Convert C inputs to CBOR Value
         if (p_req) {
             const CDef* rdef = defs_by_key_.at(m.request);
@@ -2342,13 +2351,16 @@ private:
             s += "        auto _logos_in_val = ::logos::sdk::provider::run_c_in(&" + c_in_fn_name(rdef->type_name) + ", " +
                  p_req->name + ", 0);\n";
             s += "        if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());\n";
+            erase_at_end("_logos_in_val", sc.sensitive_request);
         } else if (!req_members.empty()) {
             s += "        " + req_struct + " _logos_in_args{";
             for (std::size_t i = 0; i < req_members.size(); ++i)
                 s += (i ? ", " : "") + req_members[i]->name;
             s += "};\n";
+            erase_at_end("_logos_in_args", sc.sensitive_request);
             s += "        auto _logos_in_val = ::logos::sdk::provider::run_c_in(&" + req_in_fn + ", &_logos_in_args, 0);\n";
             s += "        if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());\n";
+            erase_at_end("_logos_in_val", sc.sensitive_request);
         } else {
             s += "        ::logos::sdk::Result<::logos::sdk::cbor::Value> _logos_in_val(::logos::sdk::cbor::Value::map({}));\n";
         }
@@ -2363,37 +2375,43 @@ private:
         s += "        }\n";
 
         // 3. Convert to C++ Request & invoke handler
-        s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val);\n";
+        s += "        " + req_t + " _logos_req = ::logos::sdk::from_checked<" + req_t + ">(*_logos_in_val" +
+             (sc.sensitive_request ? ", true" : "") + ");\n";
+        erase_at_end("_logos_req", sc.sensitive_request);
         s += "        _logos_in_val->wipe_tree();\n";
         if (opts_.async_api) {
             s += "        auto _logos_resp = ::logos::sdk::provider::sync_call_async_handler<" + req_t + ", " + resp_t +
                  ">(*_logos_ctx, " + quoted(sc.bare) + ", std::move(_logos_req),\n"
                  "            [](ModuleBase& _logos_m, ::logos::sdk::Invocation _logos_inv, " + req_t +
                  " _logos_r) { return _logos_m." + method_cpp_name(sc.bare) +
-                 "(std::move(_logos_inv), std::move(_logos_r)); });\n";
-        } else if (opts_.confined) {
+                 "(std::move(_logos_inv), std::move(_logos_r)); }" +
+                 (sc.sensitive_request || sc.sensitive_response
+                      ? std::string(", ") + (sc.sensitive_request ? "true" : "false") + ", " +
+                            (sc.sensitive_response ? "true" : "false")
+                      : std::string()) +
+                 ");\n";
+        } else {
             s += "        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<" + req_t + ", " + resp_t +
-                 ">(*_logos_ctx, _logos_req,\n"
+                 ">(*_logos_ctx, " + quoted(sc.bare) + ", _logos_req,\n"
                  "            [&](::logos::sdk::Invocation& _logos_inv, const " + req_t +
                  "& _logos_r) { return _logos_ctx->instance->" + method_cpp_name(sc.bare) +
-                 "(_logos_inv, _logos_r); });\n";
-        } else {
-            s += "        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);\n";
-            s += "        auto _logos_resp = _logos_ctx->instance->" + method_cpp_name(sc.bare) +
-                 "(_logos_inv, _logos_req);\n";
+                 "(_logos_inv, _logos_r); }" + (sc.sensitive_response ? ", true" : "") + ");\n";
         }
+        erase_at_end("_logos_resp", sc.sensitive_response);
         s += "        if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());\n";
 
         // 4. Encode & validate response
         s += "        auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&" +
              tns + "::document, " + std::to_string(resp_ni) + "u}, " + (sc.sensitive_response ? "true" : "false") + ");\n";
         s += "        if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());\n";
+        erase_at_end("_logos_checked", sc.sensitive_response);
 
         // 5. Convert checked CBOR Value into local C outputs via CallArena
         s += "        ::logos::sdk::CallArena _logos_arena;\n";
         if (p_resp) {
             const CDef* rdef = defs_by_key_.at(m.response);
             s += "        " + rdef->type_name + " _logos_local_resp{};\n";
+            erase_at_end("_logos_local_resp", sc.sensitive_response);
             s += "        auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &" + c_out_fn_name(rdef->type_name) +
                  ", *_logos_checked, &_logos_local_resp, 0);\n";
             s += "        _logos_checked->wipe_tree();\n";
@@ -2401,6 +2419,7 @@ private:
             s += "        *" + p_resp->name + " = _logos_local_resp;\n";
         } else if (!resp_members.empty()) {
             s += "        " + resp_struct + " _logos_local_resp{};\n";
+            erase_at_end("_logos_local_resp", sc.sensitive_response);
             s += "        auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &" + resp_out_fn +
                  ", *_logos_checked, &_logos_local_resp, 0);\n";
             s += "        _logos_checked->wipe_tree();\n";
@@ -2480,10 +2499,10 @@ private:
                          "(std::move(inv), std::move(req)); });\n    }\n";
                 } else {
                     s += "        return ::logos::sdk::provider::dispatch_method<" + req_t + ", " + resp_t + ">(\n";
-                    s += "            ctx, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(req_ni) +
-                         "u}, ::logos::sdk::schema::At{&" + tns + "::document, " + std::to_string(resp_ni) + "u}, " +
-                         (m.sensitive_request ? "true" : "false") + ", " + (m.sensitive_response ? "true" : "false") +
-                         ", params,\n";
+                    s += "            ctx, " + quoted(m.bare) + ", ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(req_ni) + "u}, ::logos::sdk::schema::At{&" + tns + "::document, " +
+                         std::to_string(resp_ni) + "u}, " + (m.sensitive_request ? "true" : "false") + ", " +
+                         (m.sensitive_response ? "true" : "false") + ", params,\n";
                     s += "            [&](::logos::sdk::Invocation& inv, const " + req_t + "& req) { return ctx.instance->" +
                          method_cpp_name(m.bare) + "(inv, req); });\n    }\n";
                 }

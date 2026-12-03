@@ -14,6 +14,9 @@
 // - Both walk the value with their work on the heap, as the kit's `DecWork` and `EncWork` (nimrt), so a
 //   value as deep as the depth limit costs no native stack. A container's read converts its scalars in
 //   place and queues the rest; a container's write emits its head and queues its members, last first.
+// - `wipe_typed` erases a marked value (INTERFACE §1.4.1) over the same walk: generated writes name
+//   every member a value has, and in an erasing `EncWork` a coder zeroes its member instead of writing
+//   it. No generated code knows of it.
 #ifndef LOGOS_SDK_CODEC_HPP
 #define LOGOS_SDK_CODEC_HPP
 
@@ -21,7 +24,9 @@
 #include "cbor.hpp"
 #include "config.hpp"
 #include "expected.hpp"
+#include "guard.hpp"
 #include "schema.hpp"
+#include "wipe.hpp"
 
 #include <array>
 #include <cstddef>
@@ -119,6 +124,7 @@ struct EncWork {
     explicit EncWork(std::vector<std::uint8_t>& out) : w(out) {}
     cbor::Writer w;
     std::vector<EncTask> tasks;
+    bool erase = false;  // `wipe_typed`: the members are zeroed, and what `w` gets is thrown away
 };
 
 namespace detail {
@@ -211,6 +217,14 @@ inline void run(EncWork& w) {
     }
 }
 
+// In an erasing walk, zeroes the member and returns true. The walk began from a value that is not const.
+template <class T>
+bool erased(const EncWork& w, const T& x) noexcept {
+    if (!w.erase) return false;
+    wipe(const_cast<T&>(x));
+    return true;
+}
+
 // The value of field `name` in a checked map, or null for an absent optional one.
 inline const cbor::Value* field(const cbor::Value& v, std::string_view name) noexcept {
     for (const cbor::Entry& e : v.entries())
@@ -224,7 +238,9 @@ struct Bool {
     using type = bool;
     static constexpr bool scalar = true;
     static void read(DecWork&, const cbor::Value& v, bool& x) { x = v.as_bool(); }
-    static void write(EncWork& w, const bool& x) { w.w.boolean(x); }
+    static void write(EncWork& w, const bool& x) {
+        if (!erased(w, x)) w.w.boolean(x);
+    }
 };
 
 template <class T>
@@ -233,7 +249,9 @@ struct Uint {
     using type = T;
     static constexpr bool scalar = true;
     static void read(DecWork&, const cbor::Value& v, T& x) { x = static_cast<T>(v.arg()); }
-    static void write(EncWork& w, const T& x) { w.w.uint(static_cast<std::uint64_t>(x)); }
+    static void write(EncWork& w, const T& x) {
+        if (!erased(w, x)) w.w.uint(static_cast<std::uint64_t>(x));
+    }
 };
 
 template <class T>
@@ -249,6 +267,7 @@ struct Int {
             x = static_cast<T>(-1 - static_cast<std::int64_t>(v.arg()));
     }
     static void write(EncWork& w, const T& x) {
+        if (erased(w, x)) return;
         const auto y = static_cast<std::int64_t>(x);
         if (y >= 0)
             w.w.uint(static_cast<std::uint64_t>(y));
@@ -261,14 +280,18 @@ struct Tstr {
     using type = std::string;
     static constexpr bool scalar = true;
     static void read(DecWork&, const cbor::Value& v, std::string& x) { x.assign(v.text_view()); }
-    static void write(EncWork& w, const std::string& x) { w.w.text(x); }
+    static void write(EncWork& w, const std::string& x) {
+        if (!erased(w, x)) w.w.text(x);
+    }
 };
 
 struct Bstr {
     using type = std::vector<std::uint8_t>;
     static constexpr bool scalar = true;
     static void read(DecWork&, const cbor::Value& v, type& x) { x.assign(v.data().begin(), v.data().end()); }
-    static void write(EncWork& w, const type& x) { w.w.bytes(x); }
+    static void write(EncWork& w, const type& x) {
+        if (!erased(w, x)) w.w.bytes(x);
+    }
 };
 
 // An exact-size byte string.
@@ -279,7 +302,9 @@ struct BstrN {
     static void read(DecWork&, const cbor::Value& v, type& x) {
         for (std::size_t i = 0; i < N; ++i) x[i] = v.data()[i];
     }
-    static void write(EncWork& w, const type& x) { w.w.bytes(std::span<const std::uint8_t>(x.data(), N)); }
+    static void write(EncWork& w, const type& x) {
+        if (!erased(w, x)) w.w.bytes(std::span<const std::uint8_t>(x.data(), N));
+    }
 };
 
 struct EmptyTuple {
@@ -310,7 +335,12 @@ struct Ref {
     using type = T;
     static constexpr bool scalar = Codec<T>::scalar;
     static void read(DecWork& w, const cbor::Value& v, T& x) { Codec<T>::read(w, v, x); }
-    static void write(EncWork& w, const T& x) { Codec<T>::write(w, x); }
+    static void write(EncWork& w, const T& x) {
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            if (erased(w, x)) return;
+        }
+        Codec<T>::write(w, x);
+    }
 };
 
 template <class C>
@@ -321,7 +351,10 @@ struct Boxed {
         if (x.valueless_after_move()) x = type();
         C::read(w, v, *x);
     }
-    static void write(EncWork& w, const type& x) { C::write(w, *x); }
+    static void write(EncWork& w, const type& x) {
+        if (w.erase && x.valueless_after_move()) return;
+        C::write(w, *x);
+    }
 };
 
 // [SPEC INTERFACE §5.1] `logos.error_code`, whose C type `logos_error_code_t` the interface listing
@@ -350,13 +383,100 @@ bool validate(const cbor::Value& v, std::vector<cbor::Value>& path, bool marked 
     return schema::validate(schema_of<T>(), v, path, marked);
 }
 
+// [SPEC INTERFACE §1.4.1, G276] Zeroes what `x` holds, a moved-from value's own buffers included, and
+// leaves it empty. For the SDK's copies of a marked method's payloads; what the module copied or was
+// given by value is the module's.
+template <class T>
+void wipe_typed(T& x) noexcept {
+    if constexpr (std::is_trivially_copyable_v<T>) {
+        wipe(x);
+    } else {
+        std::vector<std::uint8_t> out;
+        catch_all([&] {
+            gen::EncWork w(out);
+            w.erase = true;
+            gen::Codec<T>::write(w, x);
+            gen::run(w);
+        });
+        wipe(out);
+    }
+}
+
+inline void wipe_typed(std::vector<std::uint8_t>& x) noexcept { wipe(x); }
+inline void wipe_typed(cbor::Value& x) noexcept { x.wipe_tree(); }
+
+template <class T, class E>
+void wipe_typed(Expected<T, E>& x) noexcept {
+    if (x) wipe_typed(*x);
+}
+
+// `wipe_typed` at the end of a scope, when the method's side is marked.
+template <class T>
+class WipeAtEnd {
+public:
+    WipeAtEnd(T& x, bool marked) noexcept : x_(marked ? &x : nullptr) {}
+    WipeAtEnd(const WipeAtEnd&) = delete;
+    WipeAtEnd& operator=(const WipeAtEnd&) = delete;
+    ~WipeAtEnd() {
+        if (x_ != nullptr) wipe_typed(*x_);
+    }
+
+private:
+    T* x_;
+};
+
+// `wipe_typed` at the end of a scope that does not finish: erases what is built so far when a later part is
+// refused or an allocation throws (INTERFACE §1.4.1, "partial processing on failure"; G276).
+template <class T>
+class EraseUnfinished {
+public:
+    explicit EraseUnfinished(T& x, bool marked = true) noexcept : x_(marked ? &x : nullptr) {}
+    EraseUnfinished(const EraseUnfinished&) = delete;
+    EraseUnfinished& operator=(const EraseUnfinished&) = delete;
+    ~EraseUnfinished() {
+        if (x_ != nullptr) wipe_typed(*x_);
+    }
+    void finished() noexcept { x_ = nullptr; }
+
+private:
+    T* x_;
+};
+
+namespace detail {
+
+template <class T>
+inline constexpr bool wiped_by_element = false;
+template <class T, class A>
+inline constexpr bool wiped_by_element<std::vector<T, A>> = !std::is_trivially_copyable_v<T>;
+template <class T, std::size_t N>
+inline constexpr bool wiped_by_element<std::array<T, N>> = !std::is_trivially_copyable_v<T>;
+
+// Erases what it can of a value whose type the module chose: generated types and those `wipe` knows, also in an
+// `Expected`, an `optional`, a vector or an array. The memory of any other type is its own destructor's.
+template <class T>
+void wipe_any(T& x) noexcept {
+    if constexpr (requires { gen::Codec<T>::scalar; }) {
+        wipe_typed(x);
+    } else if constexpr (requires { x.has_value(); sizeof(*x); }) {
+        if (x.has_value()) wipe_any(*x);
+    } else if constexpr (wiped_by_element<T>) {
+        for (auto& e : x) wipe_any(e);
+    } else if constexpr (!std::is_same_v<T, std::vector<bool>> && requires { wipe(x); }) {
+        wipe(x);
+    }
+}
+
+}  // namespace detail
+
 // Converts a value already checked against `T`'s schema.
 template <class T>
-T from_checked(const cbor::Value& v) {
+T from_checked(const cbor::Value& v, bool marked = false) {
     T x{};
+    EraseUnfinished unfinished(x, marked);
     gen::DecWork w;
     gen::Codec<T>::read(w, v, x);
     gen::run(w);
+    unfinished.finished();
     return x;
 }
 
@@ -372,31 +492,32 @@ Expected<T, CodecError> decode(std::span<const std::uint8_t> data, bool marked =
         e.cbor = v.error();
         return unexpected(std::move(e));
     }
+    const WipeAtEnd wipe_v(*v, marked);
     CodecError e;
-    if (!validate<T>(*v, e.path, marked)) {
-        if (marked) v->wipe_tree();
-        return unexpected(std::move(e));
-    }
-    T x = from_checked<T>(*v);
-    if (marked) v->wipe_tree();
+    if (!validate<T>(*v, e.path, marked)) return unexpected(std::move(e));
+    T x = from_checked<T>(*v, marked);
+    const WipeAtEnd<T> wipe_x(x, marked);  // moved from, but its own buffers may keep bytes
     return x;
 }
 
 // `x` as Logos deterministic CBOR, without the schema check.
 template <class T>
-std::vector<std::uint8_t> encode_unchecked(const T& x) {
+std::vector<std::uint8_t> encode_unchecked(const T& x, bool marked = false) {
     std::vector<std::uint8_t> out;
+    EraseUnfinished unfinished(out, marked);
     gen::EncWork w(out);
     gen::Codec<T>::write(w, x);
     gen::run(w);
+    unfinished.finished();
     return out;
 }
 
 // `x` as Logos deterministic CBOR, checked against `T`'s schema (the kit's `encodeChecked`): a value
 // outside it (a string out of its bounds, invalid UTF-8, a NUL, nesting past the depth limit) fails.
 template <class T>
-Expected<std::vector<std::uint8_t>, CodecError> encode(const T& x) {
-    std::vector<std::uint8_t> out = encode_unchecked(x);
+Expected<std::vector<std::uint8_t>, CodecError> encode(const T& x, bool marked = false) {
+    std::vector<std::uint8_t> out = encode_unchecked(x, marked);
+    EraseUnfinished unfinished(out, marked);
     cbor::DecodeOptions o;
     o.keep_invalid_utf8 = true;
     auto v = cbor::decode(out, o);
@@ -406,7 +527,9 @@ Expected<std::vector<std::uint8_t>, CodecError> encode(const T& x) {
         e.cbor = v.error();
         return unexpected(std::move(e));
     }
-    if (!validate<T>(*v, e.path)) return unexpected(std::move(e));
+    const WipeAtEnd wipe_v(*v, marked);
+    if (!validate<T>(*v, e.path, marked)) return unexpected(std::move(e));
+    unfinished.finished();
     return out;
 }
 

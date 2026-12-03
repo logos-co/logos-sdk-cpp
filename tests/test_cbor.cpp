@@ -5,8 +5,12 @@
 
 #include "check.hpp"
 #include "hex.hpp"
+#include "secret_scan.hpp"
 
+#include <new>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cbor = logos::sdk::cbor;
@@ -198,6 +202,38 @@ TEST(wipe_empties_a_tree) {
     CHECK(v.entries().empty());
     CHECK(v.data().empty());
 }
+
+#if LOGOS_SDK_EXCEPTIONS
+// Each `new` of a decode, of the tree's erasing and of its destructor throws in turn. The last two make a list of
+// the nested values they have still to visit, and reach every one without it.
+TEST(a_nested_tree_is_erased_and_dropped_without_memory) {
+    const std::string secret = secret_scan::long_secret();
+    const std::vector<Value> inner = {Value::text(secret), Value::array({Value::text(secret)})};
+    const std::vector<std::uint8_t> bytes = cbor::encode(
+        Value::array({Value::array(inner), Value::map({{Value::text("k"), Value::array(inner)}}), Value::text(secret)}));
+    for (const bool erase : {true, false}) {
+        bool failed = true;
+        int n = 1;
+        for (; n < 200 && failed; ++n) {
+            secret_scan::start();
+            secret_scan::fail_new(n);
+            bool erased = erase;
+            try {
+                auto v = cbor::decode(bytes);
+                CHECK(v.has_value());
+                if (erase) v->wipe_tree();
+            } catch (const std::bad_alloc&) {
+                erased = true;  // what a decode that throws had built
+            }
+            failed = secret_scan::fail_new(0) == 0;
+            const int left = secret_scan::stop();
+            if (erased) CHECK_EQ(left, 0);
+        }
+        CHECK(!failed);
+        CHECK(n > 10);
+    }
+}
+#endif
 
 TEST(writer_heads) {
     std::vector<std::uint8_t> out;

@@ -22,6 +22,7 @@
 #if LOGOS_SDK_EXCEPTIONS
 #include <exception>
 #endif
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -104,6 +105,14 @@ public:
         std::exception_ptr exception;
 #endif
         std::coroutine_handle<> continuation{};
+        void (*erase)(T&) noexcept = nullptr;
+
+        promise_type() noexcept = default;
+        promise_type(const promise_type&) = delete;
+        promise_type& operator=(const promise_type&) = delete;
+        ~promise_type() {
+            if (erase != nullptr && value.has_value()) erase(*value);
+        }
 
         Task get_return_object() noexcept {
             return Task(std::coroutine_handle<promise_type>::from_promise(*this));
@@ -165,6 +174,17 @@ public:
     };
 
     Awaiter operator co_await() && noexcept { return Awaiter{h_}; }
+
+    // The SDK's own await of a task it keeps, and the value the await moved from: a marked payload's
+    // bytes may be left in it (INTERFACE §1.4.1).
+    Awaiter by_reference() noexcept { return Awaiter{h_}; }
+    T* value() noexcept {
+        return h_ && h_.done() && h_.promise().value.has_value() ? std::addressof(*h_.promise().value) : nullptr;
+    }
+    // Where the SDK does not keep the task: `fn` erases what the value holds when the task goes.
+    void erase_at_end(void (*fn)(T&) noexcept) noexcept {
+        if (h_) h_.promise().erase = fn;
+    }
 
 private:
     std::coroutine_handle<promise_type> h_{};

@@ -13,8 +13,8 @@
 // keeps it and marks it instead, so the validator can refuse it with a path (stepSDK-plan.md §3.2).
 // U+0000 is valid UTF-8 and is kept: the validator refuses it in a `tstr` (INTERFACE l.476).
 //
-// A decode that fails wipes the partial tree it built (G276): nothing above it saw the tree, which
-// may hold payload bytes.
+// A decode that fails, or throws, wipes the partial tree it built (G276): nothing above it saw the
+// tree, which may hold payload bytes.
 //
 // The encoder writes the canonical encoding: shortest heads, definite lengths, map entries in
 // encoded-key order. Generated encoders (C2) write fields in a precomputed order through `Writer`.
@@ -145,6 +145,24 @@ struct Entry {
     Value value;
 };
 
+namespace detail {
+
+// Moves a node with children to `stack`, so that erasing or dropping a tree does not recurse. A node that there is
+// no memory for stays where it is, and the caller goes a level deeper into it.
+inline void keep_for_later(std::vector<Value>& stack, Value& node) noexcept {
+    if (node.items().empty() && node.entries().empty()) return;
+#if LOGOS_SDK_EXCEPTIONS
+    try {
+        stack.push_back(std::move(node));
+    } catch (...) {
+    }
+#else
+    stack.push_back(std::move(node));
+#endif
+}
+
+}  // namespace detail
+
 inline Value::Value(Kind k, std::uint64_t n) : kind_(k), num_(n) {}
 inline Value::Value(const Value&) = default;
 inline Value::Value(Value&&) noexcept = default;
@@ -154,12 +172,11 @@ inline Value::~Value() {
     if (items_.empty() && entries_.empty()) return;
     std::vector<Value> stack;
     auto push_children = [&](Value& node) {
-        for (Value& i : node.items_)
-            if (!i.items_.empty() || !i.entries_.empty()) stack.push_back(std::move(i));
-        node.items_.clear();
+        for (Value& i : node.items_) detail::keep_for_later(stack, i);
+        node.items_.clear();  // one that could not be kept is dropped here, a level deeper
         for (Entry& e : node.entries_) {
-            if (!e.key.items_.empty() || !e.key.entries_.empty()) stack.push_back(std::move(e.key));
-            if (!e.value.items_.empty() || !e.value.entries_.empty()) stack.push_back(std::move(e.value));
+            detail::keep_for_later(stack, e.key);
+            detail::keep_for_later(stack, e.value);
         }
         node.entries_.clear();
     };
@@ -246,31 +263,18 @@ inline void Value::wipe_tree() noexcept {
     num_ = 0;
     if (items_.empty() && entries_.empty()) return;
     std::vector<Value> stack;
+    auto child = [&](Value& c) {
+        detail::keep_for_later(stack, c);
+        c.wipe_tree();  // a leaf, one moved to `stack`, or one there is no memory for
+    };
     auto drain = [&](Value& node) {
         wipe(node.data_);
         node.num_ = 0;
-        for (Value& i : node.items_) {
-            if (i.items_.empty() && i.entries_.empty()) {
-                wipe(i.data_);
-                i.num_ = 0;
-            } else {
-                stack.push_back(std::move(i));
-            }
-        }
+        for (Value& i : node.items_) child(i);
         node.items_.clear();
         for (Entry& e : node.entries_) {
-            if (e.key.items_.empty() && e.key.entries_.empty()) {
-                wipe(e.key.data_);
-                e.key.num_ = 0;
-            } else {
-                stack.push_back(std::move(e.key));
-            }
-            if (e.value.items_.empty() && e.value.entries_.empty()) {
-                wipe(e.value.data_);
-                e.value.num_ = 0;
-            } else {
-                stack.push_back(std::move(e.value));
-            }
+            child(e.key);
+            child(e.value);
         }
         node.entries_.clear();
     };
@@ -455,7 +459,12 @@ struct Decoder {
     Value item;
     bool has_item = false;
 
-    // [G276] What a failed decode leaves: the open containers and the item being attached.
+    Decoder() = default;
+    Decoder(const Decoder&) = delete;
+    Decoder& operator=(const Decoder&) = delete;
+    ~Decoder() { wipe_all(); }
+
+    // [G276] What an unfinished decode leaves: the open containers and the item being attached.
     void wipe_all() noexcept {
         for (Frame& f : stack) {
             wipe(f.node);
@@ -634,9 +643,7 @@ struct Decoder {
 inline Expected<Value, DecodeError> decode(std::span<const std::uint8_t> d, const DecodeOptions& o = {}) {
     if (auto wf = detail::check_well_formed(d, o); !wf) return unexpected(wf.error());
     Decoder dec;
-    auto r = dec.run(d, o);
-    if (!r) dec.wipe_all();
-    return r;
+    return dec.run(d, o);
 }
 
 // The encoder. `Writer` appends canonical heads and items to a byte vector; generated encoders use it
@@ -646,6 +653,7 @@ public:
     explicit Writer(std::vector<std::uint8_t>& out) : out_(out) {}
 
     void head(std::uint8_t major, std::uint64_t n) {
+        room(9);
         const auto m = static_cast<std::uint8_t>(major << 5);
         if (n < 24) {
             out_.push_back(static_cast<std::uint8_t>(m | n));
@@ -665,19 +673,35 @@ public:
     }
     void uint(std::uint64_t n) { head(0, n); }
     void nint(std::uint64_t n) { head(1, n); }  // the value -1 - n
-    void boolean(bool b) { out_.push_back(b ? 0xf5 : 0xf4); }
+    void boolean(bool b) {
+        room(1);
+        out_.push_back(b ? 0xf5 : 0xf4);
+    }
     void bytes(std::span<const std::uint8_t> b) {
         head(2, b.size());
+        room(b.size());
         out_.insert(out_.end(), b.begin(), b.end());
     }
     void text(std::string_view s) {
         head(3, s.size());
+        room(s.size());
         out_.insert(out_.end(), s.begin(), s.end());
     }
     void array(std::uint64_t n) { head(4, n); }
     void map(std::uint64_t n) { head(5, n); }
 
 private:
+    // [SPEC INTERFACE §1.4.1, G276] Grows the output itself and zeroes the block it leaves: the bytes
+    // may be a marked payload's, and the vector's own growth frees them as they are.
+    void room(std::size_t n) {
+        const std::size_t need = out_.size() + n;
+        if (need <= out_.capacity()) return;
+        std::vector<std::uint8_t> bigger;
+        bigger.reserve(need > 2 * out_.capacity() ? need : 2 * out_.capacity());
+        bigger.assign(out_.begin(), out_.end());
+        secure_zero(out_.data(), out_.size());
+        out_.swap(bigger);
+    }
     void be(std::uint64_t n, int bytes) {
         for (int i = bytes - 1; i >= 0; --i) out_.push_back(static_cast<std::uint8_t>(n >> (8 * i)));
     }

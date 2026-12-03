@@ -214,27 +214,27 @@ constexpr uint8_t call_surface_descriptor[2995] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "fetch_readiness") {
         return ::logos::sdk::provider::dispatch_method<::lcn::storage_fetch::Fetch_readiness_request, ::lcn::storage_fetch::Fetch_readiness_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 10u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 11u}, false, false, params,
+            ctx, "fetch_readiness", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 10u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 11u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Fetch_readiness_request& req) { return ctx.instance->fetch_readiness(inv, req); });
     }
     if (bare == "read_object") {
         return ::logos::sdk::provider::dispatch_method<::lcn::storage_fetch::Read_object_request, ::lcn::storage_fetch::Read_object_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 14u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 18u}, false, false, params,
+            ctx, "read_object", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 14u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 18u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Read_object_request& req) { return ctx.instance->read_object(inv, req); });
     }
     if (bare == "set_fault") {
         return ::logos::sdk::provider::dispatch_method<::fetch_fake::Set_fault_request, ::fetch_fake::Set_fault_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 4u}, false, false, params,
+            ctx, "set_fault", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 4u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::fetch_fake::Set_fault_request& req) { return ctx.instance->set_fault(inv, req); });
     }
     if (bare == "set_readiness") {
         return ::logos::sdk::provider::dispatch_method<::fetch_fake::Set_readiness_request, ::fetch_fake::Set_readiness_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 5u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 12u}, false, false, params,
+            ctx, "set_readiness", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 5u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 12u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::fetch_fake::Set_readiness_request& req) { return ctx.instance->set_readiness(inv, req); });
     }
     if (bare == "stat_object") {
         return ::logos::sdk::provider::dispatch_method<::lcn::storage_fetch::Stat_object_request, ::lcn::storage_fetch::Stat_object_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 27u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 29u}, false, false, params,
+            ctx, "stat_object", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 27u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 29u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::lcn::storage_fetch::Stat_object_request& req) { return ctx.instance->stat_object(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -690,8 +690,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_fetch_fake_module_CALL_fetch_fake_Set_f
         }
         ::fetch_fake::Set_fault_request _logos_req = ::logos::sdk::from_checked<::fetch_fake::Set_fault_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->set_fault(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::fetch_fake::Set_fault_request, ::fetch_fake::Set_fault_response>(*_logos_ctx, "set_fault", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::fetch_fake::Set_fault_request& _logos_r) { return _logos_ctx->instance->set_fault(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 4u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -724,8 +724,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_fetch_fake_module_CALL_fetch_fake_Set_r
         }
         ::fetch_fake::Set_readiness_request _logos_req = ::logos::sdk::from_checked<::fetch_fake::Set_readiness_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->set_readiness(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::fetch_fake::Set_readiness_request, ::fetch_fake::Set_readiness_response>(*_logos_ctx, "set_readiness", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::fetch_fake::Set_readiness_request& _logos_r) { return _logos_ctx->instance->set_readiness(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_fetch_fake::document, 12u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -754,8 +754,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_f
         }
         ::lcn::storage_fetch::Fetch_readiness_request _logos_req = ::logos::sdk::from_checked<::lcn::storage_fetch::Fetch_readiness_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->fetch_readiness(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::lcn::storage_fetch::Fetch_readiness_request, ::lcn::storage_fetch::Fetch_readiness_response>(*_logos_ctx, "fetch_readiness", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::lcn::storage_fetch::Fetch_readiness_request& _logos_r) { return _logos_ctx->instance->fetch_readiness(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 11u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -793,8 +793,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_f
         }
         ::lcn::storage_fetch::Read_object_request _logos_req = ::logos::sdk::from_checked<::lcn::storage_fetch::Read_object_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->read_object(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::lcn::storage_fetch::Read_object_request, ::lcn::storage_fetch::Read_object_response>(*_logos_ctx, "read_object", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::lcn::storage_fetch::Read_object_request& _logos_r) { return _logos_ctx->instance->read_object(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 18u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -830,8 +830,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_fetch_fake_module_CALL_lcn_NS_storage_f
         }
         ::lcn::storage_fetch::Stat_object_request _logos_req = ::logos::sdk::from_checked<::lcn::storage_fetch::Stat_object_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->stat_object(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::lcn::storage_fetch::Stat_object_request, ::lcn::storage_fetch::Stat_object_response>(*_logos_ctx, "stat_object", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::lcn::storage_fetch::Stat_object_request& _logos_r) { return _logos_ctx->instance->stat_object(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_lcn_NS_storage_fetch::document, 29u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

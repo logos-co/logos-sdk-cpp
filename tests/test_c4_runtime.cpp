@@ -1,6 +1,7 @@
 // tests/test_c4_runtime.cpp: C4 unit tests (LazyServiceThread, ModuleThread/Poster G440,
 // ConfinedPublisher G337, Task<T>/TaskTracker S9, Lane R4/R5/P9, ReleaseSet S7, prepared report_failure S4/S10).
 #include "check.hpp"
+#include "secret_scan.hpp"
 
 #include <logos/sdk/provider.hpp>
 #include <logos/sdk/runtime.hpp>
@@ -10,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #if LOGOS_SDK_EXCEPTIONS
@@ -339,6 +341,36 @@ struct CountRelease final : ReleaseEntry {
     void release_now() noexcept override { count->fetch_add(1, std::memory_order_relaxed); }
 };
 
+#if LOGOS_SDK_EXCEPTIONS
+// A lane that cannot start one of its workers is not created, and leaves none of the others running.
+TEST(c4_lane_whose_worker_cannot_start_is_refused) {
+    int refused = 0;
+    bool started = false;
+    for (int n = 1; n < 100 && !started; ++n) {  // each allocation of the start fails in turn
+        Lane lane(LaneConfig{.name = "three", .workers = 3}, nullptr, nullptr, nullptr);
+        secret_scan::fail_new(n);
+        started = lane.start();
+        secret_scan::fail_new(0);
+        if (!started) ++refused;
+    }
+    CHECK(started);
+    CHECK(refused > 3);
+}
+
+// Nor does one that cannot be made end the process.
+TEST(c4_lane_without_memory_throws) {
+    bool failed = true;
+    for (int n = 1; n < 20 && failed; ++n) {
+        std::optional<Lane> lane;
+        secret_scan::fail_new(n);
+        const bool made = catch_all([&] { lane.emplace(LaneConfig{}, nullptr, nullptr, nullptr); });
+        failed = secret_scan::fail_new(0) == 0;
+        CHECK(made == !failed);
+    }
+    CHECK(!failed);
+}
+#endif
+
 TEST(c4_release_set_one_releaser_per_entry) {
     ReleaseSet set;
     std::atomic<int> count{0};
@@ -347,6 +379,106 @@ TEST(c4_release_set_one_releaser_per_entry) {
     CHECK(!set.release_one(id));
     set.sweep_all();
     CHECK(count.load() == 1);
+}
+
+struct HookRelease final : ReleaseEntry {
+    std::function<void()> hook;
+    explicit HookRelease(std::function<void()> h) : hook(std::move(h)) {}
+    void release_now() noexcept override { hook(); }
+};
+
+bool soon(const std::function<bool()>& done) {
+    for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return done();
+}
+
+// Gone is released: whoever waits for it returns after the one that took it.
+TEST(c4_release_set_waits_for_a_release_on_another_thread) {
+    for (const bool sweeps : {false, true}) {
+        ReleaseSet set;
+        std::atomic<bool> in{false};
+        std::atomic<bool> go{false};
+        std::atomic<bool> over{false};
+        const auto id = set.insert(std::make_shared<HookRelease>([&] {
+            in.store(true);
+            if (!soon([&] { return go.load(); })) std::abort();
+            over.store(true);
+        }));
+        std::thread first([&] {
+            if (sweeps) return set.sweep_all();
+            (void)set.release_one(id);
+        });
+        CHECK(soon([&] { return in.load(); }));
+        CHECK(!set.release_one(id));
+        CHECK(!over.load());
+        std::atomic<int> early{-1};
+        std::atomic<bool> begun{false};
+        std::thread second([&] {
+            begun.store(true);
+            set.release_and_wait(id);
+            early.store(over.load() ? 0 : 1);
+        });
+        CHECK(soon([&] { return begun.load(); }));
+        for (int i = 0; i < 50 && early.load() == -1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        go.store(true);
+        first.join();
+        second.join();
+        CHECK_EQ(early.load(), 0);
+    }
+}
+
+// The sweep takes one at a time: what the release of one waits for may release the next itself, and wait for nobody.
+TEST(c4_release_set_sweep_leaves_the_next_entry) {
+    ReleaseSet set;
+    std::uint64_t ids[2] = {0, 0};
+    std::atomic<int> released{0};
+    std::atomic<bool> inside{false};
+    for (auto& id : ids) {
+        id = set.insert(std::make_shared<HookRelease>([&] {
+            if (released.fetch_add(1) > 0) return;
+            std::atomic<bool> done{false};
+            std::thread callback([&] {  // whichever of the two it is not
+                for (const auto other : ids) {
+                    if (set.lookup(other) != nullptr) inside.store(set.release_one(other));
+                }
+                done.store(true);
+            });
+            if (!soon([&] { return done.load(); })) std::abort();  // a deadlock
+            callback.join();
+        }));
+    }
+    set.sweep_all();
+    CHECK_EQ(released.load(), 2);
+    CHECK(inside.load());
+}
+
+// Two, or three, that are inside their releases and each want the next one's: somebody goes on.
+TEST(c4_release_set_releases_that_want_each_other_end) {
+    for (int n = 1; n < 4; ++n) {
+        ReleaseSet set;
+        std::vector<std::uint64_t> ids(static_cast<std::size_t>(n), 0);
+        std::atomic<int> in{0};
+        std::atomic<int> out{0};
+        for (int k = 0; k < n; ++k) {
+            ids[static_cast<std::size_t>(k)] = set.insert(std::make_shared<HookRelease>([&, k] {
+                in.fetch_add(1);
+                if (!soon([&] { return in.load() == n; })) std::abort();
+                const auto next = ids[static_cast<std::size_t>((k + 1) % n)];
+                if (set.lookup(next) != nullptr) std::abort();
+                set.release_and_wait(next);
+            }));
+        }
+        std::vector<std::thread> threads;
+        for (const auto id : ids) {
+            threads.emplace_back([&, id] {
+                (void)set.release_one(id);
+                out.fetch_add(1);
+            });
+        }
+        if (!soon([&] { return out.load() == n; })) std::abort();  // a deadlock
+        for (auto& t : threads) t.join();
+        set.sweep_all();
+    }
 }
 
 struct MockPreparedRc {

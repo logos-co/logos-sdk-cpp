@@ -5,6 +5,7 @@
 #include <logos/sdk/failure.hpp>
 #include <logos/sdk/owner.hpp>
 #include <logos/sdk/resume.hpp>
+#include <logos/sdk/runtime.hpp>
 
 #include "check.hpp"
 
@@ -13,9 +14,12 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <stdexcept>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 
 namespace sdk = logos::sdk;
 
@@ -23,9 +27,10 @@ namespace {
 
 void no_release(void*) {}
 
-// Runs `body` in a child; true when the child aborted after writing "logos-sdk-cpp: fatal: <what>".
+// Runs `body` in a child; true when the child aborted after writing "logos-sdk-cpp: fatal: <what>", and
+// nothing with `never` in it.
 template <class F>
-bool dies(F body, const char* what) {
+bool dies(F body, const char* what, const char* never = nullptr) {
     std::fflush(stdout);
     std::fflush(stderr);
     int fds[2];
@@ -47,12 +52,54 @@ bool dies(F body, const char* what) {
     int status = 0;
     waitpid(pid, &status, 0);
     const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-    const bool said = err.find(std::string("logos-sdk-cpp: fatal: ") + what) != std::string::npos;
+    const bool said = err.find(std::string("logos-sdk-cpp: fatal: ") + what) != std::string::npos &&
+                      (never == nullptr || err.find(never) == std::string::npos);
     if (!aborted || !said) std::printf("     child status %d, stderr: %s\n", status, err.c_str());
     return aborted && said;
 }
 
 }  // namespace
+
+#if LOGOS_SDK_EXCEPTIONS
+// [SPEC INTERFACE l.375] An exception that ends the process in guarded code: its text is not written. The
+// probe library has the cases of a library (`tests/probe/host.c`).
+namespace {
+constexpr char kToken[] = "PLANTED-TOKEN";
+
+struct ThrowsWhenDropped {
+    bool armed = true;
+    ThrowsWhenDropped() = default;
+    ThrowsWhenDropped(ThrowsWhenDropped&& o) noexcept : armed(std::exchange(o.armed, false)) {}
+    ~ThrowsWhenDropped() {
+        if (armed) throw_it();
+    }
+    static void throw_token() { throw std::runtime_error(kToken); }
+    static void throw_it() noexcept { throw_token(); }
+    void operator()() const {}
+};
+}  // namespace
+
+TEST(an_exception_that_meets_terminate_is_not_written) {
+    constexpr char kText[] = "std::terminate in guarded code";
+    CHECK(dies([] {
+        (void)sdk::install_terminate_handler(/*stays_loaded=*/true);
+        (void)sdk::catch_all([] { ThrowsWhenDropped::throw_it(); });
+    }, kText, kToken));
+    // An author's closure that is dropped by an SDK thread, outside any call of it.
+    CHECK(dies([] {
+        (void)sdk::install_terminate_handler(/*stays_loaded=*/true);
+        sdk::LazyServiceThread t;
+        (void)t.post(sdk::Closure(ThrowsWhenDropped{}));
+        for (;;) pause();
+    }, kText, kToken));
+    // On any other thread the handler before the SDK's decides.
+    CHECK(dies([] {
+        (void)sdk::install_terminate_handler(/*stays_loaded=*/true);
+        sdk::detail::previous_terminate.store([] { sdk::detail::fatal("the handler before"); });
+        ThrowsWhenDropped::throw_it();
+    }, "the handler before"));
+}
+#endif
 
 TEST(reading_the_side_an_expected_does_not_hold) {
     CHECK(dies([] {

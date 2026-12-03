@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace sdk = logos::sdk;
 
@@ -18,7 +19,16 @@ struct c1probe {
 
 #define C1PROBE_EXPORT extern "C" __attribute__((visibility("default")))
 
-C1PROBE_EXPORT c1probe_t* c1probe_create(void) noexcept { return new (std::nothrow) c1probe; }
+C1PROBE_EXPORT c1probe_t* c1probe_create(void) noexcept {
+    (void)sdk::install_terminate_handler();  // as `_MODULE_init` does
+    return new (std::nothrow) c1probe;
+}
+
+#if LOGOS_SDK_EXCEPTIONS
+// An exception with the host's text that no `catch` can have: `std::terminate`.
+static void throw_text(const std::string& text) { throw std::runtime_error(text); }
+static void throw_past_noexcept(const std::string& text) noexcept { throw_text(text); }
+#endif
 
 C1PROBE_EXPORT void c1probe_destroy(c1probe_t* p) noexcept { delete p; }
 
@@ -48,6 +58,9 @@ C1PROBE_EXPORT logos_result_t c1probe_call(c1probe_t* p, const char* op, const u
         if (o == "nul") return sdk::failure_result(sdk::module_error(std::string("a\0b", 3)));
 #if LOGOS_SDK_EXCEPTIONS
         if (o == "throw") throw std::runtime_error("what() text that must not leave the library");
+        const std::string text(reinterpret_cast<const char*>(params), params_len);
+        if (o == "terminate") throw_past_noexcept(text);
+        if (o == "terminate_own_thread") std::thread([text] { throw_past_noexcept(text); }).join();
 #endif
         return sdk::failure_result(sdk::Failure(sdk::ErrorCode::MethodNotFound, "no such op"));
     });

@@ -1351,142 +1351,142 @@ constexpr uint8_t call_surface_descriptor[21192] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "apply_configuration") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Apply_configuration_request, ::logos::runtime_control::Apply_configuration_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 2u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 5u}, false, false, params,
+            ctx, "apply_configuration", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 2u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 5u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Apply_configuration_request& req) { return ctx.instance->apply_configuration(inv, req); });
     }
     if (bare == "close_route") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Close_route_request, ::logos::runtime_control::Close_route_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 12u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 15u}, false, false, params,
+            ctx, "close_route", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 12u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 15u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Close_route_request& req) { return ctx.instance->close_route(inv, req); });
     }
     if (bare == "create_module") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Create_module_request, ::logos::runtime_control::Create_module_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 21u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 24u}, false, false, params,
+            ctx, "create_module", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 21u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 24u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Create_module_request& req) { return ctx.instance->create_module(inv, req); });
     }
     if (bare == "describe_provider") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Describe_provider_request, ::logos::runtime_control::Describe_provider_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 32u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 34u}, false, false, params,
+            ctx, "describe_provider", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 32u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 34u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Describe_provider_request& req) { return ctx.instance->describe_provider(inv, req); });
     }
     if (bare == "establish_route") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Establish_route_request, ::logos::runtime_control::Establish_route_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 44u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 50u}, false, false, params,
+            ctx, "establish_route", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 44u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 50u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Establish_route_request& req) { return ctx.instance->establish_route(inv, req); });
     }
     if (bare == "get_configuration") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_configuration_request, ::logos::runtime_control::Get_configuration_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 88u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 90u}, false, false, params,
+            ctx, "get_configuration", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 88u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 90u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_request& req) { return ctx.instance->get_configuration(inv, req); });
     }
     if (bare == "get_configuration_schema") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_configuration_schema_request, ::logos::runtime_control::Get_configuration_schema_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 93u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 95u}, false, false, params,
+            ctx, "get_configuration_schema", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 93u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 95u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_schema_request& req) { return ctx.instance->get_configuration_schema(inv, req); });
     }
     if (bare == "get_configuration_summary") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_configuration_summary_request, ::logos::runtime_control::Get_configuration_summary_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 99u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 101u}, false, false, params,
+            ctx, "get_configuration_summary", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 99u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 101u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_configuration_summary_request& req) { return ctx.instance->get_configuration_summary(inv, req); });
     }
     if (bare == "get_execution_permissions") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_execution_permissions_request, ::logos::runtime_control::Get_execution_permissions_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 104u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105u}, false, false, params,
+            ctx, "get_execution_permissions", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 104u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_execution_permissions_request& req) { return ctx.instance->get_execution_permissions(inv, req); });
     }
     if (bare == "get_execution_summary") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_execution_summary_request, ::logos::runtime_control::Get_execution_summary_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 112u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 114u}, false, false, params,
+            ctx, "get_execution_summary", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 112u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 114u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_execution_summary_request& req) { return ctx.instance->get_execution_summary(inv, req); });
     }
     if (bare == "get_permission_settings") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_permission_settings_request, ::logos::runtime_control::Get_permission_settings_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 124u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 126u}, false, false, params,
+            ctx, "get_permission_settings", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 124u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 126u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_permission_settings_request& req) { return ctx.instance->get_permission_settings(inv, req); });
     }
     if (bare == "get_readiness") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_readiness_request, ::logos::runtime_control::Get_readiness_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 129u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 133u}, false, false, params,
+            ctx, "get_readiness", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 129u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 133u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_readiness_request& req) { return ctx.instance->get_readiness(inv, req); });
     }
     if (bare == "get_self") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Get_self_request, ::logos::runtime_control::Get_self_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 141u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142u}, false, false, params,
+            ctx, "get_self", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 141u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Get_self_request& req) { return ctx.instance->get_self(inv, req); });
     }
     if (bare == "list_modules") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::List_modules_request, ::logos::runtime_control::List_modules_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 164u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 169u}, false, false, params,
+            ctx, "list_modules", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 164u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 169u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_modules_request& req) { return ctx.instance->list_modules(inv, req); });
     }
     if (bare == "list_provider_exports") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::List_provider_exports_request, ::logos::runtime_control::List_provider_exports_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 173u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 178u}, false, false, params,
+            ctx, "list_provider_exports", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 173u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 178u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_provider_exports_request& req) { return ctx.instance->list_provider_exports(inv, req); });
     }
     if (bare == "list_remote_listeners") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::List_remote_listeners_request, ::logos::runtime_control::List_remote_listeners_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 182u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 185u}, false, false, params,
+            ctx, "list_remote_listeners", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 182u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 185u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_remote_listeners_request& req) { return ctx.instance->list_remote_listeners(inv, req); });
     }
     if (bare == "list_routes") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::List_routes_request, ::logos::runtime_control::List_routes_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 189u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 194u}, false, false, params,
+            ctx, "list_routes", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 189u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 194u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::List_routes_request& req) { return ctx.instance->list_routes(inv, req); });
     }
     if (bare == "recover_module") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Recover_module_request, ::logos::runtime_control::Recover_module_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 258u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 262u}, false, false, params,
+            ctx, "recover_module", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 258u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 262u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Recover_module_request& req) { return ctx.instance->recover_module(inv, req); });
     }
     if (bare == "renew_route") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Renew_route_request, ::logos::runtime_control::Renew_route_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 280u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 283u}, false, false, params,
+            ctx, "renew_route", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 280u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 283u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Renew_route_request& req) { return ctx.instance->renew_route(inv, req); });
     }
     if (bare == "report_failure") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Report_failure_request, ::logos::runtime_control::Report_failure_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 285u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 287u}, false, false, params,
+            ctx, "report_failure", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 285u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 287u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Report_failure_request& req) { return ctx.instance->report_failure(inv, req); });
     }
     if (bare == "retire_module") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Retire_module_request, ::logos::runtime_control::Retire_module_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 288u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 291u}, false, false, params,
+            ctx, "retire_module", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 288u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 291u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Retire_module_request& req) { return ctx.instance->retire_module(inv, req); });
     }
     if (bare == "set_provider_export") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Set_provider_export_request, ::logos::runtime_control::Set_provider_export_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 342u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 344u}, false, false, params,
+            ctx, "set_provider_export", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 342u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 344u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Set_provider_export_request& req) { return ctx.instance->set_provider_export(inv, req); });
     }
     if (bare == "set_remote_listener") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Set_remote_listener_request, ::logos::runtime_control::Set_remote_listener_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 346u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 348u}, false, false, params,
+            ctx, "set_remote_listener", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 346u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 348u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Set_remote_listener_request& req) { return ctx.instance->set_remote_listener(inv, req); });
     }
     if (bare == "shutdown_runtime") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Shutdown_runtime_request, ::logos::runtime_control::Shutdown_runtime_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 350u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351u}, false, false, params,
+            ctx, "shutdown_runtime", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 350u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Shutdown_runtime_request& req) { return ctx.instance->shutdown_runtime(inv, req); });
     }
     if (bare == "start_module") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Start_module_request, ::logos::runtime_control::Start_module_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 352u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 357u}, false, false, params,
+            ctx, "start_module", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 352u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 357u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Start_module_request& req) { return ctx.instance->start_module(inv, req); });
     }
     if (bare == "stop_module") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Stop_module_request, ::logos::runtime_control::Stop_module_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 371u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 376u}, false, false, params,
+            ctx, "stop_module", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 371u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 376u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Stop_module_request& req) { return ctx.instance->stop_module(inv, req); });
     }
     if (bare == "update_configuration") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Update_configuration_request, ::logos::runtime_control::Update_configuration_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 394u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 406u}, false, false, params,
+            ctx, "update_configuration", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 394u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 406u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Update_configuration_request& req) { return ctx.instance->update_configuration(inv, req); });
     }
     if (bare == "update_permission_settings") {
         return ::logos::sdk::provider::dispatch_method<::logos::runtime_control::Update_permission_settings_request, ::logos::runtime_control::Update_permission_settings_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 413u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 418u}, false, false, params,
+            ctx, "update_permission_settings", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 413u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 418u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::logos::runtime_control::Update_permission_settings_request& req) { return ctx.instance->update_permission_settings(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -5761,8 +5761,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Apply_configuration_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Apply_configuration_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->apply_configuration(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Apply_configuration_request, ::logos::runtime_control::Apply_configuration_response>(*_logos_ctx, "apply_configuration", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Apply_configuration_request& _logos_r) { return _logos_ctx->instance->apply_configuration(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 5u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -5801,8 +5801,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Close_route_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Close_route_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->close_route(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Close_route_request, ::logos::runtime_control::Close_route_response>(*_logos_ctx, "close_route", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Close_route_request& _logos_r) { return _logos_ctx->instance->close_route(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 15u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -5840,8 +5840,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Create_module_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Create_module_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->create_module(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Create_module_request, ::logos::runtime_control::Create_module_response>(*_logos_ctx, "create_module", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Create_module_request& _logos_r) { return _logos_ctx->instance->create_module(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 24u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -5879,8 +5879,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Describe_provider_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Describe_provider_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->describe_provider(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Describe_provider_request, ::logos::runtime_control::Describe_provider_response>(*_logos_ctx, "describe_provider", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Describe_provider_request& _logos_r) { return _logos_ctx->instance->describe_provider(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 34u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -5927,8 +5927,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Establish_route_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Establish_route_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->establish_route(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Establish_route_request, ::logos::runtime_control::Establish_route_response>(*_logos_ctx, "establish_route", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Establish_route_request& _logos_r) { return _logos_ctx->instance->establish_route(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 50u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -5969,8 +5969,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_configuration_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_configuration_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_configuration(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_configuration_request, ::logos::runtime_control::Get_configuration_response>(*_logos_ctx, "get_configuration", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_configuration_request& _logos_r) { return _logos_ctx->instance->get_configuration(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 90u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6009,8 +6009,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_configuration_schema_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_configuration_schema_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_configuration_schema(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_configuration_schema_request, ::logos::runtime_control::Get_configuration_schema_response>(*_logos_ctx, "get_configuration_schema", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_configuration_schema_request& _logos_r) { return _logos_ctx->instance->get_configuration_schema(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 95u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6049,8 +6049,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_configuration_summary_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_configuration_summary_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_configuration_summary(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_configuration_summary_request, ::logos::runtime_control::Get_configuration_summary_response>(*_logos_ctx, "get_configuration_summary", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_configuration_summary_request& _logos_r) { return _logos_ctx->instance->get_configuration_summary(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 101u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6084,8 +6084,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_execution_permissions_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_execution_permissions_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_execution_permissions(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_execution_permissions_request, ::logos::runtime_control::Get_execution_permissions_response>(*_logos_ctx, "get_execution_permissions", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_execution_permissions_request& _logos_r) { return _logos_ctx->instance->get_execution_permissions(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6128,8 +6128,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_execution_summary_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_execution_summary_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_execution_summary(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_execution_summary_request, ::logos::runtime_control::Get_execution_summary_response>(*_logos_ctx, "get_execution_summary", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_execution_summary_request& _logos_r) { return _logos_ctx->instance->get_execution_summary(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 114u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6173,8 +6173,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_permission_settings_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_permission_settings_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_permission_settings(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_permission_settings_request, ::logos::runtime_control::Get_permission_settings_response>(*_logos_ctx, "get_permission_settings", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_permission_settings_request& _logos_r) { return _logos_ctx->instance->get_permission_settings(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 126u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6226,8 +6226,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_readiness_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_readiness_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_readiness(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_readiness_request, ::logos::runtime_control::Get_readiness_response>(*_logos_ctx, "get_readiness", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_readiness_request& _logos_r) { return _logos_ctx->instance->get_readiness(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 133u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6271,8 +6271,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Get_self_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Get_self_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->get_self(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Get_self_request, ::logos::runtime_control::Get_self_response>(*_logos_ctx, "get_self", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Get_self_request& _logos_r) { return _logos_ctx->instance->get_self(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6318,8 +6318,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::List_modules_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::List_modules_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->list_modules(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::List_modules_request, ::logos::runtime_control::List_modules_response>(*_logos_ctx, "list_modules", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::List_modules_request& _logos_r) { return _logos_ctx->instance->list_modules(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 169u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6368,8 +6368,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::List_provider_exports_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::List_provider_exports_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->list_provider_exports(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::List_provider_exports_request, ::logos::runtime_control::List_provider_exports_response>(*_logos_ctx, "list_provider_exports", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::List_provider_exports_request& _logos_r) { return _logos_ctx->instance->list_provider_exports(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 178u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6414,8 +6414,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::List_remote_listeners_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::List_remote_listeners_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->list_remote_listeners(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::List_remote_listeners_request, ::logos::runtime_control::List_remote_listeners_response>(*_logos_ctx, "list_remote_listeners", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::List_remote_listeners_request& _logos_r) { return _logos_ctx->instance->list_remote_listeners(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 185u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6464,8 +6464,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::List_routes_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::List_routes_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->list_routes(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::List_routes_request, ::logos::runtime_control::List_routes_response>(*_logos_ctx, "list_routes", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::List_routes_request& _logos_r) { return _logos_ctx->instance->list_routes(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 194u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6506,8 +6506,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Recover_module_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Recover_module_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->recover_module(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Recover_module_request, ::logos::runtime_control::Recover_module_response>(*_logos_ctx, "recover_module", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Recover_module_request& _logos_r) { return _logos_ctx->instance->recover_module(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 262u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6544,8 +6544,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Renew_route_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Renew_route_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->renew_route(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Renew_route_request, ::logos::runtime_control::Renew_route_response>(*_logos_ctx, "renew_route", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Renew_route_request& _logos_r) { return _logos_ctx->instance->renew_route(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 283u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6581,8 +6581,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Report_failure_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Report_failure_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->report_failure(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Report_failure_request, ::logos::runtime_control::Report_failure_response>(*_logos_ctx, "report_failure", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Report_failure_request& _logos_r) { return _logos_ctx->instance->report_failure(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 287u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6615,8 +6615,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Retire_module_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Retire_module_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->retire_module(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Retire_module_request, ::logos::runtime_control::Retire_module_response>(*_logos_ctx, "retire_module", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Retire_module_request& _logos_r) { return _logos_ctx->instance->retire_module(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 291u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6652,8 +6652,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Set_provider_export_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Set_provider_export_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->set_provider_export(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Set_provider_export_request, ::logos::runtime_control::Set_provider_export_response>(*_logos_ctx, "set_provider_export", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Set_provider_export_request& _logos_r) { return _logos_ctx->instance->set_provider_export(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 344u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6689,8 +6689,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Set_remote_listener_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Set_remote_listener_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->set_remote_listener(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Set_remote_listener_request, ::logos::runtime_control::Set_remote_listener_response>(*_logos_ctx, "set_remote_listener", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Set_remote_listener_request& _logos_r) { return _logos_ctx->instance->set_remote_listener(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 348u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6722,8 +6722,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Shutdown_runtime_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Shutdown_runtime_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->shutdown_runtime(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Shutdown_runtime_request, ::logos::runtime_control::Shutdown_runtime_response>(*_logos_ctx, "shutdown_runtime", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Shutdown_runtime_request& _logos_r) { return _logos_ctx->instance->shutdown_runtime(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6761,8 +6761,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Start_module_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Start_module_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->start_module(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Start_module_request, ::logos::runtime_control::Start_module_response>(*_logos_ctx, "start_module", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Start_module_request& _logos_r) { return _logos_ctx->instance->start_module(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 357u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6804,8 +6804,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Stop_module_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Stop_module_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->stop_module(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Stop_module_request, ::logos::runtime_control::Stop_module_response>(*_logos_ctx, "stop_module", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Stop_module_request& _logos_r) { return _logos_ctx->instance->stop_module(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 376u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6842,8 +6842,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Update_configuration_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Update_configuration_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->update_configuration(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Update_configuration_request, ::logos::runtime_control::Update_configuration_response>(*_logos_ctx, "update_configuration", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Update_configuration_request& _logos_r) { return _logos_ctx->instance->update_configuration(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 406u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -6882,8 +6882,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_logos_runtime_control_CALL_logos_NS_run
         }
         ::logos::runtime_control::Update_permission_settings_request _logos_req = ::logos::sdk::from_checked<::logos::runtime_control::Update_permission_settings_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->update_permission_settings(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::logos::runtime_control::Update_permission_settings_request, ::logos::runtime_control::Update_permission_settings_response>(*_logos_ctx, "update_permission_settings", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::logos::runtime_control::Update_permission_settings_request& _logos_r) { return _logos_ctx->instance->update_permission_settings(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 418u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

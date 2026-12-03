@@ -93,8 +93,11 @@ artifacts, and `logos-module-check` does not run on them.
   purely synchronous provider spawns zero SDK threads.
 
 ### Confined Mode (`--confined --async-api`)
-- Each instance owns one **module thread** (`ModuleThreadState`). Your module is created, invoked,
-  and destroyed exclusively on that thread, so module state need not be thread-safe.
+- Each instance owns one **module thread** (`ModuleThreadState`). Your module is created and invoked on
+  that thread only, so module state need not be thread-safe.
+- `destroy()` is the last of your code on the module thread. Your class's destructor, coroutine frames still
+  suspended and closures still queued are destroyed later, on the thread that called `_MODULE_destroy`:
+  release what is bound to the module thread in `destroy()`.
 - Use `services.poster()` (copyable, thread-safe) to post work back from external threads. Posts
   after destroy are refused and closures are dropped on the posting thread (G440).
 - **G337 Publish Departure:** `services.publish(...)` enqueues onto a dedicated confined publisher
@@ -112,14 +115,40 @@ artifacts, and `logos-module-check` does not run on them.
 - **Serial executor warning:** In confined mode (and on the shared-mode service thread), coroutine
   continuations run serially on one thread. Never block inside a coroutine with mutex waits, file
   I/O, or CPU-heavy loops — offload blocking work to a **blocking lane**.
+- **Frames of your own coroutine types:** destroy one that is suspended on an SDK awaitable or on `run_on_lane` only on
+  the thread that would resume it, or in your module object's destructor, when that thread has ended. Nothing resumes
+  it afterwards, and a lane job that still runs keeps what it captured. On any other thread it races with the resume.
+- **Re-entry on that thread (INTERFACE l.1924-1928, G335):** a synchronous entry that arrives on the
+  serial thread itself, for example from a direct subscriber, runs its coroutine to the end there. Other
+  posted work runs meanwhile, so state may change across a call that can re-enter your module.
 - **No capturing coroutine lambdas (CP.51):** Always write free or member coroutine functions taking
   state by value; lambda captures are destroyed before the coroutine's first suspension point resumes.
 
+### Cancel Closures (`inv.on_cancel`)
+- The closure runs once, on any thread: the one that cancels, the one that calls `_MODULE_destroy`, or at once
+  where it is registered when the call is cancelled already.
+- It must not wait (IF l.2111), and must tolerate that its operation is gone (IF l.2107-2108). Nothing
+  deregisters it, so it can run after its handler has returned: it owns what it captures. One that never runs
+  is destroyed on the thread that drops the call's state last.
+- The Runtime's cancel of a synchronous entry runs no closure registered before it. There, also when an async
+  handler serves the entry, only polling `inv.is_cancelled()` sees that cancel.
+- What it throws fails its call and the instance (§5).
+- It may run on a failed instance, so let it only wake something. When a confined instance fails, the
+  closures of the calls that still wait run once, on the thread that recorded the failure, or at once when
+  registered later. They are the one exception to "none of your code begins" (§5), and what they throw there
+  changes nothing more. Such a call reads as cancelled by the Runtime (`is_runtime_cancelled()`): there is no
+  third reason.
+
 ### Blocking Lanes
 Create named worker pools with `services.add_lane(LaneConfig{...})`:
+- `add_lane` gives null when a worker cannot start, and after destroy has closed the lanes: check it.
 - Configure `workers`, `queue_bound`, `full_policy` (`FullQueuePolicy::Wait` or `Refuse`), and
   `destroy_policy` (`DestroyPolicy::Join` by default, or `Detach` only as a declared exception under
   process isolation).
+- A `Detach` job that outlives destroy is cut off: its invocation is answered, and `publish`, Runtime
+  Control, the context and `add_lane` answer `NOT_READY` or nothing. Destroy waits for a use of those, and for
+  a release of a route, subscription or call, that has already begun. The job must not touch the module
+  object, which is gone.
 - Periodically check `inv.is_cancelled()` in long-running jobs so drains finish cleanly.
 - Queued jobs cancelled before pickup are removed and answered `CANCELLED`.
 
@@ -130,15 +159,31 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   instance:
   1. The failing call returns `MODULE_ERROR`.
   2. The instance transitions to the **failed** state (all subsequent calls return `MODULE_ERROR`,
-     queued lane jobs drain as `MODULE_ERROR`, running lane results are replaced with `MODULE_ERROR`,
-     and non-system module-thread posts are dropped).
+     queued lane jobs drain as `MODULE_ERROR`, and non-system module-thread posts are dropped). What a
+     handler or a lane job that still runs gives, an error of its own included, is replaced with
+     `MODULE_ERROR`; a call whose own code threw names its method. None of your code begins: no async handler, spawned
+     task, event handler, end callback or completion callback whose start was still to come (plan §3.4,
+     G612). The SDK still makes its own part of each, and a `co_await`ed call is answered `MODULE_ERROR`.
+     So do not block a thread until an `on_done` callback has run: `co_await` the call, or make a blocking
+     one on a lane. A handler suspended at a `co_await` is not resumed in confined mode, and its call is
+     answered. In shared mode it still resumes on the service thread, so what follows the `co_await` runs on
+     a failed instance. Code after a `co_await` may never run, in either mode and without any failure (destroy
+     ends a suspended handler there), so put no duty after it that a destructor cannot do.
   3. The SDK submits one prepared `report_failure` call to Runtime Control with fixed text
      `"panic in \`<method>\`"` — never the `what()` message (preventing sensitive data leaks).
+- **`std::terminate`** (an exception that meets a `noexcept`, one thrown while another unwinds) ends the
+  process. In code the SDK runs, its handler writes fixed text in place of the exception's `what()` (IF
+  l.375). It leaves every other thread to the handler that was there before, so on a thread you start
+  yourself, catch everything: what escapes there is written to standard error, `what()` included.
+  The handler pins the library, so `dlclose` does not unmap it.
 - **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under
   `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
   aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code
   or abort-on-failure should run under `hosted_dynamic` (`placement = "process"`).
-- Marked sensitive fields should be wrapped in `Sensitive<T>` (or wiped via `wipe(...)`).
+- The SDK erases its own copies of a marked method's request and response (IF §1.4.1), also when an
+  allocation fails on the way, and what it held of any `run_on_lane` result, marked or not. What the module
+  copied, or was given by value (an async handler's request, a completion's result), is the module's to
+  erase: call `wipe_typed(value)` on it, or keep it in a `Sensitive<T>`.
 
 ## 6. Unified 5-Step Destroy Order (Fable S6 / S9)
 
@@ -149,20 +194,87 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 3. Close all blocking lanes (queued jobs answered `NOT_READY`, running workers joined/detached),
    then wait up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
 4. Sweep remaining entries in `ReleaseSet` in strict phase order (prepared calls -> subscriptions ->
-   routes), drain and join the confined publisher thread (G337/destroy_order), close and join the
+   routes) and wait for the releases that other threads have begun (a `Detach` job may be inside one),
+   drain and join the confined publisher thread (G337/destroy_order), close and join the
    module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all remaining suspended
    coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
 5. Destroy the author's module object (`instance.reset()`).
+
+A `_MODULE_init` that fails gives the host nothing to destroy, so it makes steps 3 to 5 itself before it
+returns (IF l.1606-1607): the routes, subscriptions and calls that `create` opened are released, and the
+SDK's threads are joined. `destroy()` is not called.
 
 ## 7. Consumers (`RouteSet` & Typed Clients)
 
 - Construct a `RouteSet` via `RouteSet::create(init.services)`.
 - Open routes with `set.open_route(req, on_route_end)` and wrap each `Route` in the generated
   `::logos::client::<Module>Client(route)`.
-- Every `Subscription` enforces G339's **1024-event** delivery bound on a dedicated delivery worker:
-  exceeding 1024 queued events drains already-queued events, unsubscribes, and fires
-  `on_end(ErrorCode::Module)`. Self-unsubscribing inside an event handler is safe and avoids
-  self-join deadlock.
+- Every `Subscription` enforces G339's **1024-event** delivery bound: exceeding 1024 queued events drains
+  already-queued events, unsubscribes, and fires `on_end(ErrorCode::Module)`. An event that there is no
+  memory for, or that has no bytes, ends it in the same way.
+- A typed subscription (`subscribe<Ev>`, or a generated client's) also ends when an event does not decode as
+  `Ev`: the helper cannot deliver it, and skips none (IF l.1472). It is unsubscribed, `on_end(ErrorCode::Module)`
+  runs once, and the events queued behind it are dropped, not drained. One line on standard error names the
+  event. The usual cause is an event name paired with another event's type, so do not subscribe again without
+  a change. A raw subscription gets the bytes as they are.
+- `unsubscribe()` that answers OK discards what is still queued, and nothing reaches the handler after it. One that
+  fails changes nothing: the `Subscription` is still yours, events go on reaching the handler, and you can ask again.
+  (The binding keeps that subscription too, IF l.1422, l.1428. That the SDK does is its own promise.) One runs at a
+  time: a second `unsubscribe()` of the same subscription meanwhile, also on another thread, answers `NOT_READY` and
+  changes nothing. One after a success answers OK. An event that cannot be queued while an `unsubscribe()` runs still
+  ends the subscription with `MODULE_ERROR` once that one has failed (G339).
+- That OK comes after the handler that runs has returned (IF l.1416-1419), so you can free what it uses. It does so
+  when another thread releases the route, closes the route set or destroys the instance meanwhile, and these wait for
+  the handler too, whichever comes first. A thread that is itself in a handler or an end callback of that route does
+  not wait. In shared mode the places below do not wait either for an end that another thread began, once that one
+  has taken the subscription's worker to join it. Until then, and in confined mode, they wait as the first one does. A
+  handler that ended its own subscription is still in its last frame. Another thread that then calls `unsubscribe()`,
+  drops the `Subscription` or releases the route waits for it.
+- A release ends a subscription whatever the binding answers: dropping the `Subscription`, its route's release,
+  `RouteSet::close()` and destroy. So does an end that the SDK makes itself (the bound, an event that does not
+  decode). If the binding refused to unsubscribe for that end, a later `unsubscribe()` asks it again.
+- Self-unsubscribing inside an event handler is safe and avoids self-join deadlock. Another subscription of the
+  same route is not the handler's to end (IF l.1937-1940): `unsubscribe()` answers `NOT_READY` and leaves it as
+  it was, and a `Subscription` dropped there is ended later, on the service thread.
+- A completion or event callback that there is no memory for is refused: `prepare_*`, `call_*_async` and
+  `subscribe` answer `MODULE_ERROR`, and make no call or subscription.
+- In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
+  on the Runtime's thread. In confined mode event handlers, end reports and completions all run on the
+  module thread. One that still waits there when its subscription, call or route is released never runs.
+- A `co_await`ed call is answered also when its route's release, `RouteSet::close()` or another holder of the
+  `AsyncCall` releases it: `CANCELLED` if it was submitted (IF l.2041), else `NOT_READY`. At destroy the handler
+  may not run on to see it (§5).
+- The operations on one `Route` (and its copies) run one at a time, its release included (IF l.1934): a
+  blocking call holds the route until it returns. Use another route for calls that must run at once. In
+  one of the route's end callbacks, and inside an operation on it (a blocking call that enters your module again on
+  its thread), calls are refused `NOT_READY`, and `release()` and `unsubscribe()` are done later on the service
+  thread. That `unsubscribe()` answers OK before the binding is asked (G339). If it fails then, nobody is told: the
+  handler hears nothing more, and the subscription stays at the binding until the route's release, which asks again.
+- **When your release or close returns, the handlers and completions of what it ends have returned** (IF l.1434,
+  l.1483-1484, l.2041, l.2045), and the operation in progress is over, so you can free what they use. That is so for
+  `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of a handle's scope, and
+  destroy, also when another thread's came first, or one that a callback handed off. The exceptions:
+  - In a callback or an operation of what it ends, it does not wait, and what it ends there goes later, on the service
+    thread.
+  - In some places it does not wait for a release on another thread, because that one may be waiting for it [IMPL]: in
+    any completion, event handler or end callback, on the service thread, which resumes a shared instance's coroutines,
+    and in an operation that re-entered your module. The last one is a method or handler of your module that runs
+    nested in your module's own synchronous call, on the same thread. Its author cannot see that it does.
+  - Nor does it where a release drops a handler: the destructor of what the handler captured runs inside that release.
+- What you end first you wait for in those places too. So end nothing in a callback that has a handler or completion
+  waiting for that callback: in a call's completion, not the subscription whose handler drops that call.
+- So make none of them while you hold a lock that one of those handlers or completions takes (IF l.1485, l.2043), and
+  none inside a provider handler on another thread that a synchronous call on one of the set's routes waits for. Each
+  of the two waits for the other for ever. A handler that such a call runs on its own thread (IF l.1924-1928) does not
+  wait: what uses the route is done on the service thread, after the call.
+- And let no handler or completion wait for something that only the service thread runs, such as a release made later
+  or, in shared mode, a coroutine's resume. That thread may be waiting for the handler, in a release of its own.
+- A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
+  route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
+  service thread.
+- **Keep a submitted `PreparedCall` until its completion ran,** or until the instance is destroyed. Releasing or
+  destroying it earlier cancels the call (IF l.2041), and one that is submitted and dropped at once may never
+  reach its provider. An `AsyncCall` dropped before it was awaited to the end cancels its call too.
 - `PreparedCall` and `AsyncCall<Resp>` enforce all four INTERFACE §2.9.1 release cases (Case 1
   completion-thread release hand-off, Case 2 wipe on discard, Case 3 phased sweep at destroy step 4,
   Case 4 `in_op` synchronization with active `submit`/`cancel`).

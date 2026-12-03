@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -53,10 +54,6 @@ using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 namespace detail {
 
 inline thread_local bool g_on_module_thread = false;
-inline thread_local std::uint64_t g_active_completion_call_id = 0;
-inline thread_local bool g_in_rc_end_callback = false;
-inline thread_local std::uint64_t g_active_route_id = 0;
-inline thread_local std::uint64_t g_active_sub_id = 0;
 
 struct ModuleThreadFlagGuard {
     bool prev;
@@ -66,51 +63,111 @@ struct ModuleThreadFlagGuard {
     ModuleThreadFlagGuard& operator=(const ModuleThreadFlagGuard&) = delete;
 };
 
+// [SPEC INTERFACE l.2043] This thread is in a prepared call's completion, up to the end of what its callback
+// held. Nothing releases the call from here: not its own handle, not its route's release, not its route
+// set's. Completions may nest; the chain is the thread's stack.
 struct ActiveCompletionGuard {
-    std::uint64_t prev;
-    explicit ActiveCompletionGuard(std::uint64_t id) noexcept : prev(g_active_completion_call_id) {
-        g_active_completion_call_id = id;
+    static inline thread_local const ActiveCompletionGuard* top = nullptr;
+    const ActiveCompletionGuard* prev;
+    std::uint64_t call_id;
+    std::uint64_t route_id;  // of a Runtime Control call: 0
+    ActiveCompletionGuard(std::uint64_t call, std::uint64_t route) noexcept
+        : prev(top), call_id(call), route_id(route) {
+        top = this;
     }
-    ~ActiveCompletionGuard() { g_active_completion_call_id = prev; }
+    ~ActiveCompletionGuard() { top = prev; }
     ActiveCompletionGuard(const ActiveCompletionGuard&) = delete;
     ActiveCompletionGuard& operator=(const ActiveCompletionGuard&) = delete;
 };
 
-struct RcEndCallbackGuard {
-    bool prev;
-    RcEndCallbackGuard() noexcept : prev(g_in_rc_end_callback) { g_in_rc_end_callback = true; }
-    ~RcEndCallbackGuard() { g_in_rc_end_callback = prev; }
-    RcEndCallbackGuard(const RcEndCallbackGuard&) = delete;
-    RcEndCallbackGuard& operator=(const RcEndCallbackGuard&) = delete;
-};
-
+// A handler or end callback of a route. They may nest, as completions.
 struct ActiveRouteHandlerGuard {
-    std::uint64_t prev;
-    explicit ActiveRouteHandlerGuard(std::uint64_t id) noexcept : prev(g_active_route_id) {
-        g_active_route_id = id;
-    }
-    ~ActiveRouteHandlerGuard() { g_active_route_id = prev; }
+    static inline thread_local const ActiveRouteHandlerGuard* top = nullptr;
+    const ActiveRouteHandlerGuard* prev;
+    std::uint64_t id;
+    explicit ActiveRouteHandlerGuard(std::uint64_t route_id) noexcept : prev(top), id(route_id) { top = this; }
+    ~ActiveRouteHandlerGuard() { top = prev; }
     ActiveRouteHandlerGuard(const ActiveRouteHandlerGuard&) = delete;
     ActiveRouteHandlerGuard& operator=(const ActiveRouteHandlerGuard&) = delete;
 };
 
+// A handler or the end callback of the subscription whose state is at `sub` (null: none). Not by its identifier:
+// any value is one (INTERFACE l.1395), and a handler may begin before `subscribe` has given it.
 struct ActiveSubHandlerGuard {
-    std::uint64_t prev;
-    explicit ActiveSubHandlerGuard(std::uint64_t id) noexcept : prev(g_active_sub_id) { g_active_sub_id = id; }
-    ~ActiveSubHandlerGuard() { g_active_sub_id = prev; }
+    static inline thread_local const ActiveSubHandlerGuard* top = nullptr;
+    const ActiveSubHandlerGuard* prev;
+    const void* sub;
+    explicit ActiveSubHandlerGuard(const void* s) noexcept : prev(top), sub(s) { top = this; }
+    ~ActiveSubHandlerGuard() { top = prev; }
     ActiveSubHandlerGuard(const ActiveSubHandlerGuard&) = delete;
     ActiveSubHandlerGuard& operator=(const ActiveSubHandlerGuard&) = delete;
 };
 
-inline bool is_in_completion_of(std::uint64_t id) noexcept {
-    return id != 0 && g_active_completion_call_id == id;
+// [SPEC INTERFACE l.1467-1468, l.1934-1939] This thread is inside an operation on a route's handle or one of
+// its end callbacks, which may nest; the chain is the thread's stack. An operation on that handle from
+// here is refused or handed off: the thread may hold the handle's operation lock.
+struct OnHandleGuard {
+    static inline thread_local const OnHandleGuard* top = nullptr;
+    const OnHandleGuard* prev;
+    std::uint64_t id;
+    explicit OnHandleGuard(std::uint64_t route_id) noexcept : prev(top), id(route_id) { top = this; }
+    ~OnHandleGuard() { top = prev; }
+    OnHandleGuard(const OnHandleGuard&) = delete;
+    OnHandleGuard& operator=(const OnHandleGuard&) = delete;
+};
+
+inline bool is_on_handle(std::uint64_t id) noexcept {
+    for (const OnHandleGuard* g = OnHandleGuard::top; g != nullptr; g = g->prev) {
+        if (g->id == id) return true;
+    }
+    return false;
 }
 
-inline bool is_in_rc_end_callback() noexcept { return g_in_rc_end_callback; }
+inline bool is_in_completion_of(std::uint64_t call_id) noexcept {
+    for (const ActiveCompletionGuard* g = ActiveCompletionGuard::top; g != nullptr; g = g->prev) {
+        if (call_id != 0 && g->call_id == call_id) return true;
+    }
+    return false;
+}
 
-inline bool is_in_route_handler(std::uint64_t id) noexcept { return id != 0 && g_active_route_id == id; }
+inline bool is_in_completion_on(std::uint64_t route_id) noexcept {
+    for (const ActiveCompletionGuard* g = ActiveCompletionGuard::top; g != nullptr; g = g->prev) {
+        if (route_id != 0 && g->route_id == route_id) return true;
+    }
+    return false;
+}
 
-inline bool is_in_sub_handler(std::uint64_t id) noexcept { return id != 0 && g_active_sub_id == id; }
+inline bool is_in_route_handler(std::uint64_t id) noexcept {
+    for (const ActiveRouteHandlerGuard* g = ActiveRouteHandlerGuard::top; g != nullptr; g = g->prev) {
+        if (id != 0 && g->id == id) return true;
+    }
+    return id != 0 && is_on_handle(id);
+}
+
+inline bool is_in_sub_handler(const void* sub) noexcept {
+    for (const ActiveSubHandlerGuard* g = ActiveSubHandlerGuard::top; g != nullptr; g = g->prev) {
+        if (sub != nullptr && g->sub == sub) return true;
+    }
+    return false;
+}
+
+// This thread is somewhere else where a release, a close or destroy may be waiting for it: in a use of the Runtime's
+// bindings, an operation on a prepared call, a release up to the end of what it drops, a subscription's worker, a
+// callback on the module thread, or any work of a service thread.
+struct InOperation {
+    static inline thread_local unsigned depth = 0;
+    InOperation() noexcept { ++depth; }
+    ~InOperation() { --depth; }
+    InOperation(const InOperation&) = delete;
+    InOperation& operator=(const InOperation&) = delete;
+};
+
+// [IMPL] Such a thread waits for no other thread's release, of whatever route, set or instance: what that release waits
+// for may be making another one, which waits for this thread.
+inline bool may_be_waited_for() noexcept {
+    return ActiveCompletionGuard::top != nullptr || ActiveRouteHandlerGuard::top != nullptr ||
+           OnHandleGuard::top != nullptr || InOperation::depth > 0;
+}
 
 }  // namespace detail
 
@@ -120,8 +177,9 @@ inline bool is_on_module_thread() noexcept { return detail::g_on_module_thread; 
 
 class LazyServiceThread final : public Executor {
 public:
+    // Not `noexcept`, as the next two classes' and a lane's: an empty `std::deque` allocates in libstdc++.
     explicit LazyServiceThread(FailedState* failed = nullptr, PanicReportFn on_panic = nullptr,
-                               void* panic_ctx = nullptr) noexcept
+                               void* panic_ctx = nullptr)
         : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
     LazyServiceThread(const LazyServiceThread&) = delete;
     LazyServiceThread& operator=(const LazyServiceThread&) = delete;
@@ -191,6 +249,19 @@ public:
 
     bool was_started() const noexcept { return started_flag_.load(std::memory_order_acquire); }
 
+    // [G335] As `ModuleThreadState::serve_until`.
+    template <class Done>
+    void serve_until(Done&& done) noexcept {
+        LOGOS_SDK_REQUIRE(runs_on_this_thread(), "LazyServiceThread::serve_until() off its thread");
+        while (step(done)) {
+        }
+    }
+
+    void wake() noexcept {
+        { std::lock_guard<std::mutex> lock(m_); }
+        cv_.notify_all();
+    }
+
     void close() noexcept {
         LOGOS_SDK_REQUIRE(!runs_on_this_thread(), "LazyServiceThread::close() called on its own thread");
         std::deque<Closure> dropped;
@@ -212,6 +283,8 @@ public:
 
 private:
     void run() noexcept {
+        const detail::GuardedScope guarded;
+        const detail::InOperation here;
         {
             std::lock_guard<std::mutex> lock(m_);
             thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
@@ -219,25 +292,31 @@ private:
             thread_ready_ = true;
         }
         started_cv_.notify_all();
-        while (true) {
-            Closure fn;
-            {
-                std::unique_lock<std::mutex> lock(m_);
-                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
-                if (closed_ && q_.empty()) return;
-                if (closed_) return;
-                fn = std::move(q_.front());
-                q_.pop_front();
-            }
-            if (!catch_all([&] { fn(); })) {
-                if (failed_ != nullptr) {
-                    const detail::PanicText reason("service_thread");
-                    failed_->mark_failed(reason.view());
-                    detail::note_caught("service_thread");
-                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "service_thread");
-                }
+        while (step([] { return false; })) {
+        }
+    }
+
+    // Runs the next closure; false once `done()`, or closed.
+    template <class Done>
+    bool step(Done&& done) noexcept {
+        Closure fn;
+        {
+            std::unique_lock<std::mutex> lock(m_);
+            bool over = false;
+            cv_.wait(lock, [&] { return (over = closed_ || done()) || !q_.empty(); });
+            if (over) return false;
+            fn = std::move(q_.front());
+            q_.pop_front();
+        }
+        if (!catch_all([&] { fn(); })) {
+            if (failed_ != nullptr) {
+                const detail::PanicText reason("service_thread");
+                failed_->mark_failed(reason.view());
+                detail::note_caught("service_thread");
+                if (on_panic_ != nullptr) on_panic_(panic_ctx_, "service_thread");
             }
         }
+        return true;
     }
 
     FailedState* failed_;
@@ -259,7 +338,7 @@ private:
 
 class ModuleThreadState final : public Executor {
 public:
-    ModuleThreadState(FailedState* failed, PanicReportFn on_panic, void* panic_ctx) noexcept
+    ModuleThreadState(FailedState* failed, PanicReportFn on_panic, void* panic_ctx)
         : failed_(failed), on_panic_(on_panic), panic_ctx_(panic_ctx) {}
     ModuleThreadState(const ModuleThreadState&) = delete;
     ModuleThreadState& operator=(const ModuleThreadState&) = delete;
@@ -330,7 +409,9 @@ public:
         return true;
     }
 
-    // Runs `fn` on the module thread synchronously (inline if already on it).
+    // Runs `fn` on the module thread synchronously (inline if already on it). False when `fn` did not
+    // run: the post was refused, or the queued closure was dropped, because the instance has failed
+    // [G612] or the thread closed [G440]. The waiting call is answered either way.
     template <class F>
     bool call_sync(F&& fn, bool system = false) noexcept {
         if (runs_on_this_thread()) {
@@ -341,18 +422,34 @@ public:
             std::mutex mu;
             std::condition_variable cv;
             bool done = false;
+            bool ran = false;
         } sync;
-        Closure task([&] {
+        // Held by the closure: it ends the wait when the closure is gone, run or dropped.
+        struct Ticket {
+            Sync* sync;
+            bool ran = false;
+            explicit Ticket(Sync* s) noexcept : sync(s) {}
+            Ticket(Ticket&& o) noexcept : sync(std::exchange(o.sync, nullptr)), ran(o.ran) {}
+            Ticket(const Ticket&) = delete;
+            Ticket& operator=(const Ticket&) = delete;
+            Ticket& operator=(Ticket&&) = delete;
+            ~Ticket() {
+                if (sync == nullptr) return;
+                std::lock_guard<std::mutex> lock(sync->mu);
+                sync->done = true;
+                sync->ran = ran;
+                sync->cv.notify_one();
+            }
+        };
+        Closure task([&fn, ticket = Ticket(&sync)]() mutable {
+            ticket.ran = true;
             catch_all([&] { fn(); });
-            std::lock_guard<std::mutex> lock(sync.mu);
-            sync.done = true;
-            sync.cv.notify_one();
         });
         const bool ok = system ? post_system(std::move(task)) : post(std::move(task));
         if (!ok) return false;
         std::unique_lock<std::mutex> lock(sync.mu);
         sync.cv.wait(lock, [&] { return sync.done; });
-        return true;
+        return sync.ran;
     }
 
     bool runs_on_this_thread() const noexcept override {
@@ -360,6 +457,20 @@ public:
     }
 
     std::uint64_t posts_refused() const noexcept { return posts_refused_.load(std::memory_order_relaxed); }
+
+    // [G335; SPEC INTERFACE l.1928] For a call made on this thread that waits for work posted to it: runs
+    // the queue, nested, until `done()` or the close. What makes `done()` true elsewhere then calls `wake`.
+    template <class Done>
+    void serve_until(Done&& done) noexcept {
+        LOGOS_SDK_REQUIRE(runs_on_this_thread(), "ModuleThreadState::serve_until() off its thread");
+        while (step(done)) {
+        }
+    }
+
+    void wake() noexcept {
+        { std::lock_guard<std::mutex> lock(m_); }
+        cv_.notify_all();
+    }
 
     // [G338, G613] Aborts if called from its own module thread; closes gate, joins, drops queued.
     void close() noexcept {
@@ -389,6 +500,7 @@ private:
     };
 
     void run() noexcept {
+        const detail::GuardedScope guarded;
         const detail::ModuleThreadFlagGuard mt_guard;
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -396,28 +508,35 @@ private:
             thread_ready_ = true;
         }
         started_cv_.notify_all();
-        while (true) {
-            Item item;
-            {
-                std::unique_lock<std::mutex> lock(m_);
-                cv_.wait(lock, [this] { return closed_ || !q_.empty(); });
-                if (closed_) return;
-                item = std::move(q_.front());
-                q_.pop_front();
-            }
-            if (!item.system && failed_ != nullptr && failed_->failed()) {
-                // Failed instance runs no regular closures; `item` drops here on the module thread.
-                continue;
-            }
-            if (!catch_all([&] { item.fn(); })) {
-                if (!item.system && failed_ != nullptr) {
-                    const detail::PanicText reason("module_thread");
-                    failed_->mark_failed(reason.view());
-                    detail::note_caught("module_thread");
-                    if (on_panic_ != nullptr) on_panic_(panic_ctx_, "module_thread");
-                }
+        while (step([] { return false; })) {
+        }
+    }
+
+    // Runs the next closure; false once `done()`, or closed.
+    template <class Done>
+    bool step(Done&& done) noexcept {
+        Item item;
+        {
+            std::unique_lock<std::mutex> lock(m_);
+            bool over = false;
+            cv_.wait(lock, [&] { return (over = closed_ || done()) || !q_.empty(); });
+            if (over) return false;
+            item = std::move(q_.front());
+            q_.pop_front();
+        }
+        if (!item.system && failed_ != nullptr && failed_->failed()) {
+            // Failed instance runs no regular closures; `item` drops here on the module thread.
+            return true;
+        }
+        if (!catch_all([&] { item.fn(); })) {
+            if (!item.system && failed_ != nullptr) {
+                const detail::PanicText reason("module_thread");
+                failed_->mark_failed(reason.view());
+                detail::note_caught("module_thread");
+                if (on_panic_ != nullptr) on_panic_(panic_ctx_, "module_thread");
             }
         }
+        return true;
     }
 
     FailedState* failed_;
@@ -467,7 +586,7 @@ inline constexpr std::size_t kPublisherMaxBytes = 1024u * 1024u;
 
 class ConfinedPublisher {
 public:
-    ConfinedPublisher() noexcept = default;
+    ConfinedPublisher() = default;
     ConfinedPublisher(const ConfinedPublisher&) = delete;
     ConfinedPublisher& operator=(const ConfinedPublisher&) = delete;
     ~ConfinedPublisher() { drain_and_close(); }
@@ -555,6 +674,7 @@ private:
     };
 
     void run() noexcept {
+        const detail::GuardedScope guarded;
         while (true) {
             Item item;
             {
@@ -610,25 +730,34 @@ inline constexpr int kReleasePhaseRoute = 2;
 struct ReleaseEntry {
     virtual ~ReleaseEntry() = default;
     virtual void release_now() noexcept = 0;
+
+    // What it belongs to: whoever waits for the release of that waits for this one too.
+    struct Within {
+        std::uint64_t route = 0;      // a call's; 0: none
+        std::uint64_t route_set = 0;  // a call's or a route's
+    };
+    Within within;
 };
 
-class ReleaseSet {
+class ReleaseSet : public std::enable_shared_from_this<ReleaseSet> {
 public:
-    std::uint64_t alloc_id() noexcept {
-        std::lock_guard<std::mutex> lock(m_);
-        return ++next_id_;
+    // Routes and calls of every instance in the library count on: a thread's handler and completion checks
+    // go by these alone, and a thread may be in callbacks of two instances.
+    static std::uint64_t alloc_id() noexcept {
+        static std::atomic<std::uint64_t> last{0};
+        return last.fetch_add(1, std::memory_order_relaxed) + 1;
     }
 
     std::uint64_t insert(std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
-        std::lock_guard<std::mutex> lock(m_);
-        const std::uint64_t id = ++next_id_;
-        entries_.emplace(id, Slot{phase, std::move(entry)});
+        const std::uint64_t id = alloc_id();
+        insert_with_id(id, std::move(entry), phase);
         return id;
     }
 
     void insert_with_id(std::uint64_t id, std::shared_ptr<ReleaseEntry> entry, int phase = kReleasePhaseCall) {
         std::lock_guard<std::mutex> lock(m_);
         entries_.emplace(id, Slot{phase, std::move(entry)});
+        cv_.notify_all();  // a sweep that waits for another thread's release takes it
     }
 
     std::shared_ptr<ReleaseEntry> lookup(std::uint64_t id) const {
@@ -637,44 +766,100 @@ public:
         return it == entries_.end() ? nullptr : it->second.entry;
     }
 
-    // [Fable S7] Takes ownership of `id` under lock and releases it outside lock; no-op if already taken.
+    // What a thread releases, from when it has taken it to when what the entry held is gone too. Releases may nest, and
+    // a thread may be in several. One without an entry is a route set's close.
+    class InProgress {
+    public:
+        InProgress(ReleaseSet& set, std::uint64_t id) noexcept
+            : InProgress(set, id, ReleaseEntry::Within{}, std::unique_lock<std::mutex>(set.m_)) {}
+        InProgress(ReleaseSet& set, std::uint64_t id, ReleaseEntry::Within within,
+                   const std::unique_lock<std::mutex>&) noexcept
+            : set_(set),
+              keep_(set.weak_from_this().lock()),
+              id_(id),
+              within_(within),
+              next_(std::exchange(set.in_progress_, this)) {}
+        InProgress(const InProgress&) = delete;
+        InProgress& operator=(const InProgress&) = delete;
+        ~InProgress() {
+            std::lock_guard<std::mutex> lock(set_.m_);
+            InProgress** p = &set_.in_progress_;
+            while (*p != this) p = &(*p)->next_;
+            *p = next_;
+            set_.cv_.notify_all();
+        }
+
+    private:
+        friend class ReleaseSet;
+        ReleaseSet& set_;
+        std::shared_ptr<ReleaseSet> keep_;  // the release may let go of the set's last owner
+        const std::uint64_t id_;
+        const ReleaseEntry::Within within_;
+        const std::thread::id thread_ = std::this_thread::get_id();
+        InProgress* next_;
+        const detail::InOperation here_;
+    };
+
+    // [Fable S7] Takes ownership of `id` under lock and releases it outside lock. False when it is gone.
     bool release_one(std::uint64_t id) noexcept {
+        std::optional<InProgress> here;
         std::shared_ptr<ReleaseEntry> entry;
         {
-            std::lock_guard<std::mutex> lock(m_);
+            std::unique_lock<std::mutex> lock(m_);
             auto it = entries_.find(id);
             if (it == entries_.end()) return false;
             entry = std::move(it->second.entry);
+            here.emplace(*this, id, entry ? entry->within : ReleaseEntry::Within{}, lock);
             entries_.erase(it);
         }
         if (entry) entry->release_now();
         return true;
     }
 
+    // [SPEC INTERFACE l.1434, l.1483-1484, l.2041, l.2045] Whoever comes second to a release frees what the callbacks
+    // use afterwards, as the first does. So it waits until what others release of `id`, and of what belongs to it, is
+    // over. [IMPL] Not where a release may be waiting for this thread. Who waits here is in no release, so nothing that
+    // is waited for here waits for it.
+    // Gives what `test` answers then, before another release or close can begin, and true where this does not wait.
+    // Lock order: this set's is held, then comes a route set's, then its list's. Nothing under those takes this one.
+    template <class Test>
+    bool wait_released(std::uint64_t id, const Test& test) noexcept {
+        if (detail::may_be_waited_for()) return true;
+        std::unique_lock<std::mutex> lock(m_);
+        cv_.wait(lock, [&] {
+            const InProgress* p = in_progress_;
+            while (p != nullptr && p->id_ != id && p->within_.route != id && p->within_.route_set != id) p = p->next_;
+            return p == nullptr;
+        });
+        return test();
+    }
+
+    void release_and_wait(std::uint64_t id) noexcept {
+        release_one(id);
+        (void)wait_released(id, [] { return true; });
+    }
+
     // [SPEC INTERFACE l.2005] Destroy step 4 sweep: releases calls (phase 0), then subscriptions
-    // (phase 1), then routes (phase 2), repeating until the set is empty.
+    // (phase 1), then routes (phase 2), repeating until the set is empty and the releases that other threads
+    // have taken are over (l.1957): a lane job left running (`DestroyPolicy::Detach`) may be inside one. Those of
+    // this thread are frames below this one. It takes them one by one: a callback that the release of one waits for
+    // may release another of them itself.
     void sweep_all() noexcept {
         while (true) {
-            std::vector<std::shared_ptr<ReleaseEntry>> batch;
+            std::vector<std::uint64_t> batch;
             {
-                std::lock_guard<std::mutex> lock(m_);
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [&] { return !entries_.empty() || !others_release(); });
                 if (entries_.empty()) return;
                 int min_phase = entries_.begin()->second.phase;
                 for (const auto& kv : entries_) {
                     if (kv.second.phase < min_phase) min_phase = kv.second.phase;
                 }
-                for (auto it = entries_.begin(); it != entries_.end();) {
-                    if (it->second.phase == min_phase) {
-                        batch.push_back(std::move(it->second.entry));
-                        it = entries_.erase(it);
-                    } else {
-                        ++it;
-                    }
+                for (const auto& kv : entries_) {
+                    if (kv.second.phase == min_phase) batch.push_back(kv.first);
                 }
             }
-            for (auto& entry : batch) {
-                if (entry) entry->release_now();
-            }
+            for (const std::uint64_t id : batch) release_one(id);
         }
     }
 
@@ -689,8 +874,15 @@ private:
         std::shared_ptr<ReleaseEntry> entry;
     };
 
+    bool others_release() const noexcept {  // under `m_`
+        const InProgress* p = in_progress_;
+        while (p != nullptr && p->thread_ == std::this_thread::get_id()) p = p->next_;
+        return p != nullptr;
+    }
+
     mutable std::mutex m_;
-    std::uint64_t next_id_ = 0;
+    std::condition_variable cv_;
+    InProgress* in_progress_ = nullptr;
     std::unordered_map<std::uint64_t, Slot> entries_;
 };
 
@@ -730,6 +922,7 @@ struct PreparedCallEntry final : ReleaseEntry {
             submitted = true;
             ++in_op;
         }
+        const detail::InOperation here;
         if (call.vtable != nullptr && call.vtable->submit != nullptr) {
             catch_all([&] { call.vtable->submit(&call); });
         }
@@ -744,11 +937,30 @@ struct PreparedCallEntry final : ReleaseEntry {
             cancelled = true;
             ++in_op;
         }
+        const detail::InOperation here;
         if (call.vtable != nullptr && call.vtable->cancel != nullptr) {
             catch_all([&] { call.vtable->cancel(&call); });
         }
         leave_op();
     }
+
+    // The use of the entry by the preparation of its call, to the end of a scope: also of one that throws, which
+    // a release would wait for without end. Unless `prepared`, the binding gave no call to release.
+    class Preparing {
+    public:
+        explicit Preparing(PreparedCallEntry& e) noexcept : e_(e) { e_.enter_op(); }
+        Preparing(const Preparing&) = delete;
+        Preparing& operator=(const Preparing&) = delete;
+        ~Preparing() {
+            if (!prepared_) e_.call = logos_async_call_t{};
+            e_.leave_op();
+        }
+        void prepared() noexcept { prepared_ = true; }
+
+    private:
+        PreparedCallEntry& e_;
+        bool prepared_ = false;
+    };
 
     // [SPEC INTERFACE l.2039] Waits for any active `submit` or `cancel` before calling `release`,
     // then drops `keepalive` only after `release` returns (guaranteeing `user_data` stays valid
@@ -904,8 +1116,11 @@ struct LaneJobBase {
 
 class Lane {
 public:
-    Lane(LaneConfig cfg, FailedState* failed, PanicReportFn on_panic, void* panic_ctx)
-        : state_(std::make_shared<State>(std::move(cfg), failed, on_panic, panic_ctx)) {}
+    // `owner` holds what the three pointers point to. A worker keeps it while a job runs, so one that
+    // outlives destroy (`DestroyPolicy::Detach`) uses nothing freed.
+    Lane(LaneConfig cfg, FailedState* failed, PanicReportFn on_panic, void* panic_ctx,
+         std::weak_ptr<void> owner = {})
+        : state_(std::make_shared<State>(std::move(cfg), failed, on_panic, panic_ctx, std::move(owner))) {}
     Lane(const Lane&) = delete;
     Lane& operator=(const Lane&) = delete;
     ~Lane() { close(); }
@@ -922,31 +1137,32 @@ public:
 
 private:
     struct State : std::enable_shared_from_this<State> {
-        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc) noexcept
-            : cfg(std::move(c)), failed(f), on_panic(p), panic_ctx(pc) {
+        State(LaneConfig c, FailedState* f, PanicReportFn p, void* pc, std::weak_ptr<void> o)
+            : cfg(std::move(c)), owner(std::move(o)), failed(f), on_panic(p), panic_ctx(pc) {
             if (cfg.workers == 0) cfg.workers = 1;
             if (cfg.queue_bound == 0) cfg.queue_bound = 1;
         }
 
+        // False when a worker cannot start: the ones that did have then ended, and the lane stays closed.
         bool start() noexcept {
-            std::lock_guard<std::mutex> lock(m);
-            if (started || closed) return started && !closed;
-            auto self = shared_from_this();
-            for (std::size_t i = 0; i < cfg.workers; ++i) {
-#if LOGOS_SDK_EXCEPTIONS
-                try {
-                    workers.emplace_back([self] { self->worker_loop(); });
-                } catch (...) {
-                    closed = true;
-                    work_cv.notify_all();
-                    return false;
+            std::vector<std::thread> idle;
+            {
+                std::lock_guard<std::mutex> lock(m);
+                if (started || closed) return started && !closed;
+                auto self = shared_from_this();
+                if (catch_all([&] {
+                        for (std::size_t i = 0; i < cfg.workers; ++i)
+                            workers.emplace_back([self] { self->worker_loop(); });
+                    })) {
+                    started = true;
+                    return true;
                 }
-#else
-                workers.emplace_back([self] { self->worker_loop(); });
-#endif
+                closed = true;
+                idle.swap(workers);
             }
-            started = true;
-            return true;
+            work_cv.notify_all();
+            for (auto& t : idle) t.join();
+            return false;
         }
 
         LaneSubmitStatus submit(std::shared_ptr<LaneJobBase> job) noexcept {
@@ -1046,19 +1262,30 @@ private:
         }
 
         void worker_loop() noexcept {
+            const detail::GuardedScope guarded;
             while (true) {
+                // Taken with the job, under the lock `close` takes: the owner is alive then, and the job
+                // is gone before it. `close` clears the pointers, so the worker uses its own copies.
+                std::shared_ptr<void> hold;
+                FailedState* failing = nullptr;
+                PanicReportFn report = nullptr;
+                void* report_ctx = nullptr;
                 std::shared_ptr<LaneJobBase> job;
                 {
                     std::unique_lock<std::mutex> lock(m);
                     work_cv.wait(lock, [this] { return closed || !q.empty(); });
                     if (closed && q.empty()) return;
                     if (q.empty()) continue;
+                    hold = owner.lock();
+                    failing = failed;
+                    report = on_panic;
+                    report_ctx = panic_ctx;
                     job = std::move(q.front());
                     q.pop_front();
                 }
                 space_cv.notify_one();
                 if (!job) continue;
-                if (!detached.load(std::memory_order_acquire) && failed != nullptr && failed->failed()) {
+                if (!detached.load(std::memory_order_acquire) && failing != nullptr && failing->failed()) {
                     job->reject(ErrorCode::Module);
                     continue;
                 }
@@ -1070,12 +1297,12 @@ private:
                 const bool ok = catch_all([&] { job->run(); });
                 running_jobs.fetch_sub(1, std::memory_order_relaxed);
                 if (!ok) {
-                    if (!detached.load(std::memory_order_acquire) && failed != nullptr) {
+                    if (!detached.load(std::memory_order_acquire) && failing != nullptr) {
                         const std::string_view meth = job->method();
                         const detail::PanicText reason(meth);
-                        failed->mark_failed(reason.view());
+                        failing->mark_failed(reason.view());
                         detail::note_caught(meth);
-                        if (on_panic != nullptr) on_panic(panic_ctx, meth);
+                        if (report != nullptr) report(report_ctx, meth);
                     }
                     job->reject(ErrorCode::Module);
                     drain_failed();
@@ -1084,7 +1311,8 @@ private:
         }
 
         LaneConfig cfg;
-        FailedState* failed;
+        std::weak_ptr<void> owner;
+        FailedState* failed;  // with the next two, under `m`
         PanicReportFn on_panic;
         void* panic_ctx;
         std::atomic<bool> detached{false};

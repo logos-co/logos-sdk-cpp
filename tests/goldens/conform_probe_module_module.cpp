@@ -166,37 +166,37 @@ constexpr uint8_t call_surface_descriptor[2231] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "capabilities") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Capabilities_request, ::conform_probe::Capabilities_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 3u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 4u}, false, false, params,
+            ctx, "capabilities", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 3u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 4u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Capabilities_request& req) { return ctx.instance->capabilities(inv, req); });
     }
     if (bare == "counts") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Counts_request, ::conform_probe::Counts_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 9u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 10u}, false, false, params,
+            ctx, "counts", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 9u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 10u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Counts_request& req) { return ctx.instance->counts(inv, req); });
     }
     if (bare == "hold_gate") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Hold_gate_request, ::conform_probe::Hold_gate_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 17u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 20u}, false, false, params,
+            ctx, "hold_gate", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 17u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 20u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Hold_gate_request& req) { return ctx.instance->hold_gate(inv, req); });
     }
     if (bare == "lane_job") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Lane_job_request, ::conform_probe::Lane_job_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 24u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 29u}, false, false, params,
+            ctx, "lane_job", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 24u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 29u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Lane_job_request& req) { return ctx.instance->lane_job(inv, req); });
     }
     if (bare == "publish_burst") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Publish_burst_request, ::conform_probe::Publish_burst_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 53u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 57u}, false, false, params,
+            ctx, "publish_burst", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 53u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 57u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Publish_burst_request& req) { return ctx.instance->publish_burst(inv, req); });
     }
     if (bare == "release_gate") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Release_gate_request, ::conform_probe::Release_gate_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 62u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 64u}, false, false, params,
+            ctx, "release_gate", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 62u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 64u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Release_gate_request& req) { return ctx.instance->release_gate(inv, req); });
     }
     if (bare == "trigger_panic") {
         return ::logos::sdk::provider::dispatch_method<::conform_probe::Trigger_panic_request, ::conform_probe::Trigger_panic_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 66u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 68u}, false, false, params,
+            ctx, "trigger_panic", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 66u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 68u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::conform_probe::Trigger_panic_request& req) { return ctx.instance->trigger_panic(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -636,8 +636,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Capabilities_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Capabilities_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->capabilities(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Capabilities_request, ::conform_probe::Capabilities_response>(*_logos_ctx, "capabilities", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Capabilities_request& _logos_r) { return _logos_ctx->instance->capabilities(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 4u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -678,8 +678,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Counts_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Counts_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->counts(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Counts_request, ::conform_probe::Counts_response>(*_logos_ctx, "counts", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Counts_request& _logos_r) { return _logos_ctx->instance->counts(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 10u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -724,8 +724,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Hold_gate_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Hold_gate_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->hold_gate(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Hold_gate_request, ::conform_probe::Hold_gate_response>(*_logos_ctx, "hold_gate", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Hold_gate_request& _logos_r) { return _logos_ctx->instance->hold_gate(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 20u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -769,8 +769,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Lane_job_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Lane_job_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->lane_job(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Lane_job_request, ::conform_probe::Lane_job_response>(*_logos_ctx, "lane_job", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Lane_job_request& _logos_r) { return _logos_ctx->instance->lane_job(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 29u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -814,8 +814,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Publish_burst_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Publish_burst_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->publish_burst(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Publish_burst_request, ::conform_probe::Publish_burst_response>(*_logos_ctx, "publish_burst", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Publish_burst_request& _logos_r) { return _logos_ctx->instance->publish_burst(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 57u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -854,8 +854,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Release_gate_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Release_gate_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->release_gate(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Release_gate_request, ::conform_probe::Release_gate_response>(*_logos_ctx, "release_gate", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Release_gate_request& _logos_r) { return _logos_ctx->instance->release_gate(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 64u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -891,8 +891,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_conform_probe_module_CALL_conform_probe
         }
         ::conform_probe::Trigger_panic_request _logos_req = ::logos::sdk::from_checked<::conform_probe::Trigger_panic_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->trigger_panic(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::conform_probe::Trigger_panic_request, ::conform_probe::Trigger_panic_response>(*_logos_ctx, "trigger_panic", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::conform_probe::Trigger_panic_request& _logos_r) { return _logos_ctx->instance->trigger_panic(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_conform_probe::document, 68u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

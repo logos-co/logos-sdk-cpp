@@ -108,22 +108,22 @@ constexpr uint8_t call_surface_descriptor[1306] = {
     ModuleCtx& ctx, std::string_view bare, std::span<const std::uint8_t> params) {
     if (bare == "post") {
         return ::logos::sdk::provider::dispatch_method<::ledger::Post_request, ::ledger::Post_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 3u}, false, false, params,
+            ctx, "post", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 0u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 3u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::ledger::Post_request& req) { return ctx.instance->post(inv, req); });
     }
     if (bare == "probe") {
         return ::logos::sdk::provider::dispatch_method<::ledger::Probe_request, ::ledger::Probe_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 9u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 12u}, false, false, params,
+            ctx, "probe", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 9u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 12u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::ledger::Probe_request& req) { return ctx.instance->probe(inv, req); });
     }
     if (bare == "seal") {
         return ::logos::sdk::provider::dispatch_method<::ledger::Seal_request, ::ledger::Seal_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 16u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 18u}, true, true, params,
+            ctx, "seal", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 16u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 18u}, true, true, params,
             [&](::logos::sdk::Invocation& inv, const ::ledger::Seal_request& req) { return ctx.instance->seal(inv, req); });
     }
     if (bare == "wait") {
         return ::logos::sdk::provider::dispatch_method<::ledger::Wait_request, ::ledger::Wait_response>(
-            ctx, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 20u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 24u}, false, false, params,
+            ctx, "wait", ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 20u}, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 24u}, false, false, params,
             [&](::logos::sdk::Invocation& inv, const ::ledger::Wait_request& req) { return ctx.instance->wait(inv, req); });
     }
     return ::logos::sdk::unexpected(::logos::sdk::Failure(::logos::sdk::ErrorCode::MethodNotFound));
@@ -342,8 +342,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Post(
         }
         ::ledger::Post_request _logos_req = ::logos::sdk::from_checked<::ledger::Post_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->post(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::ledger::Post_request, ::ledger::Post_response>(*_logos_ctx, "post", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::ledger::Post_request& _logos_r) { return _logos_ctx->instance->post(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 3u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -383,8 +383,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Probe(
         }
         ::ledger::Probe_request _logos_req = ::logos::sdk::from_checked<::ledger::Probe_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->probe(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::ledger::Probe_request, ::ledger::Probe_response>(*_logos_ctx, "probe", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::ledger::Probe_request& _logos_r) { return _logos_ctx->instance->probe(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 12u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
@@ -415,22 +415,28 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Seal(
     auto* _logos_ctx = reinterpret_cast<ModuleCtx*>(module);
     return ::logos::sdk::provider::guarded_report(*_logos_ctx, "seal", [&]() -> logos_result_t {
         ReqArgs_logos_ledger_module_CALL_ledger_Seal _logos_in_args{in_secret, in_secret_len};
+        const ::logos::sdk::WipeAtEnd _logos_wipe_in_args(_logos_in_args, true);
         auto _logos_in_val = ::logos::sdk::provider::run_c_in(&c_in_half_logos_ledger_module_CALL_ledger_Seal, &_logos_in_args, 0);
         if (!_logos_in_val) return ::logos::sdk::failure_result(std::move(_logos_in_val).error());
+        const ::logos::sdk::WipeAtEnd _logos_wipe_in_val(_logos_in_val, true);
         std::vector<::logos::sdk::cbor::Value> _logos_req_path;
         if (!::logos::sdk::schema::validate(::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 16u}, *_logos_in_val, _logos_req_path, true)) {
             _logos_in_val->wipe_tree();
             return ::logos::sdk::failure_result(::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, {}, ::logos::sdk::invalid_params_detail(::logos::sdk::InvalidParamsReason::SchemaMismatch, _logos_req_path)));
         }
-        ::ledger::Seal_request _logos_req = ::logos::sdk::from_checked<::ledger::Seal_request>(*_logos_in_val);
+        ::ledger::Seal_request _logos_req = ::logos::sdk::from_checked<::ledger::Seal_request>(*_logos_in_val, true);
+        const ::logos::sdk::WipeAtEnd _logos_wipe_req(_logos_req, true);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->seal(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::ledger::Seal_request, ::ledger::Seal_response>(*_logos_ctx, "seal", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::ledger::Seal_request& _logos_r) { return _logos_ctx->instance->seal(_logos_inv, _logos_r); }, true);
+        const ::logos::sdk::WipeAtEnd _logos_wipe_resp(_logos_resp, true);
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 18u}, true);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());
+        const ::logos::sdk::WipeAtEnd _logos_wipe_checked(_logos_checked, true);
         ::logos::sdk::CallArena _logos_arena;
         RespLocals_logos_ledger_module_CALL_ledger_Seal _logos_local_resp{};
+        const ::logos::sdk::WipeAtEnd _logos_wipe_local_resp(_logos_local_resp, true);
         auto _logos_out_res = ::logos::sdk::provider::run_c_out(_logos_arena, &c_out_half_logos_ledger_module_CALL_ledger_Seal, *_logos_checked, &_logos_local_resp, 0);
         _logos_checked->wipe_tree();
         if (!_logos_out_res) return ::logos::sdk::failure_result(std::move(_logos_out_res).error());
@@ -466,8 +472,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_CALL_ledger_Wait(
         }
         ::ledger::Wait_request _logos_req = ::logos::sdk::from_checked<::ledger::Wait_request>(*_logos_in_val);
         _logos_in_val->wipe_tree();
-        ::logos::sdk::Invocation _logos_inv(_logos_ctx->services);
-        auto _logos_resp = _logos_ctx->instance->wait(_logos_inv, _logos_req);
+        auto _logos_resp = ::logos::sdk::provider::invoke_sync_handler<::ledger::Wait_request, ::ledger::Wait_response>(*_logos_ctx, "wait", _logos_req,
+            [&](::logos::sdk::Invocation& _logos_inv, const ::ledger::Wait_request& _logos_r) { return _logos_ctx->instance->wait(_logos_inv, _logos_r); });
         if (!_logos_resp) return ::logos::sdk::failure_result(std::move(_logos_resp).error());
         auto _logos_checked = ::logos::sdk::provider::encode_checked_value(*_logos_resp, ::logos::sdk::schema::At{&::logos::sdk::gen::doc_ledger::document, 24u}, false);
         if (!_logos_checked) return ::logos::sdk::failure_result(std::move(_logos_checked).error());

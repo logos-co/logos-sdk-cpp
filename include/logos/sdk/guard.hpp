@@ -17,7 +17,7 @@
 // What the SDK cannot catch, and which ends the process: an exception thrown while another unwinds
 // or from a destructor run by that unwinding, an exception whose own destructor throws, a stack
 // overflow, and anything the C++ runtime turns into `std::terminate`. A module that may meet these is
-// placed in a process of its own (§3.4).
+// placed in a process of its own (§3.4). `on_terminate` keeps the exception's text out of it.
 #ifndef LOGOS_SDK_GUARD_HPP
 #define LOGOS_SDK_GUARD_HPP
 
@@ -28,11 +28,20 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+
+#if !defined(_WIN32)
+#include <dlfcn.h>
+#endif
+#if defined(__linux__)
+#include <sys/auxv.h>
+#endif
 
 LOGOS_SDK_BEGIN
 
@@ -110,13 +119,67 @@ inline void note_caught(std::string_view method, const char* then = "the module 
                  then);
 }
 
+// This thread is in code this library guards: a body under one of the functions below, or an SDK thread.
+struct GuardedScope {
+    static inline thread_local unsigned depth = 0;
+    GuardedScope() noexcept { ++depth; }
+    ~GuardedScope() { --depth; }
+    GuardedScope(const GuardedScope&) = delete;
+    GuardedScope& operator=(const GuardedScope&) = delete;
+};
+
+inline std::atomic<std::terminate_handler> previous_terminate{nullptr};
+
+// [SPEC INTERFACE l.375] The C++ runtimes' own handler writes the exception's `what()` to standard error,
+// which is the daemon's log for a hosted module.
+[[noreturn]] inline void on_terminate() noexcept {
+    if (GuardedScope::depth > 0) fatal("std::terminate in guarded code");
+    if (const std::terminate_handler before = previous_terminate.load(std::memory_order_acquire)) before();
+    std::abort();
+}
+
+#if !defined(_WIN32)
+// Where the process shares a C++ runtime, it or a later library's handler may lead to this one for as long as
+// the process lives. A conforming host never unmaps a module (RUNTIME l.370): this is for one that does.
+inline bool keep_library_loaded() noexcept {
+    Dl_info self{};
+    if (dladdr(reinterpret_cast<const void*>(&on_terminate), &self) == 0) return false;
+#if defined(__linux__)
+    // The main program is never unmapped, and cannot be opened by its name.
+    Dl_info program{};
+    if (dladdr(reinterpret_cast<const void*>(getauxval(AT_PHDR)), &program) != 0 && program.dli_fbase == self.dli_fbase)
+        return true;
+#endif
+    return self.dli_fname != nullptr &&
+           dlopen(self.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+}
+#endif
+
 }  // namespace detail
+
+// [IMPL] Sets `on_terminate`, once for this library; `_MODULE_init` calls it. The handler is the C++
+// runtime's, which is this library's own or the process's: `on_terminate` decides only for threads in this
+// library's guarded code and leaves the others to the handler before it. The library then stays loaded;
+// false, and nothing is set, when that cannot be had. `stays_loaded` says it is known to: the main program.
+// A thread of the module's own is not guarded: what it lets escape is written as before.
+inline bool install_terminate_handler([[maybe_unused]] bool stays_loaded = false) noexcept {
+    static const bool installed = [&]() noexcept {
+#if !defined(_WIN32)
+        if (!stays_loaded && !detail::keep_library_loaded()) return false;
+#endif
+        detail::previous_terminate.store(std::get_terminate(), std::memory_order_release);
+        detail::previous_terminate.store(std::set_terminate(&detail::on_terminate), std::memory_order_release);
+        return true;
+    }();
+    return installed;
+}
 
 // Runs `body`, catching everything it throws. True when it returned, false when it threw (and so
 // never with exceptions off). For the paths with no instance to fail, such as `init` (§3.4: an
 // exception during `init` fails `init` and makes no report) and the author's `destroy` (logged).
 template <class F>
 bool catch_all(F&& body) noexcept {
+    const detail::GuardedScope guarded;
 #if LOGOS_SDK_EXCEPTIONS
     try {
         std::forward<F>(body)();
@@ -138,6 +201,7 @@ template <class F>
     requires std::is_invocable_r_v<logos_result_t, F&>
 logos_result_t guarded(FailedState& state, std::string_view method, F&& body) noexcept {
     if (state.failed()) return text_result(ErrorCode::Module, {kFailedInstanceText});
+    const detail::GuardedScope in_guarded;
 #if LOGOS_SDK_EXCEPTIONS
     try {
         return body();
@@ -172,6 +236,7 @@ bool guarded_void(FailedState& state, std::string_view method, F&& body) noexcep
 template <class F>
     requires std::is_invocable_r_v<logos_result_t, F&>
 logos_result_t guarded_init(F&& body) noexcept {
+    const detail::GuardedScope in_guarded;
 #if LOGOS_SDK_EXCEPTIONS
     try {
         return body();

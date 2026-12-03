@@ -100,7 +100,7 @@ else
   ext=so
 fi
 built=1
-for n in a b; do
+for n in a b c; do
   $CXX $libflags -o libc1probe_$n.$ext "$root"/tests/probe/probe.cpp || { bad "probe library $n does not build"; built=0; }
 done
 if [ $built = 1 ]; then
@@ -128,14 +128,26 @@ if [ $built = 1 ]; then
   done
   if $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -ldl -pthread 2> host.cc.err ||
      $CC $cflags -I"$root"/tests/probe -o host "$root"/tests/probe/host.c -pthread; then
-    if ./host ./libc1probe_a.$ext ./libc1probe_b.$ext > host.txt 2> host.err; then say "ok   $(tail -1 host.txt)"; grep '^     ' host.txt || true; else cat host.txt; bad "probe host"; fi
+    if ./host ./libc1probe_a.$ext ./libc1probe_b.$ext ./libc1probe_c.$ext > host.txt 2> host.err; then say "ok   $(tail -1 host.txt)"; grep '^     ' host.txt || true; else cat host.txt; bad "probe host"; fi
+    # Again with the process's C++ runtime, whose terminate handlers then form one chain.
+    if [ "$os" != Darwin ]; then
+      sharedflags=$(echo "$libflags" | sed 's/-static-libstdc++ -static-libgcc//')
+      if $CXX $sharedflags -o libc1shared_a.so "$root"/tests/probe/probe.cpp &&
+         readelf -dW libc1shared_a.so | grep NEEDED | grep -q 'libstdc++\|libc++' &&
+         cp libc1shared_a.so libc1shared_b.so && cp libc1shared_a.so libc1shared_c.so; then
+        if ./host ./libc1shared_a.so ./libc1shared_b.so ./libc1shared_c.so > host.txt 2> host.err; then say "ok   shared C++ runtime: $(tail -1 host.txt)"; else cat host.txt; bad "probe host, shared C++ runtime"; fi
+      else
+        bad "probe libraries with a shared C++ runtime do not build"
+      fi
+    fi
   else
     cat host.cc.err; bad "host does not compile"
   fi
 fi
 
 # 6. C2, when the leg has its inputs: every render compiles alone, and all of them in two units of
-#    one program; the generated validators and coders against the Nim kit's verdicts; and a module
+#    one program; the generated validators and coders against the Nim kit's verdicts; a marked
+#    method's typed entry, which erases its locals; and a module
 #    library over each binding's `<stem>_module.cpp`, its hooks linked to the test stubs, exports
 #    exactly its list.
 if [ -n "${C2_CORPUS:-}" ]; then
@@ -163,6 +175,12 @@ if [ -n "${C2_CORPUS:-}" ]; then
     fi
   else
     bad "schema_check does not compile"
+  fi
+  if $CXX $c2flags -fvisibility=hidden -pthread -o marked_call "$root"/tests/c2/marked_call.cpp \
+       "$root"/tests/c2/marked_input.cpp "$root"/tests/test_secret_scan.cpp "$root"/tests/goldens/ledger_module_module.cpp; then
+    if ./marked_call > marked.txt; then say "ok   $(tail -1 marked.txt)"; else cat marked.txt; bad "marked typed call"; fi
+  else
+    bad "marked_call does not compile"
   fi
   m=0
   for mod in "$root"/tests/goldens/*_module.cpp "$C2_EXTRA"/*_module.cpp; do
