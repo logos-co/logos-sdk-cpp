@@ -145,6 +145,24 @@ struct Entry {
     Value value;
 };
 
+namespace detail {
+
+// Moves a node with children to `stack`, so that erasing or dropping a tree does not recurse. A node that there is
+// no memory for stays where it is, and the caller goes a level deeper into it.
+inline void keep_for_later(std::vector<Value>& stack, Value& node) noexcept {
+    if (node.items().empty() && node.entries().empty()) return;
+#if LOGOS_SDK_EXCEPTIONS
+    try {
+        stack.push_back(std::move(node));
+    } catch (...) {
+    }
+#else
+    stack.push_back(std::move(node));
+#endif
+}
+
+}  // namespace detail
+
 inline Value::Value(Kind k, std::uint64_t n) : kind_(k), num_(n) {}
 inline Value::Value(const Value&) = default;
 inline Value::Value(Value&&) noexcept = default;
@@ -154,12 +172,11 @@ inline Value::~Value() {
     if (items_.empty() && entries_.empty()) return;
     std::vector<Value> stack;
     auto push_children = [&](Value& node) {
-        for (Value& i : node.items_)
-            if (!i.items_.empty() || !i.entries_.empty()) stack.push_back(std::move(i));
-        node.items_.clear();
+        for (Value& i : node.items_) detail::keep_for_later(stack, i);
+        node.items_.clear();  // one that could not be kept is dropped here, a level deeper
         for (Entry& e : node.entries_) {
-            if (!e.key.items_.empty() || !e.key.entries_.empty()) stack.push_back(std::move(e.key));
-            if (!e.value.items_.empty() || !e.value.entries_.empty()) stack.push_back(std::move(e.value));
+            detail::keep_for_later(stack, e.key);
+            detail::keep_for_later(stack, e.value);
         }
         node.entries_.clear();
     };
@@ -246,31 +263,18 @@ inline void Value::wipe_tree() noexcept {
     num_ = 0;
     if (items_.empty() && entries_.empty()) return;
     std::vector<Value> stack;
+    auto child = [&](Value& c) {
+        detail::keep_for_later(stack, c);
+        c.wipe_tree();  // a leaf, one moved to `stack`, or one there is no memory for
+    };
     auto drain = [&](Value& node) {
         wipe(node.data_);
         node.num_ = 0;
-        for (Value& i : node.items_) {
-            if (i.items_.empty() && i.entries_.empty()) {
-                wipe(i.data_);
-                i.num_ = 0;
-            } else {
-                stack.push_back(std::move(i));
-            }
-        }
+        for (Value& i : node.items_) child(i);
         node.items_.clear();
         for (Entry& e : node.entries_) {
-            if (e.key.items_.empty() && e.key.entries_.empty()) {
-                wipe(e.key.data_);
-                e.key.num_ = 0;
-            } else {
-                stack.push_back(std::move(e.key));
-            }
-            if (e.value.items_.empty() && e.value.entries_.empty()) {
-                wipe(e.value.data_);
-                e.value.num_ = 0;
-            } else {
-                stack.push_back(std::move(e.value));
-            }
+            child(e.key);
+            child(e.value);
         }
         node.entries_.clear();
     };
