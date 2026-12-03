@@ -1981,13 +1981,12 @@ TEST(c5_event_that_does_not_decode_ends_nothing_else) {
 
         std::optional<Subscription> own;
         std::atomic<bool> go{false};
-        std::atomic<bool> ended{false};
+        std::atomic<int> ended{-1};
         auto mine = route->subscribe<Detail>(
             "e",
             [&](const Detail&) {
                 while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                CHECK(own->unsubscribe().has_value());
-                ended.store(true);
+                ended.store(own->unsubscribe().has_value() ? 1 : 0);
             },
             on_end);
         CHECK(mine.has_value());
@@ -1996,7 +1995,8 @@ TEST(c5_event_that_does_not_decode_ends_nothing_else) {
         c.rstate.push_event(id, good);
         c.rstate.push_event(id, bad);
         go.store(true);
-        CHECK(eventually([&] { return ended.load(); }));
+        CHECK(eventually([&] { return ended.load() != -1; }));
+        CHECK_EQ(ended.load(), 1);
         CHECK_EQ(c.rstate.unsub_count.load(), 1);
 
         auto sub = route->subscribe<Detail>("e", [&](const Detail&) { ends.fetch_add(1); }, on_end);
