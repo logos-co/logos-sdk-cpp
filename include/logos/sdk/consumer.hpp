@@ -172,6 +172,11 @@ private:
     bool unallocated_ = false;
 };
 
+namespace detail {
+// What the SDK's own typed event callback returns: `no` when the event did not decode.
+enum class EventDecoded : bool { no, yes };
+}  // namespace detail
+
 class EventCallback {  // as `CompletionCallback`
 public:
     EventCallback() noexcept = default;
@@ -203,21 +208,29 @@ public:
     explicit operator bool() const noexcept { return box_ != nullptr; }
     bool unallocated() const noexcept { return unallocated_; }
 
-    void operator()(std::vector<std::uint8_t> bytes) {
-        if (box_ != nullptr) box_->call(std::move(bytes));
+    // `no` only from the SDK's own typed callback.
+    detail::EventDecoded operator()(std::vector<std::uint8_t> bytes) {
+        return box_ != nullptr ? box_->call(std::move(bytes)) : detail::EventDecoded::yes;
     }
 
 private:
     struct Concept {
         virtual ~Concept() = default;
-        virtual void call(std::vector<std::uint8_t> bytes) = 0;
+        virtual detail::EventDecoded call(std::vector<std::uint8_t> bytes) = 0;
     };
     template <class Fn>
     struct Model final : Concept {
         Fn fn;
         template <class U>
         explicit Model(U&& u) : fn(std::forward<U>(u)) {}
-        void call(std::vector<std::uint8_t> bytes) override { fn(std::move(bytes)); }
+        detail::EventDecoded call(std::vector<std::uint8_t> bytes) override {
+            if constexpr (std::is_same_v<std::invoke_result_t<Fn&, std::vector<std::uint8_t>>, detail::EventDecoded>) {
+                return fn(std::move(bytes));
+            } else {
+                fn(std::move(bytes));
+                return detail::EventDecoded::yes;
+            }
+        }
     };
     Concept* box_ = nullptr;
     bool unallocated_ = false;
@@ -317,6 +330,15 @@ inline Result<Ev> decode_checked_event(std::span<const std::uint8_t> bytes) {
     if (!dec) return unexpected(module_error("event payload does not match its schema"));
     return std::move(*dec);
 }
+
+namespace detail {
+// One fixed line: the event's name, never its payload.
+inline void note_undecodable_event(std::string_view event) noexcept {
+    const std::string_view e = clip_utf8(event, kMaxMethodInText);
+    std::fprintf(stderr, "logos-sdk-cpp: an event `%.*s` does not decode as its type; its subscription ends\n",
+                 static_cast<int>(e.size()), e.data());
+}
+}  // namespace detail
 
 // --- Route control data types (wire-identical to logos.runtime_control) --------------------------
 
@@ -916,6 +938,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     }
 
     Result<void> unsubscribe_and_stop() noexcept;
+    void end_undecodable() noexcept;
 
     bool start_delivery() noexcept {
         auto self = shared_from_this();
@@ -1245,6 +1268,25 @@ inline void SubShared::delivery_loop() noexcept {
     (void)handoff_exec->post(Closure([set = release_set, join_id] { set->release_one(join_id); }));
 }
 
+// [G339, IMPL] The helper's last step of what the binding promises (IF l.1472): a typed event that does not decode
+// ends the subscription. What waits behind it is dropped, not drained as by the bound: it came after the lost one.
+inline void SubShared::end_undecodable() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        closed = true;
+        for (auto& ev : events) wipe(ev);
+        events.clear();
+    }
+    const auto r = route_weak.lock();
+    if (!r) return;
+    {
+        const RouteShared::Operation wait(*r);  // for a `subscribe` that has not given the identifier yet
+    }
+    if (!subscribed.load(std::memory_order_acquire) || unsubscribed.exchange(true, std::memory_order_acq_rel)) return;
+    (void)r->raw_unsubscribe(id());
+    fire_end_once(ErrorCode::Module);
+}
+
 inline bool SubShared::deliver_next() noexcept {
     std::vector<std::uint8_t> ev;
     std::optional<ErrorCode> end_code;
@@ -1268,12 +1310,17 @@ inline bool SubShared::deliver_next() noexcept {
             wipe(ev);
             return true;
         }
-        const ActiveRouteHandlerGuard rg(route_id);
-        const ActiveSubHandlerGuard sg(this);
-        if (!catch_all([&] { on_event(std::move(ev)); })) {
-            if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
+        EventDecoded decoded = EventDecoded::yes;
+        {
+            const ActiveRouteHandlerGuard rg(route_id);
+            const ActiveSubHandlerGuard sg(this);
+            if (!catch_all([&] { decoded = on_event(std::move(ev)); })) {
+                if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
+            }
         }
-        return true;
+        if (decoded == EventDecoded::yes) return true;
+        end_undecodable();
+        return false;
     }
     if (is_overflow && subscribed.load(std::memory_order_acquire) &&
         !unsubscribed.exchange(true, std::memory_order_acq_rel)) {
@@ -1826,10 +1873,17 @@ public:
                                    std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
         using Fn = std::decay_t<OnEvent>;
         Fn fn(std::forward<OnEvent>(on_event));
-        EventCallback raw_cb([fn = std::move(fn), sensitive](std::vector<std::uint8_t> bytes) mutable {
-            auto ev = decode_checked_event<Ev>(bytes);
+        EventCallback raw_cb([fn = std::move(fn), name = std::string(event_name),
+                              sensitive](std::vector<std::uint8_t> bytes) mutable {
+            Result<Ev> ev = unexpected(Failure(ErrorCode::Module));
+            catch_all([&] { ev = decode_checked_event<Ev>(bytes); });  // no memory for it is no exception of `fn`
             if (sensitive) wipe(bytes);
-            if (ev) fn(*ev);
+            if (!ev) {
+                detail::note_undecodable_event(name);
+                return detail::EventDecoded::no;
+            }
+            fn(*ev);
+            return detail::EventDecoded::yes;
         });
         return subscribe_raw_bounded(event_name, delivery_bound, std::move(raw_cb), std::move(on_end));
     }

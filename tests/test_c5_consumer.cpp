@@ -10,7 +10,8 @@
 // - Fable C1: `AsyncCall` coroutine resumes via posted resume on executor thread, NEVER inline on
 //   the completion callback's thread.
 // - G339: subscription delivery bound drains already-queued events on overflow, unsubscribes, and
-//   fires `on_end(ErrorCode::Module)`; self-unsubscribe inside event handler does not deadlock.
+//   fires `on_end(ErrorCode::Module)`; self-unsubscribe inside event handler does not deadlock. An
+//   event that does not decode, or has no bytes, ends the subscription too.
 // - G339, §3.3: a confined instance's event handlers, end reports and completions run on its module
 //   thread; a worker whose subscription ended itself is joined before destroy returns.
 // - Handler rules (IF l.1934-1940, §3.3): sync call refused on confined module thread (`NOT_READY`),
@@ -42,6 +43,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -245,9 +249,15 @@ void mock_route_release_resp(logos_route_handle_t* r, std::uint8_t* p, std::size
     delete[] p;
 }
 
+struct NotThrown {  // through a C binding
+    int due = secret_scan::fail_new(0);
+    ~NotThrown() { secret_scan::fail_new(due); }
+};
+
 logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
                                     logos_subscription_id_t* out_id) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const NotThrown own_memory;
     const MockRouteState::Op op(*st);
     logos_subscription_id_t id = 0;
     {
@@ -262,6 +272,7 @@ logos_result_t mock_route_subscribe(logos_route_handle_t* r, const char*, logos_
 
 logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t sid) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const NotThrown own_memory;
     const MockRouteState::Op op(*st);
     st->unsub_count.fetch_add(1, std::memory_order_acq_rel);
     if (st->order_mu != nullptr && st->order_log != nullptr) {
@@ -276,6 +287,7 @@ logos_result_t mock_route_unsubscribe(logos_route_handle_t* r, logos_subscriptio
 
 void mock_route_release(logos_route_handle_t* r) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    const NotThrown own_memory;
     const MockRouteState::Op op(*st);
     st->release_count.fetch_add(1, std::memory_order_acq_rel);
     if (st->order_mu != nullptr && st->order_log != nullptr) {
@@ -293,10 +305,7 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
                                        const logos_async_options_t*, const logos_async_callbacks_t* cbs,
                                        logos_async_call_t* out_call) {
     auto* st = static_cast<MockRouteState*>(r->state);
-    struct NotThrown {  // through a C binding
-        int due = secret_scan::fail_new(0);
-        ~NotThrown() { secret_scan::fail_new(due); }
-    } const own_memory;
+    const NotThrown own_memory;
     const MockRouteState::Op op(*st);
     auto cs = std::make_shared<MockAsyncCallState>();
     cs->complete = cbs->complete;
@@ -1830,7 +1839,206 @@ TEST(c5_awaited_call_whose_callback_cannot_be_allocated_is_answered) {
     }
 }
 
+// --- An event that is lost ends its subscription (G339, [IMPL]) -------------------------------------
+
+// What the process writes to standard error from here to `stop`.
+class StderrText {
+public:
+#if defined(__unix__) || defined(__APPLE__)
+    static constexpr bool kKept = true;
+    StderrText() {
+        std::fflush(stderr);
+        saved_ = dup(2);
+        dup2(fileno(file_), 2);
+    }
+    std::string stop() {
+        std::fflush(stderr);
+        dup2(saved_, 2);
+        close(saved_);
+        std::string text(static_cast<std::size_t>(lseek(fileno(file_), 0, SEEK_END)), '\0');
+        const auto n = pread(fileno(file_), text.data(), text.size(), 0);
+        std::fclose(file_);
+        text.resize(n < 0 ? 0 : static_cast<std::size_t>(n));
+        std::fputs(text.c_str(), stderr);
+        return text;
+    }
+
+private:
+    std::FILE* file_ = std::tmpfile();
+    int saved_ = -1;
+#else
+    static constexpr bool kKept = false;
+    std::string stop() { return {}; }
+#endif
+};
+
+// A typed helper decodes each event (IF l.1507). One that does not decode cannot be delivered, so it ends the
+// subscription (as IF l.1472 has it for the binding), and no later event is delivered.
+TEST(c5_typed_event_that_does_not_decode_ends_the_subscription) {
+    const std::vector<std::uint8_t> good = encode_unchecked(Detail{});
+    const std::uint8_t bad[1] = {0x01};
+    for (const bool confined : {false, true}) {
+        for (const bool early : {false, true}) {  // before `subscribe` has returned
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> heard{0};
+            std::atomic<int> ends{0};
+            std::atomic<int> code{-1};
+            const auto push = [&](logos_subscription_id_t id) {
+                c.rstate.push_event(id, bad);
+                c.rstate.push_event(id, good);
+            };
+            if (early) c.rstate.on_subscribed = push;
+            auto sub = route->subscribe<Detail>(
+                "e", [&](const Detail&) { heard.fetch_add(1); },
+                [&](ErrorCode ec) {
+                    code.store(static_cast<int>(ec));
+                    ends.fetch_add(1);
+                });
+            CHECK(sub.has_value());
+            if (!early) push(sub->id());
+            CHECK(eventually([&] { return ends.load() == 1; }));
+            CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+            CHECK_EQ(c.rstate.unsub_count.load(), 1);
+            CHECK(sub->unsubscribe().has_value());
+            route->release();
+            c.close();
+            CHECK_EQ(heard.load(), 0);
+            CHECK_EQ(ends.load(), 1);
+            CHECK_EQ(c.rstate.unsub_count.load(), 1);
+            CHECK(!c.core->failed.failed());
+        }
+    }
+}
+
+// What waited behind it is erased and dropped, not drained as past the bound: it came after the lost one. The
+// line that says why names the event, and has nothing of the payload.
+TEST(c5_typed_event_that_does_not_decode_drops_what_waits) {
+    const std::string secret = secret_scan::long_secret();
+    const std::span<const std::uint8_t> bad(reinterpret_cast<const std::uint8_t*>(secret.data()), secret.size());
+    const std::vector<std::uint8_t> good = encode_unchecked(Detail{});
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> heard{0};
+        std::atomic<int> ends{0};
+        std::atomic<bool> go{false};
+        auto sub = route->subscribe<Detail>(
+            "shop.sold",
+            [&](const Detail&) {
+                heard.fetch_add(1);
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            },
+            [&](ErrorCode) { ends.fetch_add(1); }, /*sensitive=*/true);
+        CHECK(sub.has_value());
+        secret_scan::start();
+        StderrText text;
+        c.rstate.push_event(sub->id(), good);
+        CHECK(eventually([&] { return heard.load() == 1; }));
+        for (int i = 0; i < 3; ++i) c.rstate.push_event(sub->id(), bad);
+        c.rstate.push_event(sub->id(), good);
+        go.store(true);
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        CHECK(sub->unsubscribe().has_value());
+        const std::string said = text.stop();
+        CHECK_EQ(secret_scan::stop(), 0);
+        if (StderrText::kKept) {
+            CHECK(said == "logos-sdk-cpp: an event `shop.sold` does not decode as its type; its subscription ends\n");
+        }
+        route->release();
+        c.close();
+        CHECK_EQ(heard.load(), 1);
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+    }
+}
+
+// No end for what the author ended, nor on a failed instance; and a raw subscription takes the bytes as they are.
+TEST(c5_event_that_does_not_decode_ends_nothing_else) {
+    const std::vector<std::uint8_t> good = encode_unchecked(Detail{});
+    const std::uint8_t bad[1] = {0x01};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> ends{0};
+        const auto on_end = [&](ErrorCode) { ends.fetch_add(1); };
+
+        std::atomic<int> raw_heard{0};
+        auto raw = route->subscribe_raw(
+            "e",
+            [&](std::vector<std::uint8_t>) {
+                raw_heard.fetch_add(1);
+                return false;  // nobody's business
+            },
+            on_end);
+        CHECK(raw.has_value());
+        c.rstate.push_event(raw->id(), bad);
+        c.rstate.push_event(raw->id(), good);
+        CHECK(eventually([&] { return raw_heard.load() == 2; }));
+        CHECK_EQ(c.rstate.unsub_count.load(), 0);
+
+        std::optional<Subscription> own;
+        std::atomic<bool> go{false};
+        std::atomic<bool> ended{false};
+        auto mine = route->subscribe<Detail>(
+            "e",
+            [&](const Detail&) {
+                while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                CHECK(own->unsubscribe().has_value());
+                ended.store(true);
+            },
+            on_end);
+        CHECK(mine.has_value());
+        const logos_subscription_id_t id = mine->id();
+        own = std::move(*mine);
+        c.rstate.push_event(id, good);
+        c.rstate.push_event(id, bad);
+        go.store(true);
+        CHECK(eventually([&] { return ended.load(); }));
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+
+        auto sub = route->subscribe<Detail>("e", [&](const Detail&) { ends.fetch_add(1); }, on_end);
+        CHECK(sub.has_value());
+        c.core->mark_failed_and_report("test");
+        c.rstate.push_event(sub->id(), bad);
+        route->release();
+        c.close();
+        CHECK_EQ(ends.load(), 0);
+        CHECK_EQ(c.rstate.unsub_count.load(), 3);
+    }
+}
+
 #if LOGOS_SDK_EXCEPTIONS
+// An event that there is no memory to decode is lost too. It is no exception of the author's handler.
+TEST(c5_typed_event_without_memory_to_decode_ends_the_subscription) {
+    const std::vector<std::uint8_t> good = encode_unchecked(secret_detail());
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::atomic<int> heard{0};
+        std::atomic<int> ends{0};
+        auto sub = route->subscribe<Detail>(
+            "e",
+            [&](const Detail&) {
+                heard.fetch_add(1);
+                secret_scan::fail_new(1);  // on this thread, the next event's
+            },
+            [&](ErrorCode) { ends.fetch_add(1); });
+        CHECK(sub.has_value());
+        for (int i = 0; i < 3; ++i) c.rstate.push_event(sub->id(), good);
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        CHECK(!c.core->failed.failed());
+        CHECK(sub->unsubscribe().has_value());
+        route->release();
+        c.close();
+        CHECK_EQ(heard.load(), 1);
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+    }
+}
+
 // A preparation that throws leaves no call behind that destroy would wait for.
 TEST(c5_preparation_out_of_memory_is_over) {
     for (const bool runtime_control : {false, true}) {
