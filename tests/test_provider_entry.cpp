@@ -5,6 +5,7 @@
 // the instance's own thread makes progress (IF l.1928, l.2076; G335).
 #include "check.hpp"
 #include "fake_host.hpp"
+#include "owned_frame.hpp"
 #include "secret_scan.hpp"
 
 #include <logos/sdk/consumer.hpp>
@@ -1443,6 +1444,129 @@ TEST(entry_marked_payloads_are_erased_after_a_sync_bridge) {
         wipe(*r);
         inst.destroy();
         CHECK_EQ(secret_scan::stop(), 0);
+    }
+}
+
+// --- A frame of an author's own coroutine type, destroyed while it is suspended ----------------------
+
+// On the thread that resumes the instance's coroutines. Records, and leaves the checks to the test's thread.
+template <class F>
+void on_resume_thread(Instance& inst, F fn) {
+    auto done = std::make_shared<Gate>();
+    Executor* ex = inst.ctx().core->resume_executor_ensure_started();
+    CHECK(ex != nullptr && ex->post(Closure([&fn, done] {
+        fn();
+        done->set();
+    })));
+    CHECK(done->wait(60s));
+}
+
+// The frame is destroyed there before what it waits for comes, or with its resume posted already. `come` returns once
+// that has resumed whoever waits for it.
+template <class Await, class Come>
+bool destroyed_while_suspended(Instance& inst, bool posted, Await await, Come come) {
+    bool suspended = false;
+    on_resume_thread(inst, [&] {
+        const OwnedFrame frame = await();
+        suspended = !frame.h.done();
+        if (posted) come();
+    });
+    if (!posted) come();
+    on_resume_thread(inst, [] {});  // what was posted before has run
+    return suspended;
+}
+
+OwnedFrame awaits_lane(std::shared_ptr<Lane> lane, Invocation inv, std::function<Result<Detail>(Invocation&)> work) {
+    auto r = co_await run_on_lane<Detail>(std::move(lane), std::move(inv), "m", std::move(work));
+    wipe_typed(r);
+}
+
+// Runs once the job before it has ended, on a lane of one worker.
+struct NextJob final : LaneJobBase {
+    Gate* ran;
+    explicit NextJob(Gate& g) noexcept : ran(&g) {}
+    std::string_view method() const noexcept override { return "next"; }
+    bool is_cancelled() const noexcept override { return false; }
+    void run() override { ran->set(); }
+    void reject(ErrorCode) noexcept override {}
+};
+
+TEST(entry_frame_destroyed_while_its_lane_job_runs) {
+    for (const bool confined : {false, true}) {
+        for (const bool posted : {false, true}) {
+            Instance inst(confined);
+            const auto lane = inst.ctx().services.add_lane({});
+            Gate begun, go, ended;
+            std::atomic<bool> whole{false};
+            auto captured = std::make_shared<std::string>("what the job captured");
+            const std::weak_ptr<std::string> kept = captured;
+            secret_scan::start();
+            const bool suspended = destroyed_while_suspended(
+                inst, posted,
+                [&] {
+                    return awaits_lane(lane, Invocation(inst.ctx().services),
+                                       [&, mine = std::exchange(captured, nullptr)](Invocation& inv) -> Result<Detail> {
+                                           begun.set();
+                                           (void)go.wait();
+                                           whole.store(*mine == "what the job captured" && !inv.is_cancelled());
+                                           return secret_detail();
+                                       });
+                },
+                [&] {
+                    (void)begun.wait();
+                    go.set();
+                    (void)lane->submit(std::make_shared<NextJob>(ended));
+                    (void)ended.wait();
+                });
+            CHECK(suspended);
+            CHECK(whole.load());
+            CHECK(ended.open);
+            inst.destroy();
+            CHECK(kept.expired());
+            CHECK_EQ(secret_scan::stop(), 0);
+        }
+    }
+}
+
+OwnedFrame awaits_publish(Services services) {
+    const Detail event;
+    (void)co_await services.publish_async("e", event);
+}
+
+// In shared mode the callback is made there and then, and nothing suspends.
+TEST(entry_frame_destroyed_while_its_event_is_published) {
+    for (const bool confined : {false, true}) {
+        for (const bool posted : {false, true}) {
+            Instance inst(confined, /*publishes=*/true);
+            Gate go;
+            inst.host.on_publish = [&] {
+                if (confined) (void)go.wait();
+            };
+            const Services services = inst.ctx().services;
+            const bool suspended = destroyed_while_suspended(
+                inst, posted, [&] { return awaits_publish(services); },
+                [&] {
+                    go.set();
+                    (void)services.publish("e", Detail{});  // the publisher takes it after the first one's answer
+                    (void)until([&] { return inst.host.publishes.load() == 2; });
+                });
+            CHECK_EQ(suspended, confined);
+            CHECK_EQ(inst.host.publishes.load(), 2);
+        }
+    }
+}
+
+OwnedFrame awaits_cancel(Invocation inv) { (void)co_await inv.cancelled(); }
+
+TEST(entry_frame_destroyed_while_it_waits_for_its_cancel) {
+    for (const bool confined : {false, true}) {
+        for (const bool posted : {false, true}) {
+            Instance inst(confined);
+            const Invocation inv(inst.ctx().services);
+            CHECK(destroyed_while_suspended(
+                inst, posted, [&] { return awaits_cancel(inv.borrow_view()); },
+                [&] { inv.state_ptr()->signal_cancel(/*is_teardown=*/false); }));
+        }
     }
 }
 

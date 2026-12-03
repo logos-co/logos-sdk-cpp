@@ -79,6 +79,7 @@ struct Host {
     std::atomic<int> calls{0};      // Runtime Control calls
     std::atomic<int> accesses{0};   // uses of the invocation access
     std::atomic<int> publishes{0};
+    std::function<void()> on_publish;  // inside the callback
     std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
     logos_runtime_control_binding_t rc{};
     ReportCall report{&report_releases};
@@ -142,7 +143,9 @@ inline logos_module_init_input_t make_input(Host& h, bool publishes = false) {
     if (publishes) {
         in.publish_user_data = &h;
         in.publish = [](void* user_data, const char*, const std::uint8_t*, std::size_t) {
-            static_cast<Host*>(user_data)->publishes.fetch_add(1);
+            auto* h = static_cast<Host*>(user_data);
+            h->publishes.fetch_add(1);
+            if (h->on_publish) h->on_publish();
             return LOGOS_OK;
         };
     }

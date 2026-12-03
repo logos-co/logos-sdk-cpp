@@ -755,7 +755,7 @@ public:
     Awaiter operator co_await() && noexcept { return Awaiter{this}; }
 
 private:
-    // With the frame that awaits it, if one does.
+    // A coroutine that still awaits it, in a frame that stays, would be resumed into a call that is gone.
     void drop() noexcept {
         if (cell_) cell_->abandon();
         cancel_and_release();
@@ -846,7 +846,7 @@ public:
     Awaiter operator co_await() && noexcept { return Awaiter{this}; }
 
 private:
-    // With the frame that awaits it, if one does.
+    // A coroutine that still awaits it, in a frame that stays, would be resumed into a call that is gone.
     void drop() noexcept {
         if (cell_) cell_->abandon();
         cancel_and_release();

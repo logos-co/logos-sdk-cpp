@@ -18,6 +18,7 @@
 //   route op inside its own handler refused (`NOT_READY`), route release inside its own handler
 //   deferred off-thread.
 #include "check.hpp"
+#include "owned_frame.hpp"
 #include "secret_scan.hpp"
 
 #include <logos/sdk/consumer.hpp>
@@ -2974,24 +2975,6 @@ struct QueuedExecutor final : Executor {
     void run_all() {
         for (auto& f : std::exchange(q, {})) f();
     }
-};
-
-// A coroutine type of the author's, whose owner destroys the frame.
-struct OwnedFrame {
-    struct promise_type {
-        OwnedFrame get_return_object() noexcept {
-            return OwnedFrame{std::coroutine_handle<promise_type>::from_promise(*this)};
-        }
-        std::suspend_never initial_suspend() noexcept { return {}; }
-        std::suspend_always final_suspend() noexcept { return {}; }
-        void return_void() noexcept {}
-        void unhandled_exception() noexcept { std::abort(); }
-    };
-    explicit OwnedFrame(std::coroutine_handle<promise_type> handle) noexcept : h(handle) {}
-    OwnedFrame(const OwnedFrame&) = delete;
-    OwnedFrame& operator=(const OwnedFrame&) = delete;
-    ~OwnedFrame() { h.destroy(); }
-    std::coroutine_handle<promise_type> h;
 };
 
 // Not templates: gcc refuses a coroutine template of an anonymous namespace.
