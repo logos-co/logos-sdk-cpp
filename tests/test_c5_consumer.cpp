@@ -2080,6 +2080,33 @@ TEST(c5_typed_event_without_memory_to_decode_ends_the_subscription) {
     }
 }
 
+// [SPEC INTERFACE l.1960] The handle is released also when an allocation fails before the release set has it.
+TEST(c5_route_handle_out_of_memory_is_released) {
+    for (const bool valid : {true, false}) {
+        bool failed = true;
+        int n = 1;
+        for (; n < 50 && failed; ++n) {
+            ConfinedConsumer c;
+            logos_route_handle_t handle = make_mock_route(c.rstate);
+            auto vtable = *handle.vtable;
+            if (!valid) vtable.call = nullptr;
+            handle.vtable = &vtable;
+            bool opened = false;
+            secret_scan::fail_new(n);
+            const bool done = catch_all([&] {
+                opened = Route::from_raw(handle, c.core->release_set, &c.core->service_thread, nullptr, c.core.get())
+                             .has_value();
+            });
+            failed = secret_scan::fail_new(0) == 0;
+            CHECK_EQ(opened, done && valid);
+            c.close();
+            CHECK_EQ(c.rstate.release_count.load(), 1);
+        }
+        CHECK(!failed);
+        CHECK(n > (valid ? 5 : 1));
+    }
+}
+
 // A preparation that throws leaves no call behind that destroy would wait for.
 TEST(c5_preparation_out_of_memory_is_over) {
     for (const bool runtime_control : {false, true}) {

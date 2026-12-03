@@ -1549,12 +1549,13 @@ public:
                                   Executor* handoff_exec, Executor* resume_exec = nullptr,
                                   detail::InstanceCore* core = nullptr, EndCallback on_end = {},
                                   SubEndCallback on_sub_end = {}) {
-        if (auto chk = abi_check::check_route_handle(&handle); !chk) {
-            if (handle.vtable != nullptr && handle.vtable->release != nullptr) {
-                catch_all([&] { handle.vtable->release(&handle); });
-            }
-            return unexpected(std::move(chk).error());
-        }
+        // [SPEC INTERFACE l.1960] Until the release set has the route, also when an allocation fails before.
+        bool in_set = false;
+        const detail::AtEnd release_handle([&]() noexcept {
+            if (in_set || handle.vtable == nullptr || handle.vtable->release == nullptr) return;
+            catch_all([&] { handle.vtable->release(&handle); });
+        });
+        if (auto chk = abi_check::check_route_handle(&handle); !chk) return unexpected(std::move(chk).error());
         if (!release_set) release_set = std::make_shared<ReleaseSet>();
         auto shared = std::make_shared<detail::RouteShared>();
         shared->route_id = release_set->alloc_id();
@@ -1570,6 +1571,7 @@ public:
 
         auto rel_entry = std::make_shared<detail::RouteReleaseEntry>(shared);
         release_set->insert_with_id(shared->release_entry_id, std::move(rel_entry), kReleasePhaseRoute);
+        in_set = true;
 
         // Register route end and subscription end observers on the materialized route handle.
         logos_result_t oe{LOGOS_OK, nullptr, nullptr, 0};
