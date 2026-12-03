@@ -3,7 +3,8 @@
 //   TEST(name) { CHECK(cond); CHECK_EQ(a, b); }
 //
 // Each suite is one program; `main` runs every TEST in it, prints one line per failed check and a
-// summary, and exits nonzero if anything failed.
+// summary, and exits nonzero if anything failed. With CHECK_PROGRESS set, each test's name goes to
+// stderr as it begins, so a run that does not end shows where it is.
 #ifndef LOGOS_SDK_TESTS_CHECK_HPP
 #define LOGOS_SDK_TESTS_CHECK_HPP
 
@@ -56,7 +57,9 @@ std::string show(const T& v) {
 }
 
 inline int run_all(const char* suite) {
+    const bool progress = std::getenv("CHECK_PROGRESS") != nullptr;
     for (const Case& c : cases()) {
+        if (progress) std::fprintf(stderr, "     test %s\n", c.name);
         const int before = failures();
         c.fn();
         if (failures() != before) std::printf("     in %s\n", c.name);

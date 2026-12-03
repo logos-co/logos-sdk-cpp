@@ -155,10 +155,8 @@ let
         ${c2.legEnv}
         mkdir work
         cd work
-        if sh ../tests/run-leg.sh > ../report.txt 2>&1; then
-          cat ../report.txt
-        else
-          cat ../report.txt
+        # As it runs, so that a step that does not end shows where it is.
+        if ! (set -o pipefail; sh ../tests/run-leg.sh 2>&1 | tee ../report.txt); then
           exit 1
         fi
         cd ..

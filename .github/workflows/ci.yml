@@ -7,6 +7,8 @@ on:
 
 jobs:
   nix-checks:
+    # A normal run takes about 25 minutes; one that hangs is ended long before GitHub's 6 hours.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +28,7 @@ jobs:
         run: nix flake check --no-update-lock-file --print-build-logs
 
   sanitizers-linux:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

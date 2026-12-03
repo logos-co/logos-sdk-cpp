@@ -33,9 +33,23 @@ if [ "$EXCEPTIONS" = 0 ]; then cxxflags="$cxxflags -fno-exceptions"; fi
 
 say "== leg: $($CXX --version | head -1), -std=$STD, exceptions $EXCEPTIONS, $os"
 
-# 1. The unit suites.
+# 1. The unit suites. Each test's name is shown as it begins, and a run that has not ended after
+#    UNIT_LIMIT seconds (900 by default) is ended: the last name shown is the test that did not end.
+limit=${UNIT_LIMIT:-900}
+bound=
+if command -v timeout > /dev/null 2>&1; then bound="timeout -k 10 $limit"; fi
 if $CXX $cxxflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
-  if ./unit > unit.txt 2> unit.err; then say "ok   $(tail -1 unit.txt)"; else cat unit.txt; bad "unit suites"; fi
+  { CHECK_PROGRESS=1 $bound ./unit 2>&1 > unit.txt; echo $? > unit.rc; } | tee unit.err | while IFS= read -r line; do
+    case $line in "     test "*) echo "$line" ;; esac
+  done
+  rc=$(cat unit.rc)
+  if [ "$rc" = 0 ]; then
+    say "ok   $(tail -1 unit.txt)"
+  elif [ -n "$bound" ] && { [ "$rc" = 124 ] || [ "$rc" = 137 ]; }; then
+    cat unit.txt; bad "unit suites: no end after $limit s, in $(grep '^     test ' unit.err | tail -1 | sed 's/^     test //')"
+  else
+    cat unit.txt; bad "unit suites (exit $rc)"
+  fi
   grep '^     race:' unit.txt || true
 else
   bad "unit suites do not compile"
