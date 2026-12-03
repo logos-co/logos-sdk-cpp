@@ -2107,6 +2107,42 @@ TEST(c5_route_handle_out_of_memory_is_released) {
     }
 }
 
+// [SPEC INTERFACE l.1957] A subscription that the binding made is ended there when the SDK has no memory to keep
+// it, and no worker of it stays. Its state lives as long as the binding may use it (IF l.1436).
+TEST(c5_subscription_out_of_memory_is_ended) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (const logos_error_code_t unsub_code : {LOGOS_OK, LOGOS_ERR_TRANSPORT}) {
+            int after_subscribe = 0;
+            bool failed = true;
+            for (int n = 1; n < 50 && failed; ++n) {
+                ConfinedConsumer c(confined);
+                auto route = c.open();
+                CHECK(route.has_value());
+                c.rstate.unsub_code = unsub_code;
+                auto state = std::make_shared<int>(0);
+                const std::weak_ptr<int> alive = state;
+                EventCallback on_event([state = std::move(state)](std::vector<std::uint8_t>) {});
+                Result<Subscription> sub = unexpected(Failure(ErrorCode::NotReady));
+                secret_scan::fail_new(n);
+                (void)catch_all([&] { sub = route->subscribe_raw("e", std::move(on_event)); });
+                failed = secret_scan::fail_new(0) == 0;
+                CHECK_EQ(sub.has_value(), !failed);
+                if (sub) CHECK_EQ(sub->unsubscribe().has_value(), unsub_code == LOGOS_OK);
+                const bool subscribed = c.rstate.next_sub != 1;
+                if (failed && subscribed) ++after_subscribe;
+                CHECK_EQ(c.rstate.unsub_count.load(), subscribed ? 1 : 0);
+                if (subscribed && unsub_code != LOGOS_OK) c.rstate.push_event(1, ev);  // the Runtime may still do this
+                route->release();
+                CHECK(alive.expired());
+                c.close();
+            }
+            CHECK(!failed);
+            CHECK(after_subscribe > 2);
+        }
+    }
+}
+
 // A preparation that throws leaves no call behind that destroy would wait for.
 TEST(c5_preparation_out_of_memory_is_over) {
     for (const bool runtime_control : {false, true}) {

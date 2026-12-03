@@ -1010,7 +1010,8 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     std::mutex subs_mu;
     std::unordered_map<logos_subscription_id_t, std::shared_ptr<SubShared>> subs_by_id;
     std::unordered_map<logos_subscription_id_t, ErrorCode> pending_sub_ends;
-    std::vector<std::shared_ptr<SubShared>> retired_subs;  // kept alive until `handle.vtable->release` returns
+    // Each subscription's state, from before the binding has it until `handle.vtable->release` returns.
+    std::vector<std::shared_ptr<SubShared>> kept_subs;
     const std::shared_ptr<OpenCalls> open_calls = std::make_shared<OpenCalls>();
 
     Executor* effective_resume_exec() noexcept {
@@ -1040,11 +1041,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         catch_all([&] { r = handle.vtable->unsubscribe(&handle, sid); });
         {
             std::lock_guard<std::mutex> lock(subs_mu);
-            auto it = subs_by_id.find(sid);
-            if (it != subs_by_id.end()) {
-                retired_subs.push_back(std::move(it->second));
-                subs_by_id.erase(it);
-            }
+            subs_by_id.erase(sid);
         }
         return abi_check::read_status(r);
     }
@@ -1064,10 +1061,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         {
             std::lock_guard<std::mutex> lock(subs_mu);
             subs.reserve(subs_by_id.size());
-            for (auto& kv : subs_by_id) {
-                subs.push_back(kv.second);
-                retired_subs.push_back(kv.second);
-            }
+            for (auto& kv : subs_by_id) subs.push_back(kv.second);
             subs_by_id.clear();
         }
         for (auto& sub : subs) {
@@ -1093,12 +1087,12 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         if (callbacks) callbacks->close();
 
         // 4. Now that `vtable->release` has returned, no more runtime callbacks can fire on this
-        //    route, so retired subscription boxes and end callbacks can be safely dropped
+        //    route, so subscription states and end callbacks can be safely dropped
         //    (breaking any reference cycle when a user callback captures a `Route` handle).
         std::vector<std::shared_ptr<SubShared>> drop_subs;
         {
             std::lock_guard<std::mutex> lock(subs_mu);
-            drop_subs.swap(retired_subs);
+            drop_subs.swap(kept_subs);
         }
         EndCallback drop_end;
         SubEndCallback drop_sub_end;
@@ -1823,6 +1817,14 @@ public:
         if (!sub->start_delivery()) {
             return unexpected(module_error("failed to start subscription delivery thread"));
         }
+        // [SPEC INTERFACE l.1957] Unless it is given to the caller, also when an allocation fails: it is ended at the
+        // binding, and its worker is joined.
+        bool given = false;
+        const detail::AtEnd stop([&]() noexcept {
+            if (given) return;
+            if (sub->release_entry_id != 0) (void)sub->release_set->release_one(sub->release_entry_id);
+            (void)sub->unsubscribe_and_stop();
+        });
 
         std::string ev(event_name);
         logos_subscription_id_t sid = 0;
@@ -1835,6 +1837,7 @@ public:
                     // An end kept from before this call is of no subscription that can still begin.
                     std::lock_guard<std::mutex> lock(shared_->subs_mu);
                     shared_->pending_sub_ends.clear();
+                    shared_->kept_subs.push_back(sub);
                 }
                 logos_route_handle_t& h = shared_->handle;
                 st = abi_check::read_status(
@@ -1855,13 +1858,14 @@ public:
                     early_end = pit->second;
                     shared_->pending_sub_ends.erase(pit);
                 }
+            } else {
+                std::lock_guard<std::mutex> lock(shared_->subs_mu);
+                std::erase(shared_->kept_subs, sub);
             }
         }
-        if (!st) {
-            (void)sub->unsubscribe_and_stop();
-            return unexpected(std::move(st).error());
-        }
+        if (!st) return unexpected(std::move(st).error());
         if (early_end.has_value()) sub->signal_runtime_end(*early_end);
+        given = true;
         return Subscription(std::move(sub));
     }
 
