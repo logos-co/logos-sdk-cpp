@@ -75,6 +75,7 @@ struct MockAsyncCallState {
     bool released = false;
     std::vector<std::uint8_t> inline_resp;
     logos_error_code_t inline_code = LOGOS_OK;
+    bool cancels_at_release = false;  // completes a submitted call inside its release (IF l.2041)
 
     // Optional log of release order (for Case 3 phase-order test).
     std::mutex* order_mu = nullptr;
@@ -127,6 +128,9 @@ void mock_call_release(logos_async_call_t* c) {
         std::lock_guard<std::mutex> lock(*st->order_mu);
         st->order_log->push_back(st->tag);
     }
+    if (st->cancels_at_release && st->submit_count.load() > 0 && ctid == std::thread::id{}) {
+        st->fire_complete(LOGOS_ERR_CANCELLED, {});
+    }
     {
         std::lock_guard<std::mutex> lock(st->mu);
         st->released = true;
@@ -159,6 +163,7 @@ struct MockRouteState {
     bool released = false;
     bool next_complete_inline = false;
     bool next_block_submit = false;
+    bool cancels_at_release = false;  // each call that is prepared from now on
     std::vector<std::uint8_t> next_resp = {0xa0};  // empty CBOR map {}
     std::mutex* order_mu = nullptr;
     std::vector<std::string>* order_log = nullptr;
@@ -173,6 +178,7 @@ struct MockRouteState {
     std::mutex tids_mu;
     std::vector<std::thread::id> op_tids;
     std::function<void()> on_call;
+    std::function<void()> on_prepare;  // inside the preparation of a call, before its answer
     std::function<void(logos_subscription_id_t)> on_subscribed;
     std::function<void(logos_subscription_id_t)> on_unsubscribe;  // inside the call, before its answer
     std::function<void()> on_release;                             // inside the handle's release
@@ -321,6 +327,7 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
     cs->user_data = cbs->user_data;
     cs->complete_inline_on_submit = st->next_complete_inline;
     cs->block_submit = st->next_block_submit;
+    cs->cancels_at_release = st->cancels_at_release;
     cs->inline_resp = st->next_resp;
     cs->order_mu = st->order_mu;
     cs->order_log = st->order_log;
@@ -329,6 +336,7 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
         std::lock_guard<std::mutex> lock(st->mu);
         st->calls.push_back(cs);
     }
+    if (st->on_prepare) st->on_prepare();
     out_call->vtable = &kMockCallVtable;
     out_call->state = cs.get();
     return ok_result();
@@ -2819,6 +2827,196 @@ TEST(c5_release_handed_off_by_a_handler_that_dropped_its_own_subscription) {
             i.c.close();
         }
     }
+}
+
+// --- An awaited call is answered, whatever releases it (IF l.2010, l.2040) ---------------------------
+
+template <class Resp = Detail>
+AsyncCall<Resp> async_call(const Route& route, const RouteSet& routes, bool runtime_control) {
+    return runtime_control ? routes.call_rc_async_typed<Detail, Resp>("m", Detail{})
+                           : route.call_async_typed<Detail, Resp>("m", Detail{});
+}
+
+Task<void> await_call(const Route& route, const RouteSet& routes, bool runtime_control, std::atomic<int>& code) {
+    auto r = co_await async_call(route, routes, runtime_control);
+    code.store(r ? 0 : static_cast<int>(r.error().code));
+}
+
+// [SPEC INTERFACE l.2041] The release of a submitted call completes it, and its route's release, its route set's and
+// destroy's sweep release it beside the coroutine that waits. A completion that has yet to run when the release
+// returns, or that the binding never made, must not leave that coroutine suspended.
+TEST(c5_awaited_call_is_answered_when_its_call_is_released) {
+    for (int form = 0; form < 24; ++form) {
+        const bool confined = (form & 1) != 0;
+        const bool runtime_control = (form & 2) != 0;
+        const bool cancels = (form & 4) != 0;
+        const int kind = form / 8;
+        if (runtime_control && kind == 0) continue;
+        for (const bool there : {false, true}) {  // where the coroutine is resumed, or beside it
+            if (there && kind == 2) continue;
+            InstanceWithRoute i(confined);
+            CHECK(i.route.has_value());
+            MockRouteState& calls = runtime_control ? i.rc.calls : i.c.rstate;
+            calls.cancels_at_release = cancels;
+            Executor& ex = *i.c.core->resume_executor_ensure_started();
+            std::atomic<int> code{-1};
+            CHECK(spawn_root(await_call(*i.route, i.routes, runtime_control, code), i.c.core->task_tracker, ex));
+            // This comes after the coroutine has suspended, and what the release leaves on the executor after this.
+            std::atomic<bool> in{false};
+            std::atomic<bool> over{false};
+            CHECK(ex.post(Closure([&] {
+                in.store(true);
+                if (there) {
+                    i.close_by(kind);
+                    over.store(true);
+                }
+                while (!over.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            })));
+            CHECK(eventually([&] { return in.load(); }));
+            if (!there) {
+                i.close_by(kind);
+                over.store(true);
+            }
+            CHECK(eventually([&] { return code.load() != -1; }));
+            CHECK_EQ(code.load(), static_cast<int>(cancels ? ErrorCode::Cancelled : ErrorCode::NotReady));
+            CHECK(eventually([&] { return i.c.core->task_tracker.live_tasks() == 0; }));
+            i.c.close();
+            CHECK_EQ(calls.calls.size(), 1u);
+            CHECK_EQ(calls.calls.back()->submit_count.load(), 1);
+            CHECK_EQ(calls.calls.back()->release_count.load(), 1);
+        }
+    }
+}
+
+// [SPEC INTERFACE l.2040] The release of a call that is not submitted yet completes nothing. One that comes between the
+// preparation and the submission of an awaited call takes the call: the submission is refused, and that is the answer.
+TEST(c5_awaited_call_released_before_its_submission_is_answered) {
+    for (int form = 0; form < 8; ++form) {
+        const bool confined = (form & 1) != 0;
+        const bool runtime_control = (form & 2) != 0;
+        const int kind = (form & 4) != 0 ? 1 : 2;
+        // A route's release waits for the preparation before it takes a call, so whether it or the submission is first
+        // is not decided here.
+        const bool decided = runtime_control || kind == 2;
+        InstanceWithRoute i(confined);
+        CHECK(i.route.has_value());
+        MockRouteState& calls = runtime_control ? i.rc.calls : i.c.rstate;
+        calls.cancels_at_release = true;
+        std::thread closer;
+        std::atomic<bool> begun{false};
+        calls.on_prepare = [&] {
+            const std::uint64_t id = ReleaseSet::alloc_id() - 1;
+            auto entry = std::static_pointer_cast<PreparedCallEntry>(i.c.core->release_set->lookup(id));
+            closer = std::thread([&] { i.close_by(kind); });
+            if (!decided || !entry) return;
+            begun.store(eventually([&] {
+                std::lock_guard<std::mutex> lock(entry->op_mu);
+                return entry->releasing;
+            }));
+        };
+        std::atomic<int> code{-1};
+        CHECK(spawn_root(await_call(*i.route, i.routes, runtime_control, code), i.c.core->task_tracker,
+                         *i.c.core->resume_executor_ensure_started()));
+        CHECK(eventually([&] { return code.load() != -1; }));
+        closer.join();
+        if (decided) {
+            CHECK(begun.load());
+            CHECK_EQ(code.load(), static_cast<int>(ErrorCode::NotReady));
+            CHECK_EQ(calls.calls.back()->submit_count.load(), 0);
+        } else {
+            CHECK(code.load() == static_cast<int>(ErrorCode::NotReady) ||
+                  code.load() == static_cast<int>(ErrorCode::Cancelled));
+        }
+        i.c.close();
+        CHECK_EQ(calls.calls.back()->release_count.load(), 1);
+    }
+}
+
+struct QueuedExecutor final : Executor {
+    std::vector<Closure> q;
+    bool post(Closure fn) noexcept override {
+        q.push_back(std::move(fn));
+        return true;
+    }
+    bool runs_on_this_thread() const noexcept override { return false; }
+    void run_all() {
+        for (auto& f : std::exchange(q, {})) f();
+    }
+};
+
+// A coroutine type of the author's, whose owner destroys the frame.
+struct OwnedFrame {
+    struct promise_type {
+        OwnedFrame get_return_object() noexcept {
+            return OwnedFrame{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() noexcept {}
+        void unhandled_exception() noexcept { std::abort(); }
+    };
+    explicit OwnedFrame(std::coroutine_handle<promise_type> handle) noexcept : h(handle) {}
+    OwnedFrame(const OwnedFrame&) = delete;
+    OwnedFrame& operator=(const OwnedFrame&) = delete;
+    ~OwnedFrame() { h.destroy(); }
+    std::coroutine_handle<promise_type> h;
+};
+
+// Not templates: gcc refuses a coroutine template of an anonymous namespace.
+OwnedFrame await_owned(AsyncCall<Detail> call) { (void)co_await call; }
+OwnedFrame await_owned(AsyncCall<std::vector<std::uint8_t>> call) { (void)co_await call; }
+OwnedFrame await_kept(AsyncCall<Detail>& call, int& code) {
+    auto r = co_await call;
+    code = r ? 0 : static_cast<int>(r.error().code);
+}
+OwnedFrame await_kept(AsyncCall<std::vector<std::uint8_t>>& call, int& code) {
+    auto r = co_await call;
+    code = r ? 0 : static_cast<int>(r.error().code);
+}
+
+template <class Resp>
+void check_owned_frames() {
+    for (const bool runtime_control : {false, true}) {
+        for (const bool cancels : {false, true}) {
+            QueuedExecutor ex;
+            LazyServiceThread svc;
+            auto set = std::make_shared<ReleaseSet>();
+            MockRouteState rstate;
+            MockRc rc{rstate};
+            auto routes = RouteSet::from_raw(&rc.binding, set, &svc, &ex);
+            auto route = routes.materialize("r", std::array<std::uint8_t, 32>{}, {});
+            CHECK(route.has_value());
+            rstate.cancels_at_release = rc.calls.cancels_at_release = cancels;
+            {
+                const OwnedFrame frame = await_owned(async_call<Resp>(*route, routes, runtime_control));
+                CHECK(!frame.h.done());
+            }
+            CHECK_EQ(ex.q.size(), 0u);  // nothing resumes the frame that is gone
+
+            auto call = async_call<Resp>(*route, routes, runtime_control);
+            int code = -1;
+            const OwnedFrame frame = await_kept(call, code);
+            CHECK(!frame.h.done());
+            call.cancel_and_release();
+            CHECK_EQ(ex.q.size(), 1u);
+            ex.run_all();
+            CHECK(frame.h.done());
+            CHECK_EQ(code, static_cast<int>(cancels ? ErrorCode::Cancelled : ErrorCode::NotReady));
+            const MockRouteState& calls = runtime_control ? rc.calls : rstate;
+            CHECK_EQ(calls.calls.size(), 2u);
+            for (const auto& c : calls.calls) CHECK_EQ(c->release_count.load(), 1);
+            routes.close();
+            set->sweep_all();
+            svc.close();
+        }
+    }
+}
+
+// The answer goes to a coroutine that is there: not to one whose frame the release of the call is part of destroying,
+// and also to one that awaits a call which another releases.
+TEST(c5_released_call_answers_the_coroutine_that_is_there) {
+    check_owned_frames<Detail>();
+    check_owned_frames<std::vector<std::uint8_t>>();
 }
 
 }  // namespace

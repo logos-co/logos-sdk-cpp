@@ -235,6 +235,9 @@ SDK's threads are joined. `destroy()` is not called.
 - In shared mode each subscription has a delivery worker, and end reports and `prepare_*` completions run
   on the Runtime's thread. In confined mode event handlers, end reports and completions all run on the
   module thread. One that still waits there when its subscription, call or route is released never runs.
+- A `co_await`ed call is answered also when its route's release, `RouteSet::close()` or another holder of the
+  `AsyncCall` releases it: `CANCELLED` if it was submitted (IF l.2041), else `NOT_READY`. At destroy the handler
+  may not run on to see it (§5).
 - The operations on one `Route` (and its copies) run one at a time, its release included (IF l.1934): a
   blocking call holds the route until it returns. Use another route for calls that must run at once. In
   one of the route's end callbacks, calls are refused `NOT_READY`, and `release()` and `unsubscribe()`

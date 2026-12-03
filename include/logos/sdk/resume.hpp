@@ -56,7 +56,14 @@ public:
         return false;
     }
 
+    // The frame that waits here is being destroyed: an outcome that comes from now on resumes nothing.
+    void abandon() noexcept {
+        int expected = kWaiting;
+        state_.compare_exchange_strong(expected, kEmpty, std::memory_order_acq_rel);
+    }
+
     bool ready() const noexcept { return state_.load(std::memory_order_acquire) == kDone; }
+    bool awaited() const noexcept { return awaited_.load(std::memory_order_relaxed); }
     bool refused() const noexcept { return refused_.load(std::memory_order_acquire); }
 
     struct Awaiter {

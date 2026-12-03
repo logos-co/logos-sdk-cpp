@@ -519,10 +519,15 @@ struct ConsumerCallBox {
     ConsumerCallBox() = default;
     ConsumerCallBox(const ConsumerCallBox&) = delete;
     ConsumerCallBox& operator=(const ConsumerCallBox&) = delete;
-    // The box goes once the call's `release` has returned.
+    // The box goes once the call's `release` has returned, and no completion comes any more. [IMPL] A coroutine that
+    // waits for one is answered what a submission after the release is (`PreparedCallEntry::submit_now`).
     ~ConsumerCallBox() {
         if (callbacks) callbacks->close();
         if (open) open->remove(call_id);
+        if (on_done && on_done.answers_waiter()) {
+            RawCallOutcome out(unexpected(Failure(ErrorCode::NotReady, "async call already released")), false);
+            run(core, on_done, out);
+        }
     }
 
     // [SPEC INTERFACE §2.9.2, l.2043] Completion trampoline: copies response bytes, releases the
@@ -559,7 +564,9 @@ struct ConsumerCallBox {
         RawCallOutcome out(std::move(outcome), box->sensitive);
         CompletionCallback cb = std::move(box->on_done);
         if (!cb) return;
-        if (box->callbacks) {
+        // The answer to a coroutine runs none of the module's code, only posts the resume. It must not wait on the
+        // module thread, where the release of the call would drop it.
+        if (box->callbacks && !cb.answers_waiter()) {
             ModuleCallbacks::post(box->callbacks, [core = box->core, id = box->call_id, cb = std::move(cb),
                                                    out = std::move(out)]() mutable {
                 const ActiveCompletionGuard posted(id, 0);
@@ -678,7 +685,7 @@ public:
 
     AsyncCall& operator=(AsyncCall&& o) noexcept {
         if (this != &o) {
-            cancel_and_release();
+            drop();
             call_ = std::move(o.call_);
             cell_ = std::move(o.cell_);
             immediate_ = std::move(o.immediate_);
@@ -686,21 +693,22 @@ public:
         return *this;
     }
 
-    ~AsyncCall() { cancel_and_release(); }
+    ~AsyncCall() { drop(); }
 
     void cancel() noexcept {
         if (call_.has_value()) call_->cancel();
     }
 
     // Cancels and releases the underlying call; destroying `cell_` wipes any un-awaited marked
-    // response bytes via `~RawCallOutcome()` (§3.5 Case 2).
+    // response bytes via `~RawCallOutcome()` (§3.5 Case 2). A coroutine that awaits the call takes its answer from
+    // the cell.
     void cancel_and_release() noexcept {
         if (call_.has_value()) {
             call_->cancel();
             call_->release();
             call_.reset();
         }
-        cell_.reset();
+        if (cell_ && !cell_->awaited()) cell_.reset();
     }
 
     struct Awaiter {
@@ -745,6 +753,13 @@ public:
     Awaiter operator co_await() && noexcept { return Awaiter{this}; }
 
 private:
+    // With the frame that awaits it, if one does.
+    void drop() noexcept {
+        if (cell_) cell_->abandon();
+        cancel_and_release();
+        cell_.reset();
+    }
+
     std::optional<PreparedCall> call_;
     std::shared_ptr<CompletionCell<detail::RawCallOutcome>> cell_;
     std::optional<Result<Resp>> immediate_;
@@ -765,14 +780,14 @@ public:
         : call_(std::move(o.call_)), cell_(std::move(o.cell_)), immediate_(std::move(o.immediate_)) {}
     AsyncCall& operator=(AsyncCall&& o) noexcept {
         if (this != &o) {
-            cancel_and_release();
+            drop();
             call_ = std::move(o.call_);
             cell_ = std::move(o.cell_);
             immediate_ = std::move(o.immediate_);
         }
         return *this;
     }
-    ~AsyncCall() { cancel_and_release(); }
+    ~AsyncCall() { drop(); }
 
     void cancel() noexcept {
         if (call_.has_value()) call_->cancel();
@@ -784,7 +799,7 @@ public:
             call_->release();
             call_.reset();
         }
-        cell_.reset();
+        if (cell_ && !cell_->awaited()) cell_.reset();
     }
 
     struct Awaiter {
@@ -829,6 +844,13 @@ public:
     Awaiter operator co_await() && noexcept { return Awaiter{this}; }
 
 private:
+    // With the frame that awaits it, if one does.
+    void drop() noexcept {
+        if (cell_) cell_->abandon();
+        cancel_and_release();
+        cell_.reset();
+    }
+
     std::optional<PreparedCall> call_;
     std::shared_ptr<CompletionCell<detail::RawCallOutcome>> cell_;
     std::optional<Result<std::vector<std::uint8_t>>> immediate_;
