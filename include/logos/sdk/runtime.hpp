@@ -54,7 +54,6 @@ using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 namespace detail {
 
 inline thread_local bool g_on_module_thread = false;
-inline thread_local std::uint64_t g_active_route_id = 0;
 
 struct ModuleThreadFlagGuard {
     bool prev;
@@ -71,7 +70,7 @@ struct ActiveCompletionGuard {
     static inline thread_local const ActiveCompletionGuard* top = nullptr;
     const ActiveCompletionGuard* prev;
     std::uint64_t call_id;
-    std::uint64_t route_id;  // 0: a Runtime Control call, or a callback posted to the module thread
+    std::uint64_t route_id;  // of a Runtime Control call: its route set's
     ActiveCompletionGuard(std::uint64_t call, std::uint64_t route) noexcept
         : prev(top), call_id(call), route_id(route) {
         top = this;
@@ -81,12 +80,13 @@ struct ActiveCompletionGuard {
     ActiveCompletionGuard& operator=(const ActiveCompletionGuard&) = delete;
 };
 
+// A handler or end callback of a route. They may nest, as completions.
 struct ActiveRouteHandlerGuard {
-    std::uint64_t prev;
-    explicit ActiveRouteHandlerGuard(std::uint64_t id) noexcept : prev(g_active_route_id) {
-        g_active_route_id = id;
-    }
-    ~ActiveRouteHandlerGuard() { g_active_route_id = prev; }
+    static inline thread_local const ActiveRouteHandlerGuard* top = nullptr;
+    const ActiveRouteHandlerGuard* prev;
+    std::uint64_t id;
+    explicit ActiveRouteHandlerGuard(std::uint64_t route_id) noexcept : prev(top), id(route_id) { top = this; }
+    ~ActiveRouteHandlerGuard() { top = prev; }
     ActiveRouteHandlerGuard(const ActiveRouteHandlerGuard&) = delete;
     ActiveRouteHandlerGuard& operator=(const ActiveRouteHandlerGuard&) = delete;
 };
@@ -94,10 +94,11 @@ struct ActiveRouteHandlerGuard {
 // A handler or the end callback of the subscription whose state is at `sub` (null: none). Not by its identifier:
 // any value is one (INTERFACE l.1395), and a handler may begin before `subscribe` has given it.
 struct ActiveSubHandlerGuard {
-    static inline thread_local const void* active = nullptr;
-    const void* prev;
-    explicit ActiveSubHandlerGuard(const void* sub) noexcept : prev(std::exchange(active, sub)) {}
-    ~ActiveSubHandlerGuard() { active = prev; }
+    static inline thread_local const ActiveSubHandlerGuard* top = nullptr;
+    const ActiveSubHandlerGuard* prev;
+    const void* sub;
+    explicit ActiveSubHandlerGuard(const void* s) noexcept : prev(top), sub(s) { top = this; }
+    ~ActiveSubHandlerGuard() { top = prev; }
     ActiveSubHandlerGuard(const ActiveSubHandlerGuard&) = delete;
     ActiveSubHandlerGuard& operator=(const ActiveSubHandlerGuard&) = delete;
 };
@@ -137,11 +138,17 @@ inline bool is_in_completion_on(std::uint64_t route_id) noexcept {
 }
 
 inline bool is_in_route_handler(std::uint64_t id) noexcept {
-    return id != 0 && (g_active_route_id == id || is_on_handle(id));
+    for (const ActiveRouteHandlerGuard* g = ActiveRouteHandlerGuard::top; g != nullptr; g = g->prev) {
+        if (id != 0 && g->id == id) return true;
+    }
+    return id != 0 && is_on_handle(id);
 }
 
 inline bool is_in_sub_handler(const void* sub) noexcept {
-    return sub != nullptr && ActiveSubHandlerGuard::active == sub;
+    for (const ActiveSubHandlerGuard* g = ActiveSubHandlerGuard::top; g != nullptr; g = g->prev) {
+        if (sub != nullptr && g->sub == sub) return true;
+    }
+    return false;
 }
 
 }  // namespace detail
@@ -733,15 +740,47 @@ public:
         return it == entries_.end() ? nullptr : it->second.entry;
     }
 
-    // [Fable S7] Takes ownership of `id` under lock and releases it outside lock; no-op if already taken.
-    bool release_one(std::uint64_t id) noexcept {
-        std::optional<InProgress> here;  // until what the entry held is gone too
+    // What a thread releases, from when it has taken it to when what the entry held is gone too. Releases may nest, and
+    // a thread may be in several. One without an entry is a route set's close.
+    class InProgress {
+    public:
+        InProgress(ReleaseSet& set, std::uint64_t id) noexcept
+            : InProgress(set, id, std::unique_lock<std::mutex>(set.m_)) {}
+        InProgress(ReleaseSet& set, std::uint64_t id, const std::unique_lock<std::mutex>&) noexcept
+            : set_(set), keep_(set.weak_from_this().lock()), id_(id), next_(std::exchange(set.in_progress_, this)) {}
+        InProgress(const InProgress&) = delete;
+        InProgress& operator=(const InProgress&) = delete;
+        ~InProgress() {
+            std::lock_guard<std::mutex> lock(set_.m_);
+            InProgress** p = &set_.in_progress_;
+            while (*p != this) p = &(*p)->next_;
+            *p = next_;
+            set_.cv_.notify_all();
+        }
+
+    private:
+        friend class ReleaseSet;
+        ReleaseSet& set_;
+        std::shared_ptr<ReleaseSet> keep_;  // the release may let go of the set's last owner
+        const std::uint64_t id_;
+        const std::thread::id thread_ = std::this_thread::get_id();
+        InProgress* next_;
+    };
+
+    // [Fable S7] Takes ownership of `id` under lock and releases it outside lock. False when it is gone. Then it is
+    // released when this returns (`wait_released`), but for what does not `wait`: a release that was deferred, and a
+    // subscription's, where `SubShared::stop` waits.
+    bool release_one(std::uint64_t id, bool wait = true) noexcept {
+        std::optional<InProgress> here;
         std::shared_ptr<ReleaseEntry> entry;
         {
             std::unique_lock<std::mutex> lock(m_);
             auto it = entries_.find(id);
-            if (it == entries_.end()) return false;
-            here.emplace(*this, lock);
+            if (it == entries_.end()) {
+                if (wait) wait_released(id, lock);
+                return false;
+            }
+            here.emplace(*this, id, lock);
             entry = std::move(it->second.entry);
             entries_.erase(it);
         }
@@ -749,36 +788,36 @@ public:
         return true;
     }
 
+    // [SPEC INTERFACE l.1434, l.1483-1484, l.2045] Whoever comes second to a release frees what the callbacks use
+    // afterwards, as the first does, so it waits until another thread's release of `id` is over. Not for one that waits
+    // for this thread here, also by way of others, and not for this thread's own. Whoever is in a callback that the
+    // release waits for must not come here: there a release is deferred.
+    void wait_released(std::uint64_t id) noexcept {
+        std::unique_lock<std::mutex> lock(m_);
+        wait_released(id, lock);
+    }
+
     // [SPEC INTERFACE l.2005] Destroy step 4 sweep: releases calls (phase 0), then subscriptions
     // (phase 1), then routes (phase 2), repeating until the set is empty and the releases that other threads
     // have taken are over (l.1957): a lane job left running (`DestroyPolicy::Detach`) may be inside one. Those of
-    // this thread are frames below this one.
+    // this thread are frames below this one. It takes them one by one: a callback that the release of one waits for
+    // may release another of them itself.
     void sweep_all() noexcept {
         while (true) {
-            std::optional<InProgress> here;
-            std::vector<std::shared_ptr<ReleaseEntry>> batch;
+            std::vector<std::uint64_t> batch;
             {
                 std::unique_lock<std::mutex> lock(m_);
-                const std::size_t mine = InProgress::of_this_thread(*this);
-                cv_.wait(lock, [&] { return !entries_.empty() || in_progress_ == mine; });
+                cv_.wait(lock, [&] { return !entries_.empty() || !others_release(); });
                 if (entries_.empty()) return;
-                here.emplace(*this, lock);
                 int min_phase = entries_.begin()->second.phase;
                 for (const auto& kv : entries_) {
                     if (kv.second.phase < min_phase) min_phase = kv.second.phase;
                 }
-                for (auto it = entries_.begin(); it != entries_.end();) {
-                    if (it->second.phase == min_phase) {
-                        batch.push_back(std::move(it->second.entry));
-                        it = entries_.erase(it);
-                    } else {
-                        ++it;
-                    }
+                for (const auto& kv : entries_) {
+                    if (kv.second.phase == min_phase) batch.push_back(kv.first);
                 }
             }
-            for (auto& entry : batch) {
-                if (entry) entry->release_now();
-            }
+            for (const std::uint64_t id : batch) release_one(id, /*wait=*/false);
         }
     }
 
@@ -793,37 +832,47 @@ private:
         std::shared_ptr<ReleaseEntry> entry;
     };
 
-    // What this thread has taken out of `set` and releases. Such releases may nest; the chain is the thread's stack.
-    class InProgress {
-    public:
-        InProgress(ReleaseSet& set, const std::unique_lock<std::mutex>&) noexcept
-            : set_(set), keep_(set.weak_from_this().lock()), prev_(std::exchange(top, this)) {
-            ++set.in_progress_;
-        }
-        InProgress(const InProgress&) = delete;
-        InProgress& operator=(const InProgress&) = delete;
-        ~InProgress() {
-            top = prev_;
-            std::lock_guard<std::mutex> lock(set_.m_);
-            --set_.in_progress_;
-            set_.cv_.notify_all();
-        }
-        static std::size_t of_this_thread(const ReleaseSet& set) noexcept {
-            std::size_t n = 0;
-            for (const InProgress* p = top; p != nullptr; p = p->prev_) n += &p->set_ == &set ? 1u : 0u;
-            return n;
-        }
-
-    private:
-        static inline thread_local const InProgress* top = nullptr;
-        ReleaseSet& set_;
-        std::shared_ptr<ReleaseSet> keep_;  // the release may let go of the set's last owner
-        const InProgress* prev_;
+    struct Waiting {  // a thread in `wait_released`
+        std::thread::id thread;
+        std::uint64_t id;
+        Waiting* next;
     };
+
+    // The four below: under `m_`.
+    void wait_released(std::uint64_t id, std::unique_lock<std::mutex>& lock) noexcept {
+        Waiting here{std::this_thread::get_id(), id, waiting_};
+        waiting_ = &here;
+        cv_.wait(lock, [&] { return !is_in_progress(id) || waits_for_this_thread(id); });
+        Waiting** p = &waiting_;
+        while (*p != &here) p = &(*p)->next;
+        *p = here.next;
+    }
+    bool is_in_progress(std::uint64_t id) const noexcept {
+        const InProgress* p = in_progress_;
+        while (p != nullptr && p->id_ != id) p = p->next_;
+        return p != nullptr;
+    }
+    // Ends: a thread that would close a circle of waiting ones does not wait.
+    bool waits_for_this_thread(std::uint64_t id) const noexcept {
+        for (const InProgress* p = in_progress_; p != nullptr; p = p->next_) {
+            if (p->id_ != id) continue;
+            if (p->thread_ == std::this_thread::get_id()) return true;
+            for (const Waiting* w = waiting_; w != nullptr; w = w->next) {
+                if (w->thread == p->thread_ && waits_for_this_thread(w->id)) return true;
+            }
+        }
+        return false;
+    }
+    bool others_release() const noexcept {
+        const InProgress* p = in_progress_;
+        while (p != nullptr && p->thread_ == std::this_thread::get_id()) p = p->next_;
+        return p != nullptr;
+    }
 
     mutable std::mutex m_;
     std::condition_variable cv_;
-    std::size_t in_progress_ = 0;
+    InProgress* in_progress_ = nullptr;
+    Waiting* waiting_ = nullptr;
     std::unordered_map<std::uint64_t, Slot> entries_;
 };
 
@@ -939,7 +988,7 @@ struct ReportFailureBox {
         Executor* ex = box->handoff;
         const std::uint64_t entry_id = box->id;
         if (ex != nullptr && s != nullptr) {
-            (void)ex->post(Closure([s = std::move(s), entry_id] { s->release_one(entry_id); }));
+            (void)ex->post(Closure([s = std::move(s), entry_id] { s->release_one(entry_id, /*wait=*/false); }));
         }
     }
 };

@@ -218,7 +218,8 @@ SDK's threads are joined. `destroy()` is not called.
   fails changes nothing: the `Subscription` is still yours, events go on reaching the handler, and you can ask again.
   (The binding keeps that subscription too, IF l.1422, l.1428. That the SDK does is its own promise.) One runs at a
   time: a second `unsubscribe()` of the same subscription meanwhile, also on another thread, answers `NOT_READY` and
-  changes nothing. One after a success answers OK.
+  changes nothing. One after a success answers OK. An event that cannot be queued while an `unsubscribe()` runs still
+  ends the subscription with `MODULE_ERROR` once that one has failed (G339).
 - That OK comes after the handler that runs has returned (IF l.1416-1419), so you can free what it uses. It does so
   when another thread releases the route, closes the route set or destroys the instance meanwhile, and these wait for
   the handler too, whichever comes first. The one exception is a thread that is itself in a handler or an end callback
@@ -240,16 +241,19 @@ SDK's threads are joined. `destroy()` is not called.
   may not run on to see it (§5).
 - The operations on one `Route` (and its copies) run one at a time, its release included (IF l.1934): a
   blocking call holds the route until it returns. Use another route for calls that must run at once. In
-  one of the route's end callbacks, calls are refused `NOT_READY`, and `release()` and `unsubscribe()`
-  are done later on the service thread. That `unsubscribe()` answers OK before the binding is asked. If it fails
-  then, nobody is told: the handler hears nothing more, and the subscription stays at the binding until the route's
-  release, which asks again.
+  one of the route's end callbacks, and inside an operation on it (a blocking call that enters your module again on
+  its thread), calls are refused `NOT_READY`, and `release()` and `unsubscribe()` are done later on the service
+  thread. That `unsubscribe()` answers OK before the binding is asked (G339). If it fails then, nobody is told: the
+  handler hears nothing more, and the subscription stays at the binding until the route's release, which asks again.
 - **Every close and release waits** for the operation in progress, and for the handlers and completions of what it
   ends that are running: `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of
-  a handle's scope, and destroy. So make none of them while you hold a lock that one of those handlers or completions
-  takes (IF l.1485, l.2043), and none inside a provider handler on another thread that a synchronous call on one of
-  the set's routes waits for. Each of the two waits for the other for ever. A handler that such a call runs on its own
-  thread (IF l.1924-1928) does not wait: what uses the route is done on the service thread, after the call.
+  a handle's scope, and destroy. It does so also when another thread is making it already, so you can free what the
+  callbacks use once yours has returned. Inside a callback that it would wait for, it does not wait, nor for another
+  thread's, and what it ends there goes later, on the service thread.
+- So make none of them while you hold a lock that one of those handlers or completions takes (IF l.1485, l.2043), and
+  none inside a provider handler on another thread that a synchronous call on one of the set's routes waits for. Each
+  of the two waits for the other for ever. A handler that such a call runs on its own thread (IF l.1924-1928) does not
+  wait: what uses the route is done on the service thread, after the call.
 - A call is never released from inside its own completion (IF l.2043). Its handle's release there, its
   route's, `RouteSet::close()`, and the callback letting go of the last of them are all done later, on the
   service thread.

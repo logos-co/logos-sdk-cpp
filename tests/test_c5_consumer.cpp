@@ -64,6 +64,7 @@ struct MockAsyncCallState {
     std::atomic<bool> release_on_complete_thread{false};
     std::atomic<std::thread::id> complete_tid{};
     std::atomic<std::thread::id> release_tid{};
+    std::atomic<int> in_complete{0};
 
     // Hooks for Case 1 / Case 4 tests:
     bool complete_inline_on_submit = false;
@@ -85,9 +86,11 @@ struct MockAsyncCallState {
     void fire_complete(logos_error_code_t code, std::span<const std::uint8_t> resp) {
         complete_tid.store(std::this_thread::get_id(), std::memory_order_release);
         logos_result_t r{code, nullptr, nullptr, 0};
+        in_complete.fetch_add(1);
         if (complete != nullptr) {
             complete(user_data, r, resp.empty() ? nullptr : resp.data(), resp.size(), logos_response_owner_t{});
         }
+        in_complete.fetch_sub(1);
     }
 };
 
@@ -128,6 +131,8 @@ void mock_call_release(logos_async_call_t* c) {
         std::lock_guard<std::mutex> lock(*st->order_mu);
         st->order_log->push_back(st->tag);
     }
+    // [SPEC INTERFACE l.2041] It waits for the completion callback.
+    while (ctid != tid && st->in_complete.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (st->cancels_at_release && st->submit_count.load() > 0 && ctid == std::thread::id{}) {
         st->fire_complete(LOGOS_ERR_CANCELLED, {});
     }
@@ -312,6 +317,12 @@ void mock_route_release(logos_route_handle_t* r) {
         st->order_log->push_back("route");
     }
     if (st->on_release) st->on_release();
+    // [SPEC INTERFACE l.1484] It waits for an end callback.
+    for (;;) {
+        const auto in = st->end_callback_tid.load();
+        if (in == std::thread::id{} || in == std::this_thread::get_id()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     {
         std::lock_guard<std::mutex> lock(st->mu);
         st->released = true;
@@ -2657,8 +2668,10 @@ struct HeldHandler {
     }
     // Lets the handler go when a closer has returned, which it must not have, or long enough for one that does not
     // wait. Each closer is over then, or the test program is.
-    void end(int closers) {
-        for (int i = 0; i < 100 && returned.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    void end(int closers, int polls = 100) {
+        for (int i = 0; i < polls && returned.load() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
         go.store(true);
         if (!eventually([&] { return returned.load() == closers; })) std::abort();
     }
@@ -3193,6 +3206,255 @@ TEST(c5_route_set_dropped_inside_open_route_still_opens) {
         if (opened) opened->routes.front().route->release();
         CHECK_EQ(c.rstate.release_count.load(), 1);
         c.close();
+    }
+}
+
+// --- Whoever comes second waits too: a call, a route, a route set --------------------------------------
+
+// What a closer waits for. `operation` is a synchronous call on the route.
+enum class Place { completion, rc_completion, handler, end_callback, operation };
+constexpr Place kPlaces[] = {Place::completion, Place::rc_completion, Place::handler, Place::end_callback,
+                             Place::operation};
+
+// An instance with a piece of the author's code running in one of those.
+struct RunningCallback {
+    InstanceWithRoute i;
+    Place place;
+    std::optional<PreparedCall> prep;
+    std::optional<Subscription> sub;
+    std::thread runtime;
+
+    RunningCallback(bool confined, Place p) : i(confined), place(p) { CHECK(i.route.has_value()); }
+
+    void run(std::function<void()> body) {
+        auto done = [body](Result<std::vector<std::uint8_t>>) { body(); };
+        if (place == Place::completion || place == Place::rc_completion) {
+            auto made = place == Place::completion
+                            ? i.route->prepare_raw("m", kEmptyMap, std::nullopt, std::move(done))
+                            : i.routes.prepare_rc_raw("m", kEmptyMap, std::nullopt, std::move(done));
+            CHECK(made.has_value());
+            prep = std::move(*made);
+            CHECK(prep->submit().has_value());
+            runtime = std::thread([this] { call().fire_complete(LOGOS_OK, kEmptyMap); });
+        } else if (place == Place::handler) {
+            auto made = i.route->subscribe_raw("e", [body](std::vector<std::uint8_t>) { body(); });
+            CHECK(made.has_value());
+            sub = std::move(*made);
+            i.c.rstate.push_event(sub->id(), kEmptyMap);
+        } else if (place == Place::end_callback) {
+            i.route->set_on_end([body](ErrorCode) { body(); });
+            runtime = std::thread([this] { i.c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT); });
+        } else {
+            i.c.rstate.on_call = body;
+            runtime = std::thread([this] { (void)i.route->call_raw("m", kEmptyMap); });
+        }
+    }
+    MockAsyncCallState& call() {
+        return *(place == Place::completion ? i.c.rstate : i.rc.calls).calls.front();
+    }
+    // A closer is at the binding for it, which is not seen of an operation.
+    bool is_closing() {
+        if (place == Place::operation) return true;
+        if (place == Place::handler) return i.c.rstate.unsub_count.load() == 1;
+        if (place == Place::end_callback) return i.c.rstate.release_count.load() == 1;
+        return call().release_count.load() == 1;
+    }
+    // The closers: the call's handle, the route's release, its route set's, destroy's sweep.
+    static bool closes(Place place, int kind) {
+        if (kind == 0) return place == Place::completion || place == Place::rc_completion;
+        return kind != 1 || place != Place::rc_completion;
+    }
+    void close_by(int kind) {
+        if (kind == 0) prep.reset();
+        if (kind > 0) i.close_by(kind - 1);
+    }
+    void end() {
+        if (runtime.joinable()) runtime.join();
+        i.c.close();
+        if (prep || place == Place::completion || place == Place::rc_completion) {
+            CHECK_EQ(call().release_count.load(), 1);
+        }
+        CHECK_EQ(i.c.rstate.release_count.load(), 1);
+        CHECK_EQ(i.c.rstate.overlaps.load(), 0);
+        CHECK_EQ(i.c.rstate.uses_after_release.load(), 0);
+    }
+};
+
+// [SPEC INTERFACE l.1434, l.1483-1484, l.2041, l.2045] Two closers of one thing on two threads: the second, that finds
+// it taken, returns after the author's code has too, as the first does.
+TEST(c5_second_release_waits_for_the_callback) {
+    for (const bool confined : {false, true}) {
+        for (const Place place : kPlaces) {
+            for (int pair = 0; pair < 16; ++pair) {
+                const int first = pair / 4;
+                const int second = pair % 4;
+                if (!RunningCallback::closes(place, first) || !RunningCallback::closes(place, second)) continue;
+                if (first == second && (first == 0 || first == 3)) continue;  // one handle, one destroy
+                RunningCallback r(confined, place);
+                HeldHandler h;
+                r.run([&] { h.hold(); });
+                CHECK(eventually([&] { return h.in.load(); }));
+                std::thread one = h.closer([&] { r.close_by(first); });
+                CHECK(eventually([&] { return r.is_closing(); }));
+                std::thread two = h.closer([&] { r.close_by(second); });
+                h.end(2, /*polls=*/50);
+                one.join();
+                two.join();
+                if (h.early.load() != 0) std::printf("place %d: %d, then %d\n", static_cast<int>(place), first, second);
+                CHECK_EQ(h.early.load(), 0);
+                r.end();
+            }
+        }
+    }
+}
+
+// The example: a completion writes to what its call's scope holds. Under ASan it is freed too early, if it is.
+TEST(c5_scope_of_a_call_outlives_its_completion) {
+    for (const bool confined : {false, true}) {
+        for (int kind = 1; kind < 4; ++kind) {
+            RunningCallback r(confined, Place::completion);
+            HeldHandler h;
+            std::thread other;
+            std::thread job([&] {
+                auto local = std::make_unique<int>(0);
+                r.run([&h, p = local.get()] {
+                    h.hold();
+                    *p = 1;
+                });
+                const PreparedCall call = std::move(*r.prep);
+                r.prep.reset();
+                if (!eventually([&] { return h.in.load(); })) std::abort();
+                other = h.closer([&] { r.close_by(kind); });
+                if (!eventually([&] { return r.is_closing(); })) std::abort();
+                h.returned.fetch_add(1);  // a timeout: the scope ends
+                h.go.store(true);
+            });
+            job.join();
+            other.join();
+            r.end();
+        }
+    }
+}
+
+// Never for a thread that the first closer waits for: the author's code closes too, inside what the first waits for.
+TEST(c5_callback_does_not_wait_for_its_closer) {
+    for (const bool confined : {false, true}) {
+        for (const Place place : kPlaces) {
+            for (int pair = 0; pair < 16; ++pair) {
+                const int first = pair / 4;
+                const int inner = pair % 4;
+                if (!RunningCallback::closes(place, first) || inner == 3 || (first == 0 && inner == 0)) continue;
+                if (inner == 0 && !RunningCallback::closes(place, 0)) continue;
+                RunningCallback r(confined, place);
+                std::atomic<bool> in{false};
+                std::atomic<bool> started{false};
+                std::atomic<bool> out{false};
+                r.run([&] {
+                    in.store(true);
+                    if (!eventually([&] { return started.load() && r.is_closing(); })) return;
+                    r.close_by(inner);
+                    out.store(true);
+                });
+                CHECK(eventually([&] { return in.load(); }));
+                std::atomic<bool> over{false};
+                std::thread closer([&] {
+                    started.store(true);
+                    r.close_by(first);
+                    over.store(true);
+                });
+                if (!eventually([&] { return over.load() && out.load(); })) {  // a deadlock
+                    std::printf("place %d: %d, inside %d\n", static_cast<int>(place), first, inner);
+                    std::fflush(stdout);
+                    std::abort();
+                }
+                closer.join();
+                r.end();
+            }
+        }
+    }
+}
+
+// Nor for a thread that is in such code further down: a callback of another route runs inside the handler.
+TEST(c5_nested_callback_does_not_wait_for_a_closer_of_the_outer_one) {
+    for (int kind = 0; kind < 3; ++kind) {
+        MockRouteState other;
+        InstanceWithRoute i(/*confined=*/false);
+        i.rc.route = &other;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        CHECK(i.route.has_value() && second.has_value());
+        std::atomic<bool> in{false};
+        std::atomic<bool> out{false};
+        second->set_on_end([&](ErrorCode) {
+            in.store(true);
+            if (!eventually([&] { return i.c.rstate.unsub_count.load() == 1; })) return;
+            if (kind < 2) i.close_by(kind);
+            if (kind == 2) second->release();
+            out.store(true);
+        });
+        auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+            other.fire_route_end(LOGOS_ERR_TRANSPORT);  // on this thread, as a synchronous call may
+        });
+        CHECK(sub.has_value());
+        i.c.rstate.push_event(sub->id(), kEmptyMap);
+        CHECK(eventually([&] { return in.load(); }));
+        std::atomic<bool> over{false};
+        std::thread closer([&] {
+            i.route->release();
+            over.store(true);
+        });
+        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        closer.join();
+        i.c.close();
+        CHECK_EQ(i.c.rstate.release_count.load(), 1);
+        CHECK_EQ(other.release_count.load(), 1);
+    }
+}
+
+// Nor do two releases that wait for each other: what a completion holds closes the route at its end, inside the release
+// of its call, and that release is what the route's own waits for.
+TEST(c5_closer_in_what_a_callback_held_does_not_wait) {
+    for (int form = 0; form < 24; ++form) {
+        const bool confined = (form & 1) != 0;
+        const bool runtime_control = (form & 2) != 0;
+        const int first = 1 + form / 4 % 3;
+        const int inner = form / 12;
+        if (runtime_control && first == 1) continue;
+        InstanceWithRoute i(confined);
+        CHECK(i.route.has_value());
+        std::atomic<bool> in{false};
+        std::atomic<bool> out{false};
+        const auto open = [&] { return i.route->open_calls() + i.routes.open_calls(); };
+        struct Session {
+            std::function<void()> end;
+            ~Session() { end(); }
+        };
+        auto session = std::make_shared<Session>();
+        session->end = [&] {
+            in.store(true);
+            if (!eventually([&] { return open() == 0; })) return;  // the other closer has the calls
+            i.close_by(inner);
+            out.store(true);
+        };
+        const auto prepare = [&](CompletionCallback cb) {
+            return runtime_control ? i.routes.prepare_rc_raw("m", kEmptyMap, std::nullopt, std::move(cb))
+                                   : i.route->prepare_raw("m", kEmptyMap, std::nullopt, std::move(cb));
+        };
+        auto mine = prepare([session = std::move(session)](Result<std::vector<std::uint8_t>>) {});
+        auto left = prepare([](Result<std::vector<std::uint8_t>>) {});
+        CHECK(mine.has_value() && left.has_value());
+        std::thread one([&] { mine->release(); });
+        CHECK(eventually([&] { return in.load(); }));
+        std::atomic<bool> over{false};
+        std::thread two([&] {
+            i.close_by(first - 1);
+            over.store(true);
+        });
+        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        one.join();
+        two.join();
+        i.c.close();
+        CHECK_EQ(i.c.rstate.release_count.load(), 1);
+        for (const auto& c : (runtime_control ? i.rc.calls : i.c.rstate).calls) CHECK_EQ(c->release_count.load(), 1);
     }
 }
 
