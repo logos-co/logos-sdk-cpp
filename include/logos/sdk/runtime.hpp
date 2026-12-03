@@ -90,13 +90,12 @@ struct ActiveRouteHandlerGuard {
     ActiveRouteHandlerGuard& operator=(const ActiveRouteHandlerGuard&) = delete;
 };
 
-// A subscription's identifier is its route's, and any value is one (INTERFACE l.1395): the route's says whether
-// there is one (0: none).
+// A handler or the end callback of the subscription whose state is at `sub` (null: none). Not by its identifier:
+// any value is one (INTERFACE l.1395), and a handler may begin before `subscribe` has given it.
 struct ActiveSubHandlerGuard {
-    static inline thread_local std::pair<std::uint64_t, std::uint64_t> active{0, 0};
-    std::pair<std::uint64_t, std::uint64_t> prev;
-    ActiveSubHandlerGuard(std::uint64_t route_id, std::uint64_t id) noexcept
-        : prev(std::exchange(active, {route_id, id})) {}
+    static inline thread_local const void* active = nullptr;
+    const void* prev;
+    explicit ActiveSubHandlerGuard(const void* sub) noexcept : prev(std::exchange(active, sub)) {}
     ~ActiveSubHandlerGuard() { active = prev; }
     ActiveSubHandlerGuard(const ActiveSubHandlerGuard&) = delete;
     ActiveSubHandlerGuard& operator=(const ActiveSubHandlerGuard&) = delete;
@@ -140,9 +139,8 @@ inline bool is_in_route_handler(std::uint64_t id) noexcept {
     return id != 0 && (g_active_route_id == id || is_on_handle(id));
 }
 
-inline bool is_in_sub_handler(std::uint64_t route_id, std::uint64_t id) noexcept {
-    return route_id != 0 && g_active_route_id == route_id &&
-           ActiveSubHandlerGuard::active == std::pair<std::uint64_t, std::uint64_t>(route_id, id);
+inline bool is_in_sub_handler(const void* sub) noexcept {
+    return sub != nullptr && ActiveSubHandlerGuard::active == sub;
 }
 
 }  // namespace detail

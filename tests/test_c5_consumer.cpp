@@ -1439,6 +1439,37 @@ TEST(c5_subscription_identifier_may_be_zero) {
 
 Detail secret_detail() {
     Detail d;
+// A handler may begin before `subscribe` has returned, and the subscription it then ends is its own.
+TEST(c5_handler_that_begins_before_subscribe_returns_ends_its_own_subscription) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        ConfinedConsumer c(confined);
+        auto route = c.open();
+        CHECK(route.has_value());
+        std::optional<Subscription> own;
+        std::atomic<bool> begun{false};
+        std::atomic<bool> go{false};
+        std::atomic<int> ended{-1};
+        c.rstate.on_subscribed = [&](logos_subscription_id_t sid) {
+            c.rstate.push_event(sid, ev);
+            CHECK(eventually([&] { return begun.load(); }));
+        };
+        auto sub = route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+            begun.store(true);
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ended.store(own->unsubscribe().has_value() ? 1 : 0);
+        });
+        CHECK(sub.has_value());
+        own = std::move(*sub);
+        go.store(true);
+        CHECK(eventually([&] { return ended.load() != -1; }));
+        CHECK_EQ(ended.load(), 1);
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);
+        route->release();
+        c.close();
+    }
+}
+
     auto& path = d.path.emplace();
     path.resize(2);
     path[0].arm.emplace<0>(secret_scan::kSecret);

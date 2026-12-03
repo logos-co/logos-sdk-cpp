@@ -850,10 +850,6 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     logos_subscription_id_t id() const noexcept { return sub_id.load(std::memory_order_acquire); }
-    // For the guard of its handlers, which may begin before `subscribe` has returned.
-    std::uint64_t route_if_subscribed() const noexcept {
-        return subscribed.load(std::memory_order_acquire) ? route_id : 0u;
-    }
 
     void fire_end_once(ErrorCode reason) noexcept {
         if (end_fired.exchange(true, std::memory_order_acq_rel)) return;
@@ -864,7 +860,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         }
         if (cb && !instance_failed(core)) {
             const ActiveRouteHandlerGuard rg(route_id);
-            const ActiveSubHandlerGuard sg(route_if_subscribed(), id());
+            const ActiveSubHandlerGuard sg(this);
             if (!catch_all([&] { cb(reason); })) {
                 if (core != nullptr) core->mark_failed_and_report("subscription_end", /*deferred=*/true);
             }
@@ -1148,10 +1144,10 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             cb = self->on_sub_end;
         }
         if (cb) {
-            self->run_end_callback([self, cb = std::move(cb), sub_id, ec] {
+            self->run_end_callback([self, cb = std::move(cb), ended = static_cast<const void*>(sub.get()), sub_id, ec] {
                 if (instance_failed(self->core)) return;
                 const ActiveRouteHandlerGuard rg(self->route_id);
-                const ActiveSubHandlerGuard sg(self->route_id, sub_id);
+                const ActiveSubHandlerGuard sg(ended);
                 const OnHandleGuard on(self->route_id);
                 if (!catch_all([&] { cb(sub_id, ec); })) {
                     if (self->core != nullptr) {
@@ -1179,7 +1175,7 @@ inline Result<void> SubShared::unsubscribe_and_stop() noexcept {
             res = r->raw_unsubscribe(id());
         }
     }
-    const bool self_unsub = known && is_in_sub_handler(route_id, id());
+    const bool self_unsub = is_in_sub_handler(this);
     {
         std::lock_guard<std::mutex> lock(q_mu);
         closed = true;
@@ -1270,7 +1266,7 @@ inline bool SubShared::deliver_next() noexcept {
             return true;
         }
         const ActiveRouteHandlerGuard rg(route_id);
-        const ActiveSubHandlerGuard sg(route_if_subscribed(), id());
+        const ActiveSubHandlerGuard sg(this);
         if (!catch_all([&] { on_event(std::move(ev)); })) {
             if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
         }
@@ -1466,7 +1462,7 @@ public:
 private:
     bool in_handler_of_another() const noexcept {
         return detail::is_in_route_handler(shared_->route_id) &&
-               !detail::is_in_sub_handler(shared_->route_id, shared_->id());
+               !detail::is_in_sub_handler(shared_.get());
     }
 
     static bool hand_off(detail::SubShared& s) noexcept {
