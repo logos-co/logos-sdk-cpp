@@ -293,6 +293,10 @@ logos_result_t mock_route_prepare_call(logos_route_handle_t* r, const char*, con
                                        const logos_async_options_t*, const logos_async_callbacks_t* cbs,
                                        logos_async_call_t* out_call) {
     auto* st = static_cast<MockRouteState*>(r->state);
+    struct NotThrown {  // through a C binding
+        int due = secret_scan::fail_new(0);
+        ~NotThrown() { secret_scan::fail_new(due); }
+    } const own_memory;
     const MockRouteState::Op op(*st);
     auto cs = std::make_shared<MockAsyncCallState>();
     cs->complete = cbs->complete;
@@ -1435,10 +1439,6 @@ TEST(c5_subscription_identifier_may_be_zero) {
     }
 }
 
-// --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
-
-Detail secret_detail() {
-    Detail d;
 // A handler may begin before `subscribe` has returned, and the subscription it then ends is its own.
 TEST(c5_handler_that_begins_before_subscribe_returns_ends_its_own_subscription) {
     const std::uint8_t ev[1] = {0xa0};
@@ -1470,6 +1470,10 @@ TEST(c5_handler_that_begins_before_subscribe_returns_ends_its_own_subscription) 
     }
 }
 
+// --- F2: a marked call's payloads are erased wherever the consumer held them (INTERFACE §1.4.1) ---
+
+Detail secret_detail() {
+    Detail d;
     auto& path = d.path.emplace();
     path.resize(2);
     path[0].arm.emplace<0>(secret_scan::kSecret);
@@ -1827,6 +1831,40 @@ TEST(c5_awaited_call_whose_callback_cannot_be_allocated_is_answered) {
 }
 
 #if LOGOS_SDK_EXCEPTIONS
+// A preparation that throws leaves no call behind that destroy would wait for.
+TEST(c5_preparation_out_of_memory_is_over) {
+    for (const bool runtime_control : {false, true}) {
+        auto c = std::make_shared<RcConsumer>();
+        CHECK(c->route.has_value());
+        bool failed = true;
+        int n = 1;
+        for (; n < 50 && failed; ++n) {
+            secret_scan::fail_new(n);
+            const bool done = catch_all([&] {
+                (void)(runtime_control ? c->routes->prepare_rc_raw("m", kEmptyMap, std::nullopt, {})
+                                       : c->route->prepare_raw("m", kEmptyMap, std::nullopt, {}));
+            });
+            failed = secret_scan::fail_new(0) == 0;
+            CHECK(done == !failed);
+        }
+        CHECK(!failed && n > 4);
+        std::atomic<bool> swept{false};
+        std::thread destroy([c, &swept] {
+            c->set->sweep_all();
+            swept.store(true);
+        });
+        const bool over = eventually([&] { return swept.load(); });
+        CHECK(over);
+        if (over) {
+            destroy.join();
+        } else {
+            destroy.detach();
+            break;
+        }
+        CHECK_EQ(c->route->open_calls() + c->routes->open_calls(), 0u);
+    }
+}
+
 // The response is the binding's until it is given back (and erased, when it is marked).
 TEST(c5_response_that_cannot_be_copied_is_given_back) {
     RcConsumer c;

@@ -1675,31 +1675,26 @@ public:
         cbs.user_data = box.get();
 
         const std::string m(method);
-        entry->enter_op();
-        shared_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
         Result<void> st = unexpected(Failure(ErrorCode::NotReady, "route already released"));
         {
-            const detail::RouteShared::Operation op(*shared_);
-            if (!shared_->closing && shared_->handle.vtable != nullptr) {
-                logos_route_handle_t& h = shared_->handle;
-                shared_->open_calls->add(call_id);  // under the lock, so the route's release finds it (IF l.2005)
-                st = abi_check::read_status(h.vtable->prepare_call(&h, m.c_str(), params_cbor.data(),
-                                                                   params_cbor.size(), &opts, &cbs, &entry->call));
+            PreparedCallEntry::Preparing preparing(*entry);
+            shared_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
+            {
+                const detail::RouteShared::Operation op(*shared_);
+                if (!shared_->closing && shared_->handle.vtable != nullptr) {
+                    logos_route_handle_t& h = shared_->handle;
+                    shared_->open_calls->add(call_id);  // under the lock, so the route's release finds it (IF l.2005)
+                    st = abi_check::read_status(h.vtable->prepare_call(&h, m.c_str(), params_cbor.data(),
+                                                                       params_cbor.size(), &opts, &cbs, &entry->call));
+                }
             }
+            if (st) st = abi_check::check_async_call(&entry->call);
+            if (st) preparing.prepared();
         }
         if (!st) {
-            entry->call = logos_async_call_t{};
-            entry->leave_op();
             shared_->release_set->release_one(call_id);
             return unexpected(std::move(st).error());
         }
-        if (auto chk = abi_check::check_async_call(&entry->call); !chk) {
-            entry->call = logos_async_call_t{};
-            entry->leave_op();
-            shared_->release_set->release_one(call_id);
-            return unexpected(std::move(chk).error());
-        }
-        entry->leave_op();
         return PreparedCall(shared_->release_set, shared_->effective_handoff_exec(), call_id, std::move(entry));
     }
 
@@ -1985,24 +1980,19 @@ public:
 
         const std::string m(method);
         state_->open_rc_calls->add(call_id);
-        entry->enter_op();
-        state_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
-        const logos_result_t pr = state_->rc->vtable->prepare_call(state_->rc, m.c_str(), params_cbor.data(),
-                                                                   params_cbor.size(), &opts, &cbs, &entry->call);
-        auto st = abi_check::read_status(pr);
+        Result<void> st;
+        {
+            PreparedCallEntry::Preparing preparing(*entry);
+            state_->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
+            st = abi_check::read_status(state_->rc->vtable->prepare_call(
+                state_->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call));
+            if (st) st = abi_check::check_async_call(&entry->call);
+            if (st) preparing.prepared();
+        }
         if (!st) {
-            entry->call = logos_async_call_t{};
-            entry->leave_op();
             state_->release_set->release_one(call_id);
             return unexpected(std::move(st).error());
         }
-        if (auto chk = abi_check::check_async_call(&entry->call); !chk) {
-            entry->call = logos_async_call_t{};
-            entry->leave_op();
-            state_->release_set->release_one(call_id);
-            return unexpected(std::move(chk).error());
-        }
-        entry->leave_op();
         return PreparedCall(state_->release_set, state_->effective_handoff_exec(), call_id, std::move(entry));
     }
 

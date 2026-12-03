@@ -843,6 +843,24 @@ struct PreparedCallEntry final : ReleaseEntry {
     }
 
     // [SPEC INTERFACE l.2039] Waits for any active `submit` or `cancel` before calling `release`,
+    // The use of the entry by the preparation of its call, to the end of a scope: also of one that throws, which
+    // a release would wait for without end. Unless `prepared`, the binding gave no call to release.
+    class Preparing {
+    public:
+        explicit Preparing(PreparedCallEntry& e) noexcept : e_(e) { e_.enter_op(); }
+        Preparing(const Preparing&) = delete;
+        Preparing& operator=(const Preparing&) = delete;
+        ~Preparing() {
+            if (!prepared_) e_.call = logos_async_call_t{};
+            e_.leave_op();
+        }
+        void prepared() noexcept { prepared_ = true; }
+
+    private:
+        PreparedCallEntry& e_;
+        bool prepared_ = false;
+    };
+
     // then drops `keepalive` only after `release` returns (guaranteeing `user_data` stays valid
     // through any in-flight completion callback).
     void release_now() noexcept override {
