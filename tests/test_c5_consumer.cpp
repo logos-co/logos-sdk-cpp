@@ -3826,12 +3826,14 @@ TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
         });
         CHECK(grows.reached());
         other.go.store(true);
-        releaser.join();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the closer comes to the lock
+        // The closer comes to the route set's lock, and holds the release set's while it waits there. The releaser
+        // wants that one too after its release, so it is joined only once the list has grown.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         grows.go.store(true);
         h.end(2, /*polls=*/50);
         closer.join();
         next.join();
+        releaser.join();
         runtime.join();
         CHECK_EQ(h.early.load(), 0);
         service.go.store(true);
