@@ -225,9 +225,10 @@ SDK's threads are joined. `destroy()` is not called.
   ends the subscription with `MODULE_ERROR` once that one has failed (G339).
 - That OK comes after the handler that runs has returned (IF l.1416-1419), so you can free what it uses. It does so
   when another thread releases the route, closes the route set or destroys the instance meanwhile, and these wait for
-  the handler too, whichever comes first. The one exception is a thread that is itself in a handler or an end callback
-  of that route: its `unsubscribe()` does not wait. A handler that ended its own subscription is still in its last
-  frame. Another thread that then calls `unsubscribe()`, drops the `Subscription` or releases the route waits for it.
+  the handler too, whichever comes first. A thread that is itself in a handler or an end callback of that route does
+  not wait, nor do the places below wait for an end that another thread began. A handler that ended its own
+  subscription is still in its last frame. Another thread that then calls `unsubscribe()`, drops the `Subscription` or
+  releases the route waits for it.
 - A release ends a subscription whatever the binding answers: dropping the `Subscription`, its route's release,
   `RouteSet::close()` and destroy. So does an end that the SDK makes itself (the bound, an event that does not
   decode). If the binding refused to unsubscribe for that end, a later `unsubscribe()` asks it again.
@@ -248,11 +249,19 @@ SDK's threads are joined. `destroy()` is not called.
   its thread), calls are refused `NOT_READY`, and `release()` and `unsubscribe()` are done later on the service
   thread. That `unsubscribe()` answers OK before the binding is asked (G339). If it fails then, nobody is told: the
   handler hears nothing more, and the subscription stays at the binding until the route's release, which asks again.
-- **Every close and release waits** for the operation in progress, and for the handlers and completions of what it
-  ends that are running: `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of
-  a handle's scope, and destroy. It does so also when another thread is making it already, so you can free what the
-  callbacks use once yours has returned. Inside a callback that it would wait for, it does not wait, nor for another
-  thread's, and what it ends there goes later, on the service thread.
+- **When your release or close returns, the handlers and completions of what it ends have returned** (IF l.1434,
+  l.1483-1484, l.2041, l.2045), and the operation in progress is over, so you can free what they use. That is so for
+  `RouteSet::close()`, `Route::release()`, `unsubscribe()`, the release of a call, the end of a handle's scope, and
+  destroy, also when another thread's came first, or one that a callback handed off. The exceptions:
+  - In a callback or an operation of what it ends, it does not wait, and what it ends there goes later, on the service
+    thread.
+  - In some places it does not wait for a release on another thread, because that one may be waiting for it [IMPL]: in
+    any completion, event handler or end callback, on the service thread, which resumes a shared instance's coroutines,
+    and in an operation that re-entered your module. The last one is a method or handler of your module that runs
+    nested in your module's own synchronous call, on the same thread. Its author cannot see that it does.
+  - Nor does it where a release drops a handler: the destructor of what the handler captured runs inside that release.
+- What you end first you wait for in those places too. So end nothing in a callback that has a handler or completion
+  waiting for that callback: in a call's completion, not the subscription whose handler drops that call.
 - So make none of them while you hold a lock that one of those handlers or completions takes (IF l.1485, l.2043), and
   none inside a provider handler on another thread that a synchronous call on one of the set's routes waits for. Each
   of the two waits for the other for ever. A handler that such a call runs on its own thread (IF l.1924-1928) does not
