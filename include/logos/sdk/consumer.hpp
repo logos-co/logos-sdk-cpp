@@ -908,9 +908,9 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         schedule();
     }
 
-    // [G339] An event past the delivery bound, and [IMPL] one there is no memory for: none is lost in silence
-    // (as the binding's, IF l.1472). Stops accepting, lets the already-queued events drain, then unsubscribes
-    // and fires `on_end(ErrorCode::Module)`.
+    // [G339] An event past the delivery bound, and [IMPL] one there is no memory for or that has no bytes (an event
+    // map is never empty): none is lost in silence (as the binding's, IF l.1472). Stops accepting, lets the
+    // already-queued events drain, then unsubscribes and fires `on_end(ErrorCode::Module)`.
     void overflow() noexcept {
         {
             std::lock_guard<std::mutex> lock(q_mu);
@@ -966,7 +966,8 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     static void event_trampoline(const char*, const std::uint8_t* cbor_data, std::size_t cbor_data_len,
                                  void* user_data) noexcept {
         auto* sub = static_cast<SubShared*>(user_data);
-        if (sub == nullptr || cbor_data == nullptr || cbor_data_len == 0) return;
+        if (sub == nullptr) return;
+        if (cbor_data == nullptr || cbor_data_len == 0) return sub->overflow();
         std::vector<std::uint8_t> bytes;
         if (!catch_all([&] { bytes.assign(cbor_data, cbor_data + cbor_data_len); })) return sub->overflow();
         sub->push_event(std::move(bytes));

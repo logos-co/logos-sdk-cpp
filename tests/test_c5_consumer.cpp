@@ -2010,6 +2010,47 @@ TEST(c5_event_that_does_not_decode_ends_nothing_else) {
     }
 }
 
+// An event map is never empty: an event without bytes is one that was lost, whatever the subscription is.
+TEST(c5_event_without_bytes_ends_the_subscription) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (const bool null : {false, true}) {
+            ConfinedConsumer c(confined);
+            auto route = c.open();
+            CHECK(route.has_value());
+            std::atomic<int> heard{0};
+            std::atomic<int> heard_at_end{-1};
+            std::atomic<int> code{-1};
+            std::atomic<bool> go{false};
+            auto sub = route->subscribe_raw(
+                "e",
+                [&](std::vector<std::uint8_t>) {
+                    while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    heard.fetch_add(1);
+                },
+                [&](ErrorCode ec) {
+                    heard_at_end.store(heard.load());
+                    code.store(static_cast<int>(ec));
+                });
+            CHECK(sub.has_value());
+            c.rstate.push_event(sub->id(), ev);
+            c.rstate.push_event(sub->id(), ev);
+            const auto [handler, user_data] = c.rstate.subs.at(sub->id());
+            handler("e", null ? nullptr : ev, null ? 1 : 0, user_data);
+            c.rstate.push_event(sub->id(), ev);
+            go.store(true);
+            CHECK(eventually([&] { return code.load() != -1; }));
+            CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+            CHECK_EQ(heard_at_end.load(), 2);
+            CHECK_EQ(c.rstate.unsub_count.load(), 1);
+            CHECK(sub->unsubscribe().has_value());
+            route->release();
+            c.close();
+            CHECK_EQ(heard.load(), 2);
+        }
+    }
+}
+
 #if LOGOS_SDK_EXCEPTIONS
 // An event that there is no memory to decode is lost too. It is no exception of the author's handler.
 TEST(c5_typed_event_without_memory_to_decode_ends_the_subscription) {
