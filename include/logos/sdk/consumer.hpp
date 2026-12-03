@@ -871,8 +871,12 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::optional<ErrorCode> runtime_end;
 
     std::mutex worker_mu;
-    std::thread worker;                          // shared mode
-    std::uint64_t join_entry_id = 0;             // under `worker_mu`: the worker has ended its own subscription
+    std::condition_variable worker_cv;
+    std::thread worker;  // shared mode; the first that stops it takes it
+    std::thread::id worker_tid;
+    bool worker_joined = false;
+    bool loop_over = false;
+    std::uint64_t join_entry_id = 0;             // the worker has ended its own subscription and is joined later
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     logos_subscription_id_t id() const noexcept { return sub_id.load(std::memory_order_acquire); }
@@ -959,6 +963,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
 #else
         worker = std::thread([self] { self->delivery_loop(); });
 #endif
+        worker_tid = worker.get_id();
         return true;
     }
 
@@ -1066,16 +1071,15 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             for (std::uint64_t cid : open_calls->take()) release_set->release_one(cid);
         }
 
-        // 2. Unsubscribe and stop all active subscriptions on this route.
+        // 2. Unsubscribe and stop all subscriptions on this route, also one that another thread is ending or that is
+        //    over at the binding: its handler may still run (IF l.1434).
         std::vector<std::shared_ptr<SubShared>> subs;
         {
             std::lock_guard<std::mutex> lock(subs_mu);
-            subs.reserve(subs_by_id.size());
-            for (auto& kv : subs_by_id) subs.push_back(kv.second);
+            subs = kept_subs;
             subs_by_id.clear();
         }
         for (auto& sub : subs) {
-            if (!sub) continue;
             // One whose entry is gone: its release failed at the binding and is made again, or runs on another thread.
             if (!release_set || sub->release_entry_id == 0 || !release_set->release_one(sub->release_entry_id)) {
                 sub->unsubscribe_and_stop();
@@ -1205,9 +1209,11 @@ inline Result<void> SubShared::unsubscribe() noexcept {
     return r ? r->unsubscribe(*this, asked) : Result<void>{};
 }
 
-// No handler begins any more, and the one that runs has returned, unless it is this thread's own.
+// [SPEC INTERFACE l.1416-1419, l.1434] No handler begins any more and the one that runs has returned, also for whoever
+// comes second. Not for a frame of this thread's own: nobody in the subscription's handler, nor its worker, waits here.
+// Confined: `callbacks->close()` is all of that.
 inline void SubShared::stop() noexcept {
-    const bool self_unsub = is_in_sub_handler(this);
+    const bool in_handler = is_in_sub_handler(this);
     {
         std::lock_guard<std::mutex> lock(q_mu);
         closed = true;
@@ -1219,18 +1225,24 @@ inline void SubShared::stop() noexcept {
         return;
     }
     q_cv.notify_all();
-    std::thread to_finish;
-    {
-        std::lock_guard<std::mutex> lock(worker_mu);
-        to_finish = std::move(worker);
+    std::unique_lock<std::mutex> lock(worker_mu);
+    const bool own = in_handler || worker_tid == std::this_thread::get_id();
+    std::thread taken = std::move(worker);
+    if (!taken.joinable()) {
+        // Another thread joins it, or it has ended its own subscription and its join may be queued behind this very
+        // thread (the service thread) or left to destroy's sweep: then the end of its loop is enough.
+        if (!own) worker_cv.wait(lock, [this] { return worker_joined || (join_entry_id != 0 && loop_over); });
+        return;
     }
-    if (to_finish.joinable()) {
-        if (self_unsub || to_finish.get_id() == std::this_thread::get_id()) {
-            keep_worker_for_join(std::move(to_finish));
-        } else {
-            to_finish.join();
-        }
+    lock.unlock();
+    if (own) {
+        keep_worker_for_join(std::move(taken));
+        return;
     }
+    taken.join();
+    lock.lock();
+    worker_joined = true;
+    worker_cv.notify_all();
 }
 
 // [SPEC INTERFACE l.1961] A release: it ends the subscription whatever the binding answers.
@@ -1261,6 +1273,7 @@ inline void SubShared::keep_worker_for_join(std::thread t) noexcept {
     auto entry = std::make_shared<WorkerJoinEntry>(std::move(t));
     std::lock_guard<std::mutex> lock(worker_mu);
     join_entry_id = release_set->insert(std::move(entry), kReleasePhaseSubscription);
+    worker_cv.notify_all();
 }
 
 inline void SubShared::delivery_loop() noexcept {
@@ -1273,6 +1286,8 @@ inline void SubShared::delivery_loop() noexcept {
     {
         std::lock_guard<std::mutex> lock(worker_mu);
         join_id = join_entry_id;
+        loop_over = true;
+        worker_cv.notify_all();
     }
     if (join_id == 0 || handoff_exec == nullptr) return;
     // Refused (teardown): the entry stays in the release set for destroy step 4.
@@ -1491,13 +1506,17 @@ public:
     Subscription(const Subscription&) = delete;
     Subscription& operator=(const Subscription&) = delete;
 
-    Subscription(Subscription&& o) noexcept : shared_(o.take()) {}
+    Subscription(Subscription&& o) noexcept {
+        std::lock_guard<std::mutex> lock(o.mu_);
+        shared_ = std::move(o.shared_);
+        ended_ = std::move(o.ended_);
+    }
     Subscription& operator=(Subscription&& o) noexcept {
         if (this != &o) {
             end();
-            auto s = o.take();
-            std::lock_guard<std::mutex> lock(mu_);
-            shared_ = std::move(s);
+            std::scoped_lock lock(mu_, o.mu_);
+            shared_ = std::move(o.shared_);
+            ended_ = std::move(o.ended_);
         }
         return *this;
     }
@@ -1516,6 +1535,9 @@ public:
     // is still the author's, events go on reaching the handler, and the next `unsubscribe` asks the binding again.
     // [IMPL] It is the SDK's promise to the author: the binding keeps that subscription too (IF l.1422, l.1428). One
     // at a time: another one while it runs, also on another thread, answers NOT_READY and changes nothing.
+    // [SPEC INTERFACE l.1416-1419] OK comes after the handler that runs has returned, whoever else ends the
+    // subscription meanwhile. So does a later OK of the empty object, after the handler ended its own subscription.
+    // Only a thread that is in a handler or end callback of this route waits for none.
     //
     // Inside an end callback or an operation of its own route the unsubscription is made later, on the
     // service thread (IF l.1468), and reports OK here. If it fails there, the handler hears nothing more all the same,
@@ -1524,7 +1546,10 @@ public:
     // route this answers NOT_READY and changes nothing.
     Result<void> unsubscribe() noexcept {
         const auto s = held();
-        if (!s) return {};
+        if (!s) {
+            wait_ended();
+            return {};
+        }
         const bool later = detail::is_on_handle(s->route_id);
         if (!later && in_handler_of_another(*s)) {
             return unexpected(
@@ -1538,7 +1563,9 @@ public:
             if (auto res = s->unsubscribe(); !res) return res;
             release_entry(*s);
         }
-        (void)take();
+        std::lock_guard<std::mutex> lock(mu_);
+        ended_ = s;
+        shared_.reset();
         return {};
     }
 
@@ -1556,11 +1583,24 @@ private:
         return detail::is_in_route_handler(s.route_id) && !detail::is_in_sub_handler(&s);
     }
 
-    // Through the release set, whose sweep waits for it.
-    static void release_entry(detail::SubShared& s) noexcept {
-        if (!s.release_set || s.release_entry_id == 0 || !s.release_set->release_one(s.release_entry_id)) {
-            s.unsubscribe_and_stop();
+    // The subscription is over for this object. The frame of the handler that ended it may still run, and an
+    // unsubscription that was deferred may not be made yet.
+    void wait_ended() noexcept {
+        std::shared_ptr<detail::SubShared> s;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            s = ended_.lock();
         }
+        if (!s || detail::is_on_handle(s->route_id) || in_handler_of_another(*s)) return;
+        if (!release_in_set(*s)) s->stop();
+    }
+
+    // Through the release set, whose sweep waits for it. False: another release has it.
+    static bool release_in_set(detail::SubShared& s) noexcept {
+        return s.release_set && s.release_entry_id != 0 && s.release_set->release_one(s.release_entry_id);
+    }
+    static void release_entry(detail::SubShared& s) noexcept {
+        if (!release_in_set(s)) s.unsubscribe_and_stop();
     }
 
     static bool hand_off(detail::SubShared& s) noexcept {
@@ -1576,13 +1616,14 @@ private:
 
     void end() noexcept {
         const auto s = take();
-        if (!s) return;
+        if (!s) return wait_ended();
         if ((detail::is_on_handle(s->route_id) || in_handler_of_another(*s)) && hand_off(*s)) return;
         release_entry(*s);
     }
 
-    mutable std::mutex mu_;  // for `shared_` alone, so that two threads may call `unsubscribe`
+    mutable std::mutex mu_;  // for the two below alone, so that two threads may call `unsubscribe`
     std::shared_ptr<detail::SubShared> shared_;
+    std::weak_ptr<detail::SubShared> ended_;  // the one that `unsubscribe` answered OK for
 };
 
 // --- Route (copyable handle to one materialized route) -------------------------------------------

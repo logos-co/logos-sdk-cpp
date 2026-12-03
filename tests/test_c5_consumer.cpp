@@ -2606,4 +2606,219 @@ TEST(c5_sweep_inside_a_release_does_not_wait_for_it) {
     }
 }
 
+// --- Whoever comes second waits for the handler too --------------------------------------------------
+
+// A handler that stays until it is told, and what the closers beside it saw when they returned.
+struct HeldHandler {
+    std::atomic<bool> in{false};
+    std::atomic<bool> go{false};
+    std::atomic<bool> left{false};
+    std::atomic<int> returned{0};
+    std::atomic<int> early{0};  // returned while the handler ran
+
+    void hold() {
+        in.store(true);
+        while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        left.store(true);
+    }
+    std::thread closer(std::function<void()> close) {
+        return std::thread([this, close = std::move(close)] {
+            close();
+            if (!left.load()) early.fetch_add(1);
+            returned.fetch_add(1);
+        });
+    }
+    // Lets the handler go when a closer has returned, which it must not have, or long enough for one that does not
+    // wait. Each closer is over then, or the test program is.
+    void end(int closers) {
+        for (int i = 0; i < 100 && returned.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        go.store(true);
+        if (!eventually([&] { return returned.load() == closers; })) std::abort();
+    }
+};
+
+// An instance whose Runtime Control gives a route, which a route set has.
+struct InstanceWithRoute {
+    ConfinedConsumer c;
+    MockRc rc{c.rstate};
+    RouteSet routes;
+    Result<Route> route = unexpected(Failure(ErrorCode::NotReady));
+
+    explicit InstanceWithRoute(bool confined) : c(confined) {
+        c.rc = rc.binding;
+        routes = RouteSet::create(Services(c.core.get()));
+        route = routes.materialize("r", std::array<std::uint8_t, 32>{}, {});
+    }
+    // The route's release, its route set's, and destroy's sweep.
+    void close_by(int kind) {
+        if (kind == 0) route->release();
+        if (kind == 1) routes.close();
+        if (kind == 2) c.core->release_set->sweep_all();
+    }
+};
+
+// [SPEC INTERFACE l.1416-1419, l.1434] An unsubscription beside the release of its route, its route set's or
+// destroy's sweep, on another thread: the one that comes second ends nothing any more, but it returns after the handler
+// too, for the author frees what the handler uses.
+TEST(c5_second_closer_waits_for_the_handler) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 3; ++kind) {
+            for (const bool unsubscribe_first : {false, true}) {
+                InstanceWithRoute i(confined);
+                CHECK(i.route.has_value());
+                HeldHandler h;
+                auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { h.hold(); });
+                CHECK(sub.has_value());
+                i.c.rstate.push_event(sub->id(), ev);
+                CHECK(eventually([&] { return h.in.load(); }));
+                std::atomic<bool> ok{false};
+                const std::function<void()> closes[2] = {[&] { ok.store(sub->unsubscribe().has_value()); },
+                                                         [&] { i.close_by(kind); }};
+                std::thread first = h.closer(closes[unsubscribe_first ? 0 : 1]);
+                CHECK(eventually([&] { return i.c.rstate.unsub_count.load() == 1; }));
+                std::thread second = h.closer(closes[unsubscribe_first ? 1 : 0]);
+                h.end(2);
+                first.join();
+                second.join();
+                CHECK(ok.load());
+                CHECK_EQ(h.early.load(), 0);
+                i.c.close();
+                CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+                CHECK_EQ(i.c.rstate.release_count.load(), 1);
+            }
+        }
+    }
+}
+
+// The handler that ended its own subscription is in its last frame: another thread's OK, or release, comes after it.
+TEST(c5_closer_waits_for_a_handler_that_ended_its_own_subscription) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 5; ++kind) {  // as `close_by`, the author's `unsubscribe`, and the handle's end
+            InstanceWithRoute i(confined);
+            CHECK(i.route.has_value());
+            HeldHandler h;
+            std::optional<Subscription> own;
+            std::atomic<int> ended{-1};
+            auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+                ended.store(own->unsubscribe().has_value() ? 1 : 0);
+                h.hold();
+            });
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            own = std::move(*sub);
+            i.c.rstate.push_event(sid, ev);
+            CHECK(eventually([&] { return h.in.load(); }));
+            CHECK_EQ(ended.load(), 1);
+            std::atomic<int> answered{-1};
+            std::thread other = h.closer([&] {
+                i.close_by(kind);
+                if (kind == 3) answered.store(own->unsubscribe().has_value() ? 1 : 0);
+                if (kind == 4) own.reset();
+            });
+            h.end(1);
+            other.join();
+            CHECK_EQ(h.early.load(), 0);
+            CHECK_EQ(answered.load(), kind == 3 ? 1 : -1);
+            i.c.close();
+            CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+        }
+    }
+}
+
+// So does an OK after the one that a deferred unsubscription gave before it was made.
+TEST(c5_unsubscription_after_a_deferred_one_waits_for_the_handler) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        InstanceWithRoute i(confined);
+        CHECK(i.route.has_value());
+        HeldHandler h;
+        auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { h.hold(); });
+        CHECK(sub.has_value());
+        i.c.rstate.push_event(sub->id(), ev);
+        CHECK(eventually([&] { return h.in.load(); }));
+        bool deferred = false;
+        i.c.rstate.on_call = [&] { deferred = sub->unsubscribe().has_value(); };  // inside an operation on the route
+        CHECK(i.route->call_raw("m", ev).has_value());
+        CHECK(deferred);
+        std::thread other = h.closer([&] { (void)sub->unsubscribe(); });
+        h.end(1);
+        other.join();
+        CHECK_EQ(h.early.load(), 0);
+        i.c.close();
+        CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+    }
+}
+
+// The handler itself does not wait for a closer that waits for it, whichever of the two comes first.
+TEST(c5_handler_does_not_wait_for_its_closer) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (int kind = 0; kind < 3; ++kind) {
+            InstanceWithRoute i(confined);
+            CHECK(i.route.has_value());
+            std::optional<Subscription> own;
+            std::atomic<bool> in{false};
+            std::atomic<int> ended{-1};
+            auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+                in.store(true);
+                if (!eventually([&] { return i.c.rstate.unsub_count.load() == 1; })) return;
+                ended.store(own->unsubscribe().has_value() ? 1 : 0);
+            });
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            own = std::move(*sub);
+            i.c.rstate.push_event(sid, ev);
+            CHECK(eventually([&] { return in.load(); }));
+            std::atomic<bool> over{false};
+            std::thread closer([&] {
+                i.close_by(kind);
+                over.store(true);
+            });
+            if (!eventually([&] { return over.load() && ended.load() != -1; })) std::abort();  // a deadlock
+            closer.join();
+            CHECK_EQ(ended.load(), 1);
+            i.c.close();
+            CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+        }
+    }
+}
+
+// Nor does the service thread wait for what is queued behind it: the route's release handed off by a handler that has
+// dropped its own subscription, whose worker is left to a join on that thread.
+TEST(c5_release_handed_off_by_a_handler_that_dropped_its_own_subscription) {
+    const std::uint8_t ev[1] = {0xa0};
+    for (const bool confined : {false, true}) {
+        for (const bool fails : {false, true}) {
+            InstanceWithRoute i(confined);
+            CHECK(i.route.has_value());
+            std::optional<Subscription> own;
+            HeldHandler h;
+            std::atomic<int> released_early{-1};
+            i.c.rstate.failing_unsubs.store(fails ? 1 : 0);
+            auto sub = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+                own.reset();
+                i.route->release();
+                h.hold();
+                released_early.store(i.c.rstate.release_count.load());
+            });
+            CHECK(sub.has_value());
+            const logos_subscription_id_t sid = sub->id();
+            own = std::move(*sub);
+            i.c.rstate.push_event(sid, ev);
+            CHECK(eventually([&] { return h.in.load(); }));
+            // Until the service thread has released the handle, which it must not have, or long enough for that.
+            for (int n = 0; n < 50 && i.c.rstate.release_count.load() == 0; ++n) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            h.go.store(true);
+            if (!eventually([&] { return i.c.rstate.release_count.load() == 1; })) std::abort();
+            CHECK_EQ(released_early.load(), 0);
+            CHECK_EQ(i.c.rstate.unsub_count.load(), fails ? 2 : 1);
+            i.c.close();
+        }
+    }
+}
+
 }  // namespace
