@@ -3743,11 +3743,14 @@ TEST(c5_closer_waits_for_a_call_that_the_first_did_not_wait_for) {
         for (int outer = 1; outer < 3; ++outer) {
             RunningCallback r(confined, Place::completion);
             HeldHandler h;
+            std::atomic<bool> begun{false};
             r.run([&] {
+                begun.store(true);
                 if (!eventually([&] { return r.is_closing(); })) std::abort();
                 r.close_by(1);
                 h.hold();
             });
+            CHECK(eventually([&] { return begun.load(); }));  // a release before that drops it
             std::thread call = h.closer([&] { r.close_by(0); });
             CHECK(eventually([&] { return h.in.load(); }));
             CHECK(eventually([&] { return r.i.c.rstate.release_count.load() == 1; }));
