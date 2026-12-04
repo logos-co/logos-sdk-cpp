@@ -31,6 +31,13 @@
           common = logos-sdk-common;
           lcnCommon = logos-sdk-common.packages.${system}.lcn-common;
           lcnConform = logos-sdk-common.packages.${system}.lcn-conform;
+          # The NDK alone (common's G915 package), and the audit of a library for a phone. On x86_64
+          # Linux a common without it is an error where an Android library is evaluated (the Android
+          # checks among them), not Android checks that quietly vanish; other outputs do not read it.
+          androidNdk =
+            logos-sdk-common.packages.${system}.android-ndk
+              or (if system == "x86_64-linux" then throw "logos-sdk-common has no android-ndk" else null);
+          mobileAudit = logos-sdk-common.packages.${system}.mobile-audit;
           src = lib.fileset.toSource {
             root = ./.;
             fileset = lib.fileset.unions [
@@ -57,6 +64,7 @@
         };
       packages = forAllSystems (system: bySystem.${system}.packages);
       checks = forAllSystems (system: bySystem.${system}.checks);
+      apps = forAllSystems (system: bySystem.${system}.apps);
       devShells = forAllSystems (system: {
         default = bySystem.${system}.devShell;
       });

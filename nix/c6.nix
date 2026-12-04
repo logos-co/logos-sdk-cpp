@@ -296,6 +296,7 @@ in
     logosModuleCheck
     logosSdkCpp
     mkLogosCppModule
+    templateGenerated
     ;
   checks = if isDarwin then darwinChecks else linuxChecks;
   packages =

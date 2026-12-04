@@ -321,6 +321,10 @@ SDK's threads are joined. `destroy()` is not called.
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_BUILD_TYPE=Release \
       -DLogosSdk_DIR=<logos-sdk-cpp>/lib/cmake/LogosSdk
     ```
+  - The flake's `template-android-*` packages and `nix run .#build-ios-template` (on an arm64 Mac with
+    Xcode) build the template these ways, the NDK's toolchain file being the Android path they build, and
+    audit each library. The app uses the Xcode that `xcode-select` names; `DEVELOPER_DIR` is not read, since
+    a Nix shell points it at Nix's macOS SDK.
 - **Nix:** Use `logos-sdk-cpp.lib.mkLogosCppModule` to build a CMake module against `logos-sdk-cpp`,
   verify its binary with `logos-module-check`, and expose `passthru.conformCheck`.
 - **Binary checker:** Run `logos-module-check <lib> --exports <map|exp> --lang cpp --placement direct`

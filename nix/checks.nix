@@ -8,6 +8,9 @@
   common,
   lcnCommon,
   lcnConform,
+  # logos-sdk-common's `android-ndk` (null off x86_64 Linux) and `mobile-audit`.
+  androidNdk,
+  mobileAudit,
   src,
 }:
 let
@@ -129,6 +132,13 @@ let
       ;
   };
 
+  # The template module for Android and iOS (mobile plan M1.7).
+  mobile = import ./mobile.nix {
+    inherit pkgs androidNdk mobileAudit;
+    inherit (c6) logosSdkCpp templateGenerated;
+    template = ../template;
+  };
+
   # The layout as the default C compiler of this system lays it out; every leg must agree with it.
   layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
     cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
@@ -219,6 +229,7 @@ in
     // c4.packages
     // c5.packages
     // c6.packages
+    // mobile.packages
     // {
       inherit (c2)
         descriptions
@@ -250,9 +261,11 @@ in
     // c4.checks
     // c5.checks
     // c6.checks
+    // mobile.checks
     // {
       inherit (c2) cppGen described goldens;
     };
+  inherit (mobile) apps;
   devShell = pkgs.mkShell {
     LOGOS_C_HEADERS = "${headers}/include";
     shellHook = ''
