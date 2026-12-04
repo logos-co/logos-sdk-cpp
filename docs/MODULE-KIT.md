@@ -175,7 +175,8 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   process. In code the SDK runs, its handler writes fixed text in place of the exception's `what()` (IF
   l.375). It leaves every other thread to the handler that was there before, so on a thread you start
   yourself, catch everything: what escapes there is written to standard error, `what()` included.
-  The handler pins the library, so `dlclose` does not unmap it.
+  On Linux and macOS the handler pins the library, so `dlclose` does not unmap it; on Android and iOS
+  the app links the library in and never closes it, so the SDK opens nothing there (G106, G900).
 - **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under
   `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
   aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code

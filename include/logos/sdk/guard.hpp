@@ -36,11 +36,25 @@
 #include <type_traits>
 #include <utility>
 
-#if !defined(_WIN32)
-#include <dlfcn.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
 #endif
+
+// Whether the library pins itself for its terminate handler (`detail::keep_library_loaded`): on Linux and
+// macOS, where a loader can open a module library and close it again. Not on Windows. Not on Android and
+// iOS [DECISIONS G106, G900]: there a module library is linked into the app, the only process there is,
+// which loads it once and never closes it; and a phone's library calls no `dlopen` (G900's refusals).
+#if defined(_WIN32) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define LOGOS_SDK_PINS_LIBRARY 0
+#else
+#define LOGOS_SDK_PINS_LIBRARY 1
+#endif
+
+#if LOGOS_SDK_PINS_LIBRARY
+#include <dlfcn.h>
 #if defined(__linux__)
 #include <sys/auxv.h>
+#endif
 #endif
 
 LOGOS_SDK_BEGIN
@@ -138,7 +152,7 @@ inline std::atomic<std::terminate_handler> previous_terminate{nullptr};
     std::abort();
 }
 
-#if !defined(_WIN32)
+#if LOGOS_SDK_PINS_LIBRARY
 // Where the process shares a C++ runtime, it or a later library's handler may lead to this one for as long as
 // the process lives. A conforming host never unmaps a module (RUNTIME l.370): this is for one that does.
 inline bool keep_library_loaded() noexcept {
@@ -161,10 +175,11 @@ inline bool keep_library_loaded() noexcept {
 // runtime's, which is this library's own or the process's: `on_terminate` decides only for threads in this
 // library's guarded code and leaves the others to the handler before it. The library then stays loaded;
 // false, and nothing is set, when that cannot be had. `stays_loaded` says it is known to: the main program.
+// Where the library does not pin itself (`LOGOS_SDK_PINS_LIBRARY`) the handler is set without it.
 // A thread of the module's own is not guarded: what it lets escape is written as before.
 inline bool install_terminate_handler([[maybe_unused]] bool stays_loaded = false) noexcept {
     static const bool installed = [&]() noexcept {
-#if !defined(_WIN32)
+#if LOGOS_SDK_PINS_LIBRARY
         if (!stays_loaded && !detail::keep_library_loaded()) return false;
 #endif
         detail::previous_terminate.store(std::get_terminate(), std::memory_order_release);

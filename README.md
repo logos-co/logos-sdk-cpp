@@ -47,8 +47,10 @@ CMake (`cmake/LogosSdkConfig.cmake`) or with the flake's `lib.mkLogosCppModule`.
 `tools/logos-module-check.py` (`logos-module-check`) checks a built module library: its exports, its C++
 runtime, its symbol versions and its run path.
 
-`_MODULE_init` sets a terminate handler whose text is fixed (`guard.hpp`) and pins the library for it. It
-goes on when that fails: the handler that was there before then still writes an exception's `what()`.
+`_MODULE_init` sets a terminate handler whose text is fixed (`guard.hpp`) and, on Linux and macOS, pins the
+library for it. It goes on when that fails: the handler that was there before then still writes an
+exception's `what()`. On Android and iOS the library is linked into the app, which never closes it: the pin
+is not attempted there, and the handler is always set (G106, G900).
 
 ## Checks
 
