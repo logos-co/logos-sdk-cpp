@@ -65,6 +65,29 @@ compilers or toolchains inside one `logosd` process, every direct C++ module lin
     specific stream that needs it instead.
 - On macOS, link against the system `/usr/lib/libc++.1.dylib` with `-Wl,-exported_symbols_list,<stem>.exp`.
 
+### Phones: Android and iOS (mobile plan M1.7)
+On a phone a module runs in the app's own process, linked into the app and registered `direct_static`
+(DECISIONS G106). There is no Module Host, so `PLACEMENT process`, and with it `SHARED_RUNTIME`, is refused
+there.
+
+- **Android** (the NDK's clang, API 33 and later, `x86_64` and `arm64-v8a`): the C++ runtime is the NDK's
+  static libc++, whatever `ANDROID_STL` says, and every segment is aligned to 16 KiB:
+  ```
+  -shared -static-libstdc++ -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384 \
+    -Wl,--version-script=<stem>.map -Wl,-z,defs
+  ```
+  The NDK has no libgcc (its unwinder is linked statically already), so there is no `-static-libgcc`. The
+  library needs only Android's own `libc.so`, `libm.so` and `libdl.so`.
+- **iOS** (Xcode's clang, iOS 15.0 and later, arm64 devices and the arm64 simulator): as on macOS, the
+  system's libc++ and `-Wl,-exported_symbols_list,<stem>.exp`; the install name is `@rpath/<file>`, so the
+  app that embeds the library finds it. What the SDK builds is a plain dylib; an app ships a module as an
+  embedded framework (G106 (a), install name `@rpath/<name>.framework/<name>`), which mobile step M2.4
+  packages.
+- The SDK calls no `dlopen` on a phone: its terminate handler does not pin the library there (§5).
+- `mobile-audit` (logos-sdk-common, DECISIONS G910) checks a library built for a phone: its exports, the
+  libraries it needs, its undefined symbols, and on Android the 16 KiB alignment, on iOS the platform and
+  iOS 15.0. It reads an ld64 list named `.exports` or a version script named `.map`.
+
 ### Shared Runtime Switch (Fable P2 — Process Placement Only)
 If your module wraps an external **shared C++ library**, you must not link a second static C++
 runtime alongside it (exceptions, `std::string`, and thread-local exception state cannot safely
@@ -284,6 +307,20 @@ SDK's threads are joined. `destroy()` is not called.
 
 - **CMake:** `find_package(LogosSdk REQUIRED)` provides `LogosSdk::sdk`, `LOGOS_CPP_GEN`,
   `LOGOS_MODULE_CHECK`, and `logos_configure_module_target(...)`. See `template/CMakeLists.txt`.
+  - **Android:** configure with the NDK's toolchain file (`$NDK` is the NDK's root; logos-sdk-common's
+    `android-ndk` has it at `libexec/android-sdk/ndk-bundle`) and name the package's directory, since the
+    toolchain file confines package searches to the NDK's sysroot:
+    ```sh
+    cmake -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+      -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DCMAKE_BUILD_TYPE=Release \
+      -DLogosSdk_DIR=<logos-sdk-cpp>/lib/cmake/LogosSdk
+    ```
+  - **iOS:** CMake's own iOS support with Xcode's clang, for `iphoneos` or `iphonesimulator`:
+    ```sh
+    cmake -B build -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$(xcrun --sdk iphoneos --show-sdk-path) \
+      -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_BUILD_TYPE=Release \
+      -DLogosSdk_DIR=<logos-sdk-cpp>/lib/cmake/LogosSdk
+    ```
 - **Nix:** Use `logos-sdk-cpp.lib.mkLogosCppModule` to build a CMake module against `logos-sdk-cpp`,
   verify its binary with `logos-module-check`, and expose `passthru.conformCheck`.
 - **Binary checker:** Run `logos-module-check <lib> --exports <map|exp> --lang cpp --placement direct`

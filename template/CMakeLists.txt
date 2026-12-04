@@ -7,6 +7,7 @@ set(LOGOS_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/generated" CACHE PATH
     "Directory containing generated greeter_module bindings and C headers")
 set(LOGOS_PLACEMENT "direct" CACHE STRING "Logos placement mode (direct or process)")
 option(LOGOS_SHARED_RUNTIME "Link the shared C++ runtime (requires LOGOS_PLACEMENT=process)" OFF)
+option(LOGOS_NO_EXCEPTIONS "Build the module with -fno-exceptions" OFF)
 
 add_library(greeter_module SHARED
     "${LOGOS_GENERATED_DIR}/greeter_module_module.cpp"
@@ -24,6 +25,9 @@ set(_cfg_args
 )
 if(LOGOS_SHARED_RUNTIME)
     list(APPEND _cfg_args SHARED_RUNTIME)
+endif()
+if(LOGOS_NO_EXCEPTIONS)
+    list(APPEND _cfg_args NO_EXCEPTIONS)
 endif()
 
 logos_configure_module_target(${_cfg_args})

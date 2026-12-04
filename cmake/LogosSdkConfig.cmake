@@ -60,6 +60,11 @@ function(logos_configure_module_target)
     if(ARG_SHARED_RUNTIME AND NOT ARG_PLACEMENT STREQUAL "process")
         message(FATAL_ERROR "logos_configure_module_target: SHARED_RUNTIME requires PLACEMENT process (stepSDK-plan §4.4 P2)")
     endif()
+    # [DECISIONS G106, G900] A phone runs one process: the app's, where every module is linked in and
+    # registered direct_static. There is no Module Host to place a module in, so no shared C++ runtime either.
+    if((ANDROID OR IOS) AND ARG_PLACEMENT STREQUAL "process")
+        message(FATAL_ERROR "logos_configure_module_target: PLACEMENT process has no host on Android or iOS, where a module runs in the app's process (DECISIONS G106, G900)")
+    endif()
 
     target_link_libraries(${ARG_TARGET} PRIVATE LogosSdk::sdk)
     set_target_properties(${ARG_TARGET} PROPERTIES
@@ -78,9 +83,35 @@ function(logos_configure_module_target)
     endif()
 
     if(APPLE)
+        if(IOS)
+            # The app embeds the library and finds it through its own run paths: the install name is
+            # @rpath/<file>, whatever CMP0042 is set to (DECISIONS I47). A project's INSTALL_NAME_DIR still
+            # wins, and mobile-audit refuses the result (G910).
+            set_target_properties(${ARG_TARGET} PROPERTIES MACOSX_RPATH ON)
+        endif()
+        # macOS and iOS: the system's libc++ (/usr/lib/libc++.1.dylib), the only C++ runtime there is.
         if(ARG_EXPORTS_EXP)
             target_link_options(${ARG_TARGET} PRIVATE
                 "-Wl,-exported_symbols_list,${ARG_EXPORTS_EXP}"
+            )
+        endif()
+    elseif(ANDROID)
+        # The NDK's clang: -static-libstdc++ links its static libc++ (libc++_static, libc++abi) whatever
+        # ANDROID_STL says, so the library needs no libc++_shared.so (Q9(a), DECISIONS I46). Each module in
+        # the app's process then has a copy of its own, which is safe as on Linux: nothing C++ crosses a
+        # module's boundary, and the runtime's symbols are hidden by --exclude-libs and the version script.
+        # The NDK has no libgcc; its unwinder is linked statically already, so there is no -static-libgcc.
+        # Android 15 devices may use 16 KiB pages: every segment is aligned to them, as NDK r28 and later
+        # do anyway.
+        target_link_options(${ARG_TARGET} PRIVATE
+            "-Wl,-z,defs"
+            "-static-libstdc++"
+            "-Wl,--exclude-libs,ALL"
+            "-Wl,-z,max-page-size=16384"
+        )
+        if(ARG_EXPORTS_MAP)
+            target_link_options(${ARG_TARGET} PRIVATE
+                "-Wl,--version-script=${ARG_EXPORTS_MAP}"
             )
         endif()
     elseif(UNIX)
