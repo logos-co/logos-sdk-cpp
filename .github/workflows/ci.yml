@@ -8,14 +8,15 @@ on:
 jobs:
   nix-checks:
     # A normal run takes about 25 minutes; one that hangs is ended long before GitHub's 6 hours.
-    timeout-minutes: 90
+    # The Linux job also runs the sanitizer steps, which had 60 minutes as a job of their own.
+    timeout-minutes: ${{ matrix.system == 'x86_64-linux' && 150 || 90 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: bladerunner-linux
             system: x86_64-linux
-          - os: macos-latest
+          - os: bladerunner-macos
             system: aarch64-darwin
     runs-on: ${{ matrix.os }}
     steps:
@@ -27,18 +28,16 @@ jobs:
       - name: Run Nix flake checks
         run: nix flake check --no-update-lock-file --print-build-logs
 
-  sanitizers-linux:
-    timeout-minutes: 60
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+      # The sanitizer steps run here, on the Linux runner the flake checks already hold, rather
+      # than in a job of their own. They run whether or not the flake checks passed; as before,
+      # TSan runs only after ASan passed.
       - name: Build core C headers
+        id: headers
+        if: ${{ !cancelled() && matrix.system == 'x86_64-linux' }}
         run: nix build --no-update-lock-file -o headers .#packages.x86_64-linux.headers
       - name: Run unit tests under ASan + UBSan (shared C++ runtime per §4.4 / §6.4)
+        id: asan
+        if: ${{ !cancelled() && steps.headers.outcome == 'success' }}
         run: |
           g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -47,6 +46,7 @@ jobs:
             -o unit_asan tests/unit_main.cpp tests/test_*.cpp
           ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 ./unit_asan
       - name: Run unit tests under TSan (shared C++ runtime per §4.4 / §6.4)
+        if: ${{ !cancelled() && steps.asan.outcome == 'success' }}
         run: |
           g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
             -fsanitize=thread \
