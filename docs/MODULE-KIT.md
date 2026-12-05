@@ -321,12 +321,35 @@ SDK's threads are joined. `destroy()` is not called.
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_BUILD_TYPE=Release \
       -DLogosSdk_DIR=<logos-sdk-cpp>/lib/cmake/LogosSdk
     ```
-  - The flake's `template-android-*` packages and `nix run .#build-ios-template` (on an arm64 Mac with
-    Xcode) build the template these ways, the NDK's toolchain file being the Android path they build, and
-    audit each library. The app uses the Xcode that `xcode-select` names; `DEVELOPER_DIR` is not read, since
-    a Nix shell points it at Nix's macOS SDK.
+  - The flake's `template-android-*` packages and `nix run .#build-ios-template-framework` (on an arm64 Mac
+    with Xcode) build the template these ways through `mkLogosCppModule` (below), and audit each library;
+    `nix run .#build-ios-template` builds M1.7's plain dylibs. The apps use the Xcode that `xcode-select`
+    names; `DEVELOPER_DIR` is not read, since a Nix shell points it at Nix's macOS SDK.
 - **Nix:** Use `logos-sdk-cpp.lib.mkLogosCppModule` to build a CMake module against `logos-sdk-cpp`,
   verify its binary with `logos-module-check`, and expose `passthru.conformCheck`.
+  - **For a phone, give it a `target`** (mobile plan M2.4), one of the Rust SDK's names:
+    `x86_64-linux-android` and `aarch64-linux-android` (a derivation, on x86_64 Linux, with
+    logos-sdk-common's `android-ndk`, API 33), or `aarch64-apple-ios` and `aarch64-apple-ios-sim` (an app,
+    on an arm64 Mac, that builds the module with the host's Xcode when it runs, iOS 15.0).
+    `lib.<system>.mobileTargets` lists the ones a host builds. Another target, or one the host cannot
+    build, is refused at evaluation, as are `placement = "process"` and `sharedRuntime` (a phone has one
+    process and no Module Host). `exportsFile` is the module's version script (`.map`) for Android and its
+    ld64 list (`.exp`) for iOS.
+  - Android gives `$out/lib/lib<libName>.so` with `build.log` and `audit.txt`. iOS's app, `<app> [DIR]`,
+    writes `DIR/<libName>.framework` (the library as `<libName>`, install name
+    `@rpath/<libName>.framework/<libName>`, an `Info.plist` with `MinimumOSVersion` 15.0, signed ad hoc for
+    the embedding app to sign again) with `build.log` and `audit.txt`. Every library passes
+    logos-sdk-common's `mobile-audit` in place of `logos-module-check`, and nothing runs it on the host, so
+    `passthru.conformCheck` is empty. A library the audit refuses is not written.
+  - **A module's own native dependencies** (a C library it links statically) are built for the same
+    target in its `preConfigure`, which runs before CMake with `LOGOS_TARGET`, `LOGOS_AUTOCONF_HOST` (a
+    configure script's `--host`), `LOGOS_CC`, `LOGOS_CXX`, `LOGOS_AR`, `LOGOS_RANLIB`,
+    `LOGOS_TARGET_CFLAGS` (the target, its lowest OS version, the SDK and `-fPIC`) and
+    `LOGOS_DEPS_PREFIX` (an empty directory) in its environment, and adds its CMake arguments to the bash
+    array `cmakeFlagsArray`. On iOS these are known only when the app runs, so the dependency cannot be a
+    derivation of its own. openmetrics_module builds libmicrohttpd this way.
+  - A package the module's CMake project finds is named by its directory (`-D<Pkg>_DIR=`): the NDK's
+    toolchain file confines package searches to its sysroot.
 - **Binary checker:** Run `logos-module-check <lib> --exports <map|exp> --lang cpp --placement direct`
   to verify zero shared C++ runtime dependencies, exact exports, zero `STB_GNU_UNIQUE`, glibc floor,
   versioned undefineds, no `STATIC_TLS`/`TEXTREL`, `/nix/store` `RUNPATH`, and non-exec `GNU_STACK`.

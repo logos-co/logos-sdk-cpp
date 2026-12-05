@@ -129,13 +129,20 @@ let
       c3
       c4
       c5
+      androidNdk
+      mobileAudit
       ;
   };
 
   # The template module for Android and iOS (mobile plan M1.7).
   mobile = import ./mobile.nix {
-    inherit pkgs androidNdk mobileAudit;
-    inherit (c6) logosSdkCpp templateGenerated;
+    inherit pkgs mobileAudit;
+    inherit (c6)
+      logosSdkCpp
+      templateGenerated
+      mkLogosCppModule
+      mobileModule
+      ;
     template = ../template;
   };
 
@@ -222,6 +229,8 @@ in
 {
   lib = {
     inherit (c6) mkLogosCppModule;
+    # The phone targets `mkLogosCppModule` builds for on this host (nix/mobile-module.nix).
+    mobileTargets = c6.mobileModule.targets;
   };
   packages =
     legs

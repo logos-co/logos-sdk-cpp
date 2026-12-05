@@ -76,12 +76,14 @@ The conformance checks build test modules (`tests/modules/`) and run `lcn-confor
 | `c4-*` (`nix/c4.nix`) | the probe and the sensor in confined mode with the deferred API: `check` and `coload` |
 | `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders and the delivery bound |
 | `c6-*` (`nix/c6.nix`) | the template built with CMake, `logos-module-check` on every test module, and on Linux a gcc and a clang module in a process that has preloaded the shared C++ runtime |
-| `template-android-*` (`nix/mobile.nix`, x86_64 Linux) | the template built with CMake and logos-sdk-common's NDK, `android-ndk`, for `x86_64` and `arm64-v8a`, API 33, with exceptions on and off, and once asking the NDK for its shared C++ runtime; logos-sdk-common's `mobile-audit` on each library |
+| `template-android-*` (`nix/mobile.nix`, x86_64 Linux) | the template built by `mkLogosCppModule` with an Android `target` (CMake and logos-sdk-common's NDK, `android-ndk`) for `x86_64` and `arm64-v8a`, API 33, with exceptions on and off, and once asking the NDK for its shared C++ runtime; logos-sdk-common's `mobile-audit` on each library |
 
-On an arm64 Mac with Xcode, `nix run .#build-ios-template [DIR]` builds the template with CMake and Xcode's
-clang for arm64 iOS devices and the arm64 simulator, iOS 15.0, with exceptions on and off, and runs
-`mobile-audit` on each library; a library it refuses is not written. It uses the Xcode that `xcode-select`
-names (`DEVELOPER_DIR` is not read). Nothing here runs a library on a phone.
+On an arm64 Mac with Xcode, `nix run .#build-ios-template-framework [DIR]` builds the template through
+`mkLogosCppModule` with the two iOS targets, arm64 devices and the arm64 simulator, iOS 15.0, with exceptions
+on and off, each as `greeter_module.framework`, and runs `mobile-audit` on each library; a library it refuses
+is not written. `nix run .#build-ios-template [DIR]` builds the same as plain dylibs (M1.7's shape). Both use
+the Xcode that `xcode-select` names (`DEVELOPER_DIR` is not read). Nothing here runs a library on a phone.
+`mkLogosCppModule`'s phone targets are in `docs/MODULE-KIT.md` §8.
 
 ```sh
 nix build .#report          # every leg of this system

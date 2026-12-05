@@ -11,6 +11,10 @@
   c3,
   c4,
   c5,
+  # logos-sdk-common's `android-ndk` (null off x86_64 Linux) and `mobile-audit`, for the phone builds
+  # `mkLogosCppModule` makes when it is given a `target`.
+  androidNdk,
+  mobileAudit,
 }:
 let
   inherit (pkgs) lib;
@@ -40,6 +44,16 @@ let
     test -s $out/include/logos_types.h
   '';
 
+  # The phone builds (mobile plan M2.4).
+  mobileModule = import ./mobile-module.nix {
+    inherit
+      pkgs
+      logosSdkCpp
+      androidNdk
+      mobileAudit
+      ;
+  };
+
   mkLogosCppModule = import ./mkLogosCppModule.nix {
     inherit
       pkgs
@@ -47,6 +61,7 @@ let
       lcnConform
       glibcFloor
       ;
+    mobile = mobileModule;
   };
 
   # Template verification: describe -> render -> CMake build via mkLogosCppModule ->
@@ -296,6 +311,7 @@ in
     logosModuleCheck
     logosSdkCpp
     mkLogosCppModule
+    mobileModule
     templateGenerated
     ;
   checks = if isDarwin then darwinChecks else linuxChecks;

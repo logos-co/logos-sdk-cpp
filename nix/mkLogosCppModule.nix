@@ -4,10 +4,16 @@
 # packaging hygiene (static C++ runtime default Q9(a), P2 shared-runtime requires process placement,
 # export lists, -fno-gnu-unique on GCC only), and verifies the built artifact with
 # `logos-module-check` (and optional `passthru.conformCheck` via `lcn-conform`).
+#
+# With a `target` (mobile plan M2.4) it builds the module for a phone instead (nix/mobile-module.nix):
+# an Android target gives a derivation, on x86_64 Linux; an iOS target gives an app that builds the
+# module with the host's Xcode as a framework when it runs, on an arm64 Mac.
 {
   pkgs,
   logosSdkCpp,
   lcnConform,
+  # nix/mobile-module.nix, for this host.
+  mobile,
   glibcFloor ? null,
 }:
 {
@@ -26,6 +32,8 @@
   extraNativeBuildInputs ? [ ],
   preConfigure ? "",
   runConform ? (descFile != null),
+  # A phone's target (`mobile.targets`: the Rust SDK's triples), or null for this host.
+  target ? null,
 }:
 assert pkgs.lib.assertMsg (placement == "direct" || placement == "process")
   "mkLogosCppModule: placement must be \"direct\" or \"process\", got ${placement}";
@@ -103,4 +111,24 @@ let
     };
   };
 in
-modulePkg
+if target == null then
+  modulePkg
+else
+  # What `logos-module-check` and `lcn-conform` read is a desktop library: a phone's gets `mobile-audit`,
+  # and nothing runs it on the host. The host's `stdenv` is not used: the NDK's or Xcode's clang is.
+  assert lib.assertMsg (placement == "direct" && !sharedRuntime)
+    "mkLogosCppModule: a phone has one process, the app's, and no Module Host, so placement is direct (G106, G900)";
+  mobile.module {
+    inherit
+      pname
+      version
+      src
+      libName
+      exportsFile
+      target
+      asyncApiSymbol
+      cmakeFlags
+      preConfigure
+      extraNativeBuildInputs
+      ;
+  }

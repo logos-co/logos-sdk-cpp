@@ -1,122 +1,114 @@
-# Phones (mobile plan M1.7): the template module built for Android with logos-sdk-common's NDK,
-# `android-ndk` (DECISIONS G915; I46: API 33, both ABIs), and for iOS by `build-ios-template` with the
-# host's Xcode (I47: iOS 15.0, a device and the simulator). Each library is built through the SDK's own CMake
-# package (cmake/LogosSdkConfig.cmake), with exceptions on and off, and passes logos-sdk-common's audit of
-# a library for a phone, `mobile-audit` (DECISIONS G910).
+# Phones (mobile plan M1.7, M2.4): the template module built for Android with logos-sdk-common's NDK,
+# `android-ndk` (DECISIONS G915; I46: API 33, both ABIs), and for iOS with the host's Xcode (I47: iOS 15.0,
+# a device and the simulator). Each library is built through the SDK's own CMake package
+# (cmake/LogosSdkConfig.cmake), with exceptions on and off, and passes logos-sdk-common's audit of a
+# library for a phone, `mobile-audit` (DECISIONS G910). Since M2.4 the Android libraries and the iOS
+# frameworks are built by `mkLogosCppModule` with a `target` (nix/mobile-module.nix), as a module's own
+# flake builds them; `build-ios-template` is M1.7's plain dylibs, which M2.2's spike links.
 {
   pkgs,
   logosSdkCpp,
   # The template's sources and its generated bindings (c6.nix's `templateGenerated`).
   template,
   templateGenerated,
-  # logos-sdk-common's `android-ndk` (x86_64 Linux); read only where an Android library is evaluated.
-  androidNdk,
+  # c6.nix's `mkLogosCppModule` and its phone builds.
+  mkLogosCppModule,
+  mobileModule,
   mobileAudit,
 }:
 let
   inherit (pkgs) lib;
+  inherit (mobileModule) refuse;
 
-  # [DECISIONS G900] What a library on a phone must not call, G900's list for core's library, whole: a
-  # phone runs no other program and loads no library at run time. The SDK's terminate guard does not pin
-  # its library there (include/logos/sdk/guard.hpp, `LOGOS_SDK_PINS_LIBRARY`), so it calls no `dlopen`.
-  refuse = map (s: "--refuse=${s}") [
-    "dlopen"
-    "android_dlopen_ext"
-    "dlsym"
-    "dlvsym"
-    "posix_spawn*"
-    "fork"
-    "vfork"
-    "exec*"
-    "fexecve"
-    "system"
-    "popen"
-  ];
+  # The template for a phone's target, with exceptions on or off; on Android, `stl` is the NDK's C++
+  # runtime asked for, which the SDK's branch links statically whatever it says (G911).
+  templateModule =
+    {
+      target,
+      exceptions ? true,
+      stl ? null,
+    }:
+    mkLogosCppModule {
+      pname = "greeter-module${lib.optionalString (!exceptions) "-noexc"}${
+        lib.optionalString (stl == "c++_shared") "-ndk-shared-stl"
+      }";
+      src = template;
+      moduleName = "greeter_module";
+      exportsFile = "${templateGenerated}/greeter_module.${
+        if lib.elem target mobileModule.androidTargets then "map" else "exp"
+      }";
+      inherit target;
+      cmakeFlags = [
+        "-DLOGOS_GENERATED_DIR=${templateGenerated}"
+        "-DLOGOS_NO_EXCEPTIONS=${if exceptions then "OFF" else "ON"}"
+      ] ++ lib.optional (stl != null) "-DANDROID_STL=${stl}";
+    };
 
-  # Android: API 33 (I46), as logos-sdk-common's suites and core's library.
-  minApi = "33";
-  ndk = "${androidNdk}/libexec/android-sdk/ndk-bundle";
-  ndkLlvm = "${ndk}/toolchains/llvm/prebuilt/linux-x86_64";
   abis = {
-    x86_64 = {
-      androidAbi = "x86_64";
-      triple = "x86_64-linux-android";
-    };
-    arm64 = {
-      androidAbi = "arm64-v8a";
-      triple = "aarch64-linux-android";
-    };
+    x86_64 = "x86_64-linux-android";
+    arm64 = "aarch64-linux-android";
   };
-
   androidTemplate =
     {
       abi,
       exceptions ? true,
-      # The NDK's C++ runtime choice; the SDK's branch links the static one whatever it says.
       stl ? null,
     }:
-    let
-      a = abis.${abi};
-      # The NDK's shared C++ runtime asked for: `-ndk-shared-stl`.
-      name = "template-android-${abi}${lib.optionalString (!exceptions) "-noexc"}${
-        lib.optionalString (stl == "c++_shared") "-ndk-shared-stl"
-      }";
-    in
-    pkgs.stdenvNoCC.mkDerivation {
-      inherit name;
-      src = template;
-      nativeBuildInputs = [ pkgs.cmake ];
-      # The NDK's toolchain file decides the compilers and flags; nixpkgs' hook would add the host's.
-      dontUseCmakeConfigure = true;
-      buildPhase = ''
-        runHook preBuild
-        cmake -S . -B build \
-          -DCMAKE_TOOLCHAIN_FILE=${ndk}/build/cmake/android.toolchain.cmake \
-          -DANDROID_ABI=${a.androidAbi} -DANDROID_PLATFORM=android-${minApi} \
-          ${lib.optionalString (stl != null) "-DANDROID_STL=${stl}"} \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DLogosSdk_DIR=${logosSdkCpp}/lib/cmake/LogosSdk \
-          -DLOGOS_GENERATED_DIR=${templateGenerated} \
-          -DLOGOS_NO_EXCEPTIONS=${if exceptions then "OFF" else "ON"}
-        cmake --build build --verbose 2>&1 | tee build.log
-        runHook postBuild
-      '';
-      installPhase = ''
-        runHook preInstall
-        ${lib.getExe mobileAudit} --platform android-${abi} \
-          --platform-libs ${ndkLlvm}/sysroot/usr/lib/${a.triple}/${minApi} \
-          ${lib.escapeShellArgs refuse} \
-          --exports ${templateGenerated}/greeter_module.map \
-          build/libgreeter_module.so | tee audit.txt
-        install -Dm644 -t $out/lib build/libgreeter_module.so
-        cp build.log audit.txt $out/
-        runHook postInstall
-      '';
-      # The host's strip and patchelf have no business with Android libraries.
-      dontFixup = true;
-    };
+    lib.nameValuePair "template-android-${abi}${lib.optionalString (!exceptions) "-noexc"}${
+      lib.optionalString (stl == "c++_shared") "-ndk-shared-stl"
+    }" (templateModule { inherit exceptions stl; target = abis.${abi}; });
 
   # The Android outputs, decided by the host alone: a logos-sdk-common without `android-ndk` fails these
   # and no other output (a flake that uses this one's desktop outputs on x86_64 Linux keeps working).
   androidPackages = lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") (
     lib.listToAttrs (
-      map (p: lib.nameValuePair p.name p) (
-        lib.concatMap (abi: [
-          (androidTemplate { inherit abi; })
-          (androidTemplate {
-            inherit abi;
-            exceptions = false;
-          })
-        ]) (lib.attrNames abis)
-        ++ [
-          (androidTemplate {
-            abi = "x86_64";
-            stl = "c++_shared";
-          })
-        ]
-      )
+      lib.concatMap (abi: [
+        (androidTemplate { inherit abi; })
+        (androidTemplate {
+          inherit abi;
+          exceptions = false;
+        })
+      ]) (lib.attrNames abis)
+      ++ [
+        (androidTemplate {
+          abi = "x86_64";
+          stl = "c++_shared";
+        })
+      ]
     )
   );
+
+  # iOS: the frameworks `mkLogosCppModule` builds, for a device and the simulator, exceptions on and off.
+  iosTemplates = lib.optionals (pkgs.stdenv.hostPlatform.system == "aarch64-darwin") (
+    lib.concatMap (target: [
+      {
+        dir = "${target}-exc";
+        app = templateModule { inherit target; };
+      }
+      {
+        dir = "${target}-noexc";
+        app = templateModule {
+          inherit target;
+          exceptions = false;
+        };
+      }
+    ]) mobileModule.iosTargets
+  );
+  buildIosTemplateFramework = pkgs.writeShellApplication {
+    name = "build-ios-template-framework";
+    meta.description = "Build the template module for iOS devices and the simulator with Xcode as frameworks, through mkLogosCppModule, and audit each";
+    text = ''
+      # Usage: build-ios-template-framework [DIR]   writes DIR/<target>-<exc|noexc>/greeter_module.framework
+      # with its build.log and audit.txt (default build/ios-template-framework).
+      mkdir -p "''${1:-build/ios-template-framework}"
+      out=$(cd "''${1:-build/ios-template-framework}" && pwd)
+      status=0
+      ${lib.concatMapStrings (t: ''
+        ${lib.getExe t.app} "$out/${t.dir}" || status=1
+      '') iosTemplates}
+      exit "$status"
+    '';
+  };
 
   buildIosTemplate = pkgs.writeShellApplication {
     name = "build-ios-template";
@@ -144,6 +136,11 @@ in
       type = "app";
       program = lib.getExe buildIosTemplate;
       inherit (buildIosTemplate) meta;
+    };
+    build-ios-template-framework = {
+      type = "app";
+      program = lib.getExe buildIosTemplateFramework;
+      inherit (buildIosTemplateFramework) meta;
     };
   };
 }
