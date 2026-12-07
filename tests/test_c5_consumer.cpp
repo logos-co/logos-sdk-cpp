@@ -3844,4 +3844,23 @@ TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
     }
 }
 
+TEST(c5_fresh_request_key_has_process_nonce_and_is_unique) {
+    const std::string k1 = logos::sdk::RouteSet::fresh_request_key();
+    const std::string k2 = logos::sdk::RouteSet::fresh_request_key();
+    CHECK(k1 != k2);
+    CHECK(k1.size() >= 1 && k1.size() <= 128);
+    CHECK(k2.size() >= 1 && k2.size() <= 128);
+    // Format: "sdk-req-<32 lowercase hex chars>-<seq>"
+    constexpr std::string_view kHdr = "sdk-req-";
+    CHECK(k1.starts_with(kHdr));
+    CHECK(k2.starts_with(kHdr));
+    CHECK(k1.size() > kHdr.size() + 33);
+    CHECK_EQ(k1[kHdr.size() + 32], '-');
+    CHECK_EQ(k1.substr(0, kHdr.size() + 33), k2.substr(0, kHdr.size() + 33));
+    for (std::size_t idx = 0; idx < 32; ++idx) {
+        const char ch = k1[kHdr.size() + idx];
+        CHECK((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+    }
+}
+
 }  // namespace

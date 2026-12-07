@@ -45,6 +45,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <coroutine>
 #include <cstddef>
@@ -55,6 +56,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -2327,8 +2329,37 @@ public:
     }
 
     static std::string fresh_request_key() {
+        static const std::string kPrefix = []() {
+            auto now_sys = static_cast<std::uint64_t>(
+                std::chrono::system_clock::now().time_since_epoch().count());
+            auto now_steady = static_cast<std::uint64_t>(
+                std::chrono::steady_clock::now().time_since_epoch().count());
+            int stack_anchor = 0;
+            std::uint64_t hi = now_sys ^ (reinterpret_cast<std::uintptr_t>(&stack_anchor) * 0x9e3779b97f4a7c15ull);
+            std::uint64_t lo = now_steady ^ (now_sys >> 17);
+#if LOGOS_SDK_EXCEPTIONS
+            try {
+                std::random_device rd;
+                hi ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+                lo ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+            } catch (...) {
+                // Fall back to clock + ASLR entropy if random_device is unavailable in a sandbox.
+            }
+#else
+            std::random_device rd;
+            hi ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+            lo ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+#endif
+            static constexpr char kHex[] = "0123456789abcdef";
+            std::string out = "sdk-req-";
+            out.reserve(8 + 32 + 1);
+            for (int shift = 60; shift >= 0; shift -= 4) out.push_back(kHex[(hi >> shift) & 0xf]);
+            for (int shift = 60; shift >= 0; shift -= 4) out.push_back(kHex[(lo >> shift) & 0xf]);
+            out.push_back('-');
+            return out;
+        }();
         static std::atomic<std::uint64_t> seq{0};
-        return "sdk-req-" + std::to_string(seq.fetch_add(1, std::memory_order_relaxed) + 1);
+        return kPrefix + std::to_string(seq.fetch_add(1, std::memory_order_relaxed) + 1);
     }
 
     Result<RouteState> close_route(std::string_view route_id,
