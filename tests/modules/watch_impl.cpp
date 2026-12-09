@@ -2,7 +2,8 @@
 //
 // Consumes `meter_module` through `::logos::sdk::RouteSet` and the generated
 // `::logos::client::MeterModuleClient`, proving all 5 `standin` end-report orders and G339's
-// 1024-event delivery bound under `lcn-conform consumer --delivery-bound`, plus `lcn-conform check`.
+// 1024-event delivery bound under `lcn-conform consumer --delivery-bound`, the route lease
+// (logos-sdk-common docs/ROUTE-LEASE.md) under `lcn-conform consumer --lease`, plus `lcn-conform check`.
 // Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
 #include "watch_module.hpp"
 #include "meter_module_client.hpp"
@@ -145,6 +146,39 @@ struct RouteEntry {
     std::string route_id;
 };
 
+// Subscribes to the meter's changes on `route`, counting them into `counters` (op 6's handler).
+Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr<Counters>& counters) {
+    MeterModuleClient client(route);
+    auto c_ev = counters;
+    auto c_end = counters;
+    return client.subscribe_changed_event(
+        [c_ev](const ::meter::Changed_event& ev) {
+            c_ev->heard.fetch_add(1, std::memory_order_seq_cst);
+            c_ev->last.store(ev.value, std::memory_order_seq_cst);
+            c_ev->holding.fetch_add(1, std::memory_order_seq_cst);
+            while (c_ev->held.load(std::memory_order_seq_cst)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            c_ev->holding.fetch_sub(1, std::memory_order_seq_cst);
+        },
+        [c_end](ErrorCode reason) {
+            Counters::bump(c_end->sub_ends, static_cast<std::uint32_t>(static_cast<int>(reason)));
+        });
+}
+
+// The lease operations' state (ops 40-46): the clock the case gives, what the hook saw, and op 43's
+// subscription, which the hook carries to each new handle when `carry` is set.
+struct LeaseProbe {
+    std::atomic<std::uint64_t> now{0};
+    std::atomic<std::uint64_t> replaced{0};
+    std::atomic<std::uint64_t> reopens{0};
+    std::atomic<std::uint64_t> attempts{0};
+    std::atomic<bool> carry{false};
+    std::mutex mu;
+    std::optional<RouteLease> lease;
+    std::shared_ptr<Subscription> sub;
+};
+
 class WatchModule final : public WatchModuleBase {
 public:
     WatchModule(RouteSet set, bool all, std::string state_dir)
@@ -198,6 +232,15 @@ public:
                 if (s) (void)s->unsubscribe();
             }
             subs_.clear();
+        }
+        {
+            std::shared_ptr<Subscription> sub;
+            {
+                std::lock_guard<std::mutex> lock(lease_->mu);
+                sub = std::move(lease_->sub);
+                lease_->lease.reset();
+            }
+            if (sub) (void)sub->unsubscribe();
         }
         set_.close();
 
@@ -261,22 +304,7 @@ public:
             case 6u: {
                 auto route = route_at(req.route);
                 if (!route) return unexpected(std::move(route).error());
-                MeterModuleClient client(*route);
-                auto c_ev = counters_;
-                auto c_end = counters_;
-                auto sub = client.subscribe_changed_event(
-                    [c_ev](const ::meter::Changed_event& ev) {
-                        c_ev->heard.fetch_add(1, std::memory_order_seq_cst);
-                        c_ev->last.store(ev.value, std::memory_order_seq_cst);
-                        c_ev->holding.fetch_add(1, std::memory_order_seq_cst);
-                        while (c_ev->held.load(std::memory_order_seq_cst)) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                        }
-                        c_ev->holding.fetch_sub(1, std::memory_order_seq_cst);
-                    },
-                    [c_end](ErrorCode reason) {
-                        Counters::bump(c_end->sub_ends, static_cast<std::uint32_t>(static_cast<int>(reason)));
-                    });
+                auto sub = subscribe_changes(*route, counters_);
                 if (!sub) return make_answer(code_of(sub.error()), 0u, "");
                 auto box = std::make_shared<Subscription>(std::move(*sub));
                 std::uint64_t idx = 0;
@@ -367,12 +395,126 @@ public:
             }
             case 16u:
                 return prepared(req, /*cancel_first=*/true);
+            case 40u:
+            case 41u:
+            case 42u:
+            case 43u:
+            case 44u:
+            case 45u:
+            case 46u:
+                return lease_op(req);
             default:
                 return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));
         }
     }
 
 private:
+    // [ROUTE-LEASE] The lease operations, each at the time `value` (Unix ms, the stage's clock; 0 keeps the last):
+    // 40 opens the lease (value: its expires_at, note: its route id); 41 reads `channel` through `RouteLease::call`
+    // with a deadline of `slot` ms (value: the reading, note: the route id after it); 42 is `renew_if_due` (value: the
+    // expires_at after it); 43 subscribes on the lease's handle, carried by the hook when `route` is 1; 44 answers
+    // `replaced=N reopens=N attempts=N` (value: expires_at); 45 renews the lease's route directly (value: the answer's
+    // expires_at); 46 reads `channel` through a `MeterModuleClient` made from the lease (ROUTE-LEASE R9).
+    Result<::watch::Probe_response> lease_op(const ::watch::Probe_request& req) {
+        if (req.value > 0 && req.op != 44u && req.op != 45u) lease_->now.store(req.value, std::memory_order_seq_cst);
+        if (req.op == 40u) return open_lease();
+        std::optional<RouteLease> held;
+        {
+            std::lock_guard<std::mutex> lock(lease_->mu);
+            held = lease_->lease;
+        }
+        if (!held.has_value()) return unexpected(Failure(ErrorCode::InvalidParams, "no lease"));
+        const RouteLease& lease = *held;
+        const auto expires = [&] { return lease.expires_at().value_or(0u); };
+        switch (req.op) {
+            case 41u: {
+                lease_->attempts.store(0, std::memory_order_seq_cst);
+                ::meter::Read_request mr;
+                mr.channel = req.channel;
+                const std::optional<std::uint64_t> deadline =
+                    req.slot > 0 ? std::optional<std::uint64_t>(req.slot) : std::nullopt;
+                auto probe = lease_;
+                auto resp = lease.call(
+                    [&](const Route& r) {
+                        probe->attempts.fetch_add(1, std::memory_order_seq_cst);
+                        return MeterModuleClient(r).read(mr);
+                    },
+                    deadline);
+                if (!resp) return make_answer(code_of(resp.error()), 0u, lease.runtime_route_id());
+                return make_answer(0u, resp->reading.value, lease.runtime_route_id());
+            }
+            case 42u: {
+                auto r = lease.renew_if_due();
+                return make_answer(r ? 0u : code_of(r.error()), expires(), lease.runtime_route_id());
+            }
+            case 43u: {
+                lease_->carry.store(req.route == 1u, std::memory_order_seq_cst);
+                auto route = lease.route();
+                if (!route) return make_answer(code_of(route.error()), 0u, "");
+                auto sub = subscribe_changes(*route, counters_);
+                if (!sub) return make_answer(code_of(sub.error()), 0u, "");
+                std::shared_ptr<Subscription> old;
+                {
+                    std::lock_guard<std::mutex> lock(lease_->mu);
+                    old = std::move(lease_->sub);
+                    lease_->sub = std::make_shared<Subscription>(std::move(*sub));
+                }
+                if (old) (void)old->unsubscribe();
+                return make_answer(0u, 0u, "");
+            }
+            case 44u: {
+                const std::string note = "replaced=" + std::to_string(lease_->replaced.load()) +
+                                         " reopens=" + std::to_string(lease_->reopens.load()) +
+                                         " attempts=" + std::to_string(lease_->attempts.load());
+                return make_answer(0u, expires(), note);
+            }
+            case 45u: {
+                auto r = set_.renew_route(lease.runtime_route_id());
+                if (!r) return make_answer(code_of(r.error()), 0u, "");
+                return make_answer(0u, r->expires_at.value_or(0u), r->route_id);
+            }
+            default: {  // 46
+                ::meter::Read_request mr;
+                mr.channel = req.channel;
+                MeterModuleClient client(lease);
+                auto resp = client.read(mr);
+                if (!resp) return make_answer(code_of(resp.error()), 0u, lease.runtime_route_id());
+                return make_answer(0u, resp->reading.value, lease.runtime_route_id());
+            }
+        }
+    }
+
+    Result<::watch::Probe_response> open_lease() {
+        LeaseOptions options;
+        auto probe = lease_;
+        auto counters = counters_;
+        options.clock = [probe] { return probe->now.load(std::memory_order_seq_cst); };
+        // [ROUTE-LEASE R6] Subscribe on the new handle, then end the old subscription.
+        options.on_replaced = [probe, counters](const LeaseReplacement& r) {
+            probe->replaced.fetch_add(1, std::memory_order_seq_cst);
+            if (r.reopened) probe->reopens.fetch_add(1, std::memory_order_seq_cst);
+            if (!probe->carry.load(std::memory_order_seq_cst)) return;
+            auto sub = subscribe_changes(r.new_route, counters);
+            if (!sub) return;
+            std::shared_ptr<Subscription> old;
+            {
+                std::lock_guard<std::mutex> lock(probe->mu);
+                old = std::move(probe->sub);
+                probe->sub = std::make_shared<Subscription>(std::move(*sub));
+            }
+            if (old) (void)old->unsubscribe();
+        };
+        auto lease = set_.lease(MeterModuleClient::route_request(), std::move(options));
+        if (!lease) return make_answer(code_of(lease.error()), 0u, lease.error().message.value_or(""));
+        auto first = lease->route();
+        if (!first) return make_answer(code_of(first.error()), 0u, first.error().message.value_or(""));
+        {
+            std::lock_guard<std::mutex> lock(lease_->mu);
+            lease_->lease = *lease;
+        }
+        return make_answer(0u, lease->expires_at().value_or(0u), lease->runtime_route_id());
+    }
+
     Result<Route> route_at(std::uint32_t idx) {
         std::lock_guard<std::mutex> lock(routes_mu_);
         if (idx >= routes_.size() || !routes_[idx].route.has_value()) {
@@ -443,6 +585,7 @@ private:
     bool all_ = false;
     std::string state_dir_;
     std::shared_ptr<Counters> counters_;
+    std::shared_ptr<LeaseProbe> lease_ = std::make_shared<LeaseProbe>();
     std::mutex routes_mu_;
     std::vector<RouteEntry> routes_;
     std::mutex calls_mu_;

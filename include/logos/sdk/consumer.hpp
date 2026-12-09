@@ -731,6 +731,13 @@ public:
         if (call_.has_value()) call_->cancel();
     }
 
+    // The failure it was made with when it never became a call (its preparation or submission was refused): a typed
+    // client on a lease retries one of those (ROUTE-LEASE R7).
+    std::optional<ErrorCode> immediate_failure() const noexcept {
+        if (immediate_.has_value() && !immediate_->has_value()) return immediate_->error().code;
+        return std::nullopt;
+    }
+
     // Cancels and releases the underlying call; destroying `cell_` wipes any un-awaited marked
     // response bytes via `~RawCallOutcome()` (§3.5 Case 2). A coroutine that awaits the call takes its answer from
     // the cell.
@@ -1553,6 +1560,66 @@ inline Result<RouteRecordSummary> parse_route_record(const cbor::Value& v) {
     return rec;
 }
 
+// An `establish_route` answer: every route it opened, each ready.
+struct EstablishedRoutes {
+    bool partial = false;
+    std::vector<RouteRecordSummary> records;
+};
+
+inline Result<EstablishedRoutes> parse_establish_response(std::span<const std::uint8_t> raw) {
+    auto decoded = decode_payload(raw);
+    if (!decoded || !decoded->is(cbor::Kind::Map)) {
+        if (decoded) decoded->wipe_tree();
+        return unexpected(module_error("establish_route response is not a valid CBOR map"));
+    }
+    const cbor::Value* partial_v = decoded->find("partial");
+    const cbor::Value* routes_v = decoded->find("routes");
+    const cbor::Value* cont_v = decoded->find("continuations");
+    if (partial_v == nullptr || !partial_v->is(cbor::Kind::Bool) || routes_v == nullptr ||
+        !routes_v->is(cbor::Kind::Array) || cont_v == nullptr || !cont_v->is(cbor::Kind::Array)) {
+        decoded->wipe_tree();
+        return unexpected(module_error("establish_route response missing required fields"));
+    }
+    if (!cont_v->items().empty()) {
+        decoded->wipe_tree();
+        return unexpected(module_error("establish_route returned continuations to a module's own binding"));
+    }
+    EstablishedRoutes out;
+    out.partial = partial_v->arg() != 0;
+    out.records.reserve(routes_v->items().size());
+    for (const auto& item : routes_v->items()) {
+        auto rec = parse_route_record(item);
+        if (!rec) {
+            decoded->wipe_tree();
+            return unexpected(std::move(rec).error());
+        }
+        if (rec->state != RouteState::Ready) {
+            std::string msg = "establish_route returned route " + rec->route_id + " in non-ready state";
+            decoded->wipe_tree();
+            return unexpected(module_error(std::move(msg)));
+        }
+        out.records.push_back(std::move(*rec));
+    }
+    decoded->wipe_tree();
+    return out;
+}
+
+inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint8_t> raw) {
+    auto decoded = decode_payload(raw);
+    if (!decoded || !decoded->is(cbor::Kind::Map)) {
+        if (decoded) decoded->wipe_tree();
+        return unexpected(module_error("renew_route response is not a valid CBOR map"));
+    }
+    const cbor::Value* rv = decoded->find("route");
+    if (rv == nullptr) {
+        decoded->wipe_tree();
+        return unexpected(module_error("renew_route response missing route"));
+    }
+    auto rec = parse_route_record(*rv);
+    decoded->wipe_tree();
+    return rec;
+}
+
 }  // namespace detail
 
 // --- Subscription (move-only RAII) ---------------------------------------------------------------
@@ -1752,6 +1819,12 @@ public:
     std::uint64_t route_id() const noexcept { return shared_ ? shared_->route_id : 0u; }
     // The prepared calls on this route that are not released yet.
     std::size_t open_calls() const noexcept { return shared_ ? shared_->open_calls->size() : 0u; }
+    // The reason the route's end was reported with, once it was, with or without an end callback.
+    std::optional<ErrorCode> end_reason() const noexcept {
+        if (!shared_) return std::nullopt;
+        std::lock_guard<std::mutex> lock(shared_->end_mu);
+        return shared_->ended_reason;
+    }
 
     void set_on_end(EndCallback on_end) const noexcept {
         if (!shared_) return;
@@ -2066,6 +2139,94 @@ struct OpenedRoutes {
     bool partial = false;
 };
 
+// --- Route leases: what a lease is made with (logos-sdk-common docs/ROUTE-LEASE.md) ----------------
+
+// [ROUTE-LEASE R7; SPEC INTERFACE l.3308-3311; RUNTIME l.1261-1262, l.1269] Whether a call that failed with `code`
+// may run again because it never reached the provider. Provider code completes only with OK, METHOD_NOT_FOUND,
+// INVALID_PARAMS, MODULE or CANCELLED, and any other status of it becomes MODULE; NOT_AUTHORISED and NOT_READY come
+// from the boundary that decides whether to admit a new operation. TRANSPORT_ERROR "does not prove that the provider
+// did not execute the call" (RUNTIME l.1271-1272): never, nor TIMEOUT, CANCELLED, MODULE or a contract error.
+inline constexpr bool retry_is_safe(ErrorCode code) noexcept {
+    return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
+}
+
+// [ROUTE-LEASE R2; G348] A renewal is due with less than max(validity / 10, this) left.
+inline constexpr std::int64_t kLeaseRenewFloorMs = 5000;
+// [ROUTE-LEASE R5; IMPL] Replaced handles that have not ended, kept for whoever still holds one; past so many, the
+// oldest without an open call is released.
+inline constexpr std::size_t kLeaseRetiredKept = 4;
+
+namespace detail {
+
+// A copyable callable that its copies share, as `EndCallback`.
+template <class Sig>
+class SharedCallback;
+
+template <class R, class... Args>
+class SharedCallback<R(Args...)> {
+public:
+    SharedCallback() noexcept = default;
+    SharedCallback(std::nullptr_t) noexcept {}
+
+    template <class F>
+        requires(!std::is_same_v<std::decay_t<F>, SharedCallback> &&
+                 !std::is_same_v<std::decay_t<F>, std::nullptr_t> &&
+                 std::is_invocable_r_v<R, std::decay_t<F>&, Args...>)
+    SharedCallback(F&& f) : box_(std::make_shared<Model<std::decay_t<F>>>(std::forward<F>(f))) {}
+
+    explicit operator bool() const noexcept { return box_ != nullptr; }
+    R operator()(Args... args) const { return box_->call(std::forward<Args>(args)...); }
+
+private:
+    struct Concept {
+        virtual ~Concept() = default;
+        virtual R call(Args... args) = 0;
+    };
+    template <class Fn>
+    struct Model final : Concept {
+        Fn fn;
+        template <class U>
+        explicit Model(U&& u) : fn(std::forward<U>(u)) {}
+        R call(Args... args) override { return static_cast<R>(fn(std::forward<Args>(args)...)); }
+    };
+    std::shared_ptr<Concept> box_;
+};
+
+}  // namespace detail
+
+// [ROUTE-LEASE R3] The wall clock that a lease compares `expires_at` with at each use, as whole milliseconds since
+// 1970-01-01T00:00:00Z [SPEC RUNTIME l.2940]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
+using WallClock = detail::SharedCallback<std::uint64_t()>;
+
+inline std::uint64_t system_wall_clock_ms() noexcept {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+    return ms > 0 ? static_cast<std::uint64_t>(ms) : 0u;
+}
+
+// [ROUTE-LEASE R6] What the replacement hook is given: the handle replaced, which stays valid until its own end
+// [SPEC RUNTIME l.3337-3338], and the new one.
+struct LeaseReplacement {
+    Route old_route;
+    Route new_route;
+    bool reopened = false;  // a new route (R4), not the old one renewed
+};
+
+using LeaseReplacedCallback = detail::SharedCallback<void(const LeaseReplacement&)>;
+using LeaseRouteCallback = detail::SharedCallback<void(Result<Route>)>;
+
+struct LeaseOptions {
+    WallClock clock;                    // R3; empty: the system's
+    LeaseReplacedCallback on_replaced;  // R6; empty: none
+};
+
+class RouteLease;
+
+namespace detail {
+struct LeaseShared;
+}  // namespace detail
+
 // --- RouteSet (Runtime Control client + route lifecycle container) -------------------------------
 
 class RouteSet {
@@ -2107,9 +2268,11 @@ public:
     // in strict phase order (calls -> subscriptions -> routes). A call whose completion this is, and the
     // route of one, are handed off (IF l.2043). Beside another close of it, it returns after that one too, and after
     // the callbacks that the other was made in, unless somebody may be waiting for this thread (`may_be_waited_for`).
+    // Its leases are closed with it (ROUTE-LEASE R4: never re-opened).
     void close() noexcept {
         const std::shared_ptr<State> state = state_;
         if (!state) return;
+        state->closes.fetch_add(1, std::memory_order_acq_rel);
         do {
             {
                 const State::Closing here(*state);
@@ -2134,33 +2297,7 @@ public:
     // set there (INTERFACE l.1924-1928).
     Result<std::vector<std::uint8_t>> call_rc_raw(std::string_view method,
                                                   std::span<const std::uint8_t> params_cbor) const {
-        const std::shared_ptr<State> state = state_;
-        if (!state || state->rc == nullptr) {
-            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
-        }
-        if (is_on_module_thread()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "blocking Runtime Control call is forbidden on a confined module thread"));
-        }
-        const detail::InstanceCore::BindingUse use(state->core);
-        if (!use) return unexpected(use.refusal());
-        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
-        std::string m(method);
-        std::uint8_t* out_ptr = nullptr;
-        std::size_t out_len = 0;
-        const logos_result_t r =
-            state->rc->vtable->call(state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
-        // Also when the copy below throws.
-        const detail::AtEnd release_buf([&]() noexcept {
-            if (out_ptr != nullptr) {
-                catch_all([&] { state->rc->vtable->release_response(state->rc, out_ptr, out_len); });
-            }
-        });
-        auto st = abi_check::read_status(r);
-        if (!st) return unexpected(std::move(st).error());
-        if (out_ptr == nullptr || out_len == 0)
-            return unexpected(module_error("Runtime Control call returned empty OK response"));
-        return std::vector<std::uint8_t>(out_ptr, out_ptr + out_len);
+        return call_rc_raw_in(state_, method, params_cbor);
     }
 
     template <class Req, class Resp>
@@ -2176,56 +2313,7 @@ public:
     Result<PreparedCall> prepare_rc_raw(std::string_view method, std::span<const std::uint8_t> params_cbor,
                                         std::optional<std::uint64_t> timeout_ms, CompletionCallback on_done,
                                         bool sensitive_resp = false) const {
-        const std::shared_ptr<State> state = state_;
-        if (!state || state->rc == nullptr) {
-            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
-        }
-        if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
-        const detail::InstanceCore::BindingUse use(state->core);
-        if (!use) return unexpected(use.refusal());
-        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
-
-        const std::uint64_t call_id = state->release_set->alloc_id();
-        auto box = std::make_shared<detail::ConsumerCallBox>();
-        box->call_id = call_id;
-        box->open = state->open_rc_calls;
-        box->on_done = std::move(on_done);
-        box->core = state->core;
-        box->callbacks = detail::ModuleCallbacks::for_core(state->core);
-        box->sensitive = sensitive_resp;
-
-        auto entry = std::make_shared<PreparedCallEntry>();
-        entry->keepalive = box;
-        entry->within.route_set = state->id;
-
-        logos_async_options_t opts{};
-        opts.abi_version = kAsyncCallAbiVersion;
-        opts.struct_size = sizeof(opts);
-        opts.has_timeout = timeout_ms.has_value();
-        opts.timeout_ms = timeout_ms.value_or(0u);
-
-        logos_async_callbacks_t cbs{};
-        cbs.abi_version = kAsyncCallAbiVersion;
-        cbs.struct_size = sizeof(cbs);
-        cbs.complete = &detail::ConsumerCallBox::on_complete;
-        cbs.user_data = box.get();
-
-        const std::string m(method);
-        state->open_rc_calls->add(call_id);
-        Result<void> st;
-        {
-            PreparedCallEntry::Preparing preparing(*entry);
-            state->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
-            st = abi_check::read_status(state->rc->vtable->prepare_call(
-                state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call));
-            if (st) st = abi_check::check_async_call(&entry->call);
-            if (st) preparing.prepared();
-        }
-        if (!st) {
-            state->release_set->release_and_wait(call_id);
-            return unexpected(std::move(st).error());
-        }
-        return PreparedCall(state->release_set, state->effective_handoff_exec(), call_id, std::move(entry));
+        return prepare_rc_raw_in(state_, method, params_cbor, timeout_ms, std::move(on_done), sensitive_resp);
     }
 
     template <class Req, class Resp, class OnDone>
@@ -2285,43 +2373,11 @@ public:
         std::vector<std::uint8_t> req_bytes = detail::encode_establish_route_request(effective);
         auto raw = call_rc_raw("establish_route", req_bytes);
         if (!raw) return unexpected(std::move(raw).error());
-
-        auto decoded = decode_payload(*raw);
-        if (!decoded || !decoded->is(cbor::Kind::Map)) {
-            if (decoded) decoded->wipe_tree();
-            return unexpected(module_error("establish_route response is not a valid CBOR map"));
-        }
-        const cbor::Value* partial_v = decoded->find("partial");
-        const cbor::Value* routes_v = decoded->find("routes");
-        const cbor::Value* cont_v = decoded->find("continuations");
-        if (partial_v == nullptr || !partial_v->is(cbor::Kind::Bool) || routes_v == nullptr ||
-            !routes_v->is(cbor::Kind::Array) || cont_v == nullptr || !cont_v->is(cbor::Kind::Array)) {
-            decoded->wipe_tree();
-            return unexpected(module_error("establish_route response missing required fields"));
-        }
-        if (!cont_v->items().empty()) {
-            decoded->wipe_tree();
-            return unexpected(module_error("establish_route returned continuations to a module's own binding"));
-        }
+        auto established = detail::parse_establish_response(*raw);
+        if (!established) return unexpected(std::move(established).error());
         OpenedRoutes out;
-        out.partial = partial_v->arg() != 0;
-        std::vector<RouteRecordSummary> records;
-        records.reserve(routes_v->items().size());
-        for (const auto& item : routes_v->items()) {
-            auto rec = detail::parse_route_record(item);
-            if (!rec) {
-                decoded->wipe_tree();
-                return unexpected(std::move(rec).error());
-            }
-            if (rec->state != RouteState::Ready) {
-                std::string msg = "establish_route returned route " + rec->route_id + " in non-ready state";
-                decoded->wipe_tree();
-                return unexpected(module_error(std::move(msg)));
-            }
-            records.push_back(std::move(*rec));
-        }
-        decoded->wipe_tree();
-
+        out.partial = established->partial;
+        std::vector<RouteRecordSummary>& records = established->records;
         out.routes.reserve(records.size());
         for (auto& rec : records) {
             auto mat = materialize_in(state, rec.route_id, effective.contract_root, effective.schema_cbor, on_end,
@@ -2337,19 +2393,7 @@ public:
         std::vector<std::uint8_t> req_bytes = detail::encode_renew_route_request(route_id, key);
         auto raw = call_rc_raw("renew_route", req_bytes);
         if (!raw) return unexpected(std::move(raw).error());
-        auto decoded = decode_payload(*raw);
-        if (!decoded || !decoded->is(cbor::Kind::Map)) {
-            if (decoded) decoded->wipe_tree();
-            return unexpected(module_error("renew_route response is not a valid CBOR map"));
-        }
-        const cbor::Value* rv = decoded->find("route");
-        if (rv == nullptr) {
-            decoded->wipe_tree();
-            return unexpected(module_error("renew_route response missing route"));
-        }
-        auto rec = detail::parse_route_record(*rv);
-        decoded->wipe_tree();
-        return rec;
+        return detail::parse_renew_response(*raw);
     }
 
     // [DECISIONS G339] A fresh `request_key` (R l.3072): 128 random bits from the operating system,
@@ -2434,7 +2478,14 @@ public:
         return st;
     }
 
+    // [ROUTE-LEASE] A lease on one route of `request` (cardinality single): renewed ahead of its expiry, re-opened after
+    // its end, compared with `options.clock` at each use. It opens the route at its first use, with `request`'s key, or a
+    // fresh one when that is empty; every later open has a fresh key (R4). No Runtime Control call is made here.
+    Result<RouteLease> lease(const RouteRequest& request, LeaseOptions options = {}) const;
+
 private:
+    friend struct detail::LeaseShared;
+
     struct State {
         const std::uint64_t id = ReleaseSet::alloc_id();
         const logos_runtime_control_binding_t* rc = nullptr;
@@ -2445,6 +2496,13 @@ private:
         std::mutex mu;
         const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
         std::vector<Route> routes;
+        std::atomic<std::uint64_t> closes{0};  // how often `close` began: a lease made before is closed
+
+        // A route that was released, which the set need not hold for its close any more.
+        void forget(std::uint64_t route_id) noexcept {
+            std::lock_guard<std::mutex> lock(mu);
+            std::erase_if(routes, [&](const Route& r) { return r.route_id() == route_id; });
+        }
 
         // A close in progress, and the routes it took. One that was handed off goes back at its end: a close on a
         // thread that waits is the first there, and so waits for the callback that this one is in.
@@ -2484,6 +2542,92 @@ private:
         }
     };
 
+    // The blocking and the prepared Runtime Control call on `state`, which they hold while they use it.
+    static Result<std::vector<std::uint8_t>> call_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
+                                                            std::span<const std::uint8_t> params_cbor) {
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        if (is_on_module_thread()) {
+            return unexpected(
+                Failure(ErrorCode::NotReady, "blocking Runtime Control call is forbidden on a confined module thread"));
+        }
+        const detail::InstanceCore::BindingUse use(state->core);
+        if (!use) return unexpected(use.refusal());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+        std::string m(method);
+        std::uint8_t* out_ptr = nullptr;
+        std::size_t out_len = 0;
+        const logos_result_t r =
+            state->rc->vtable->call(state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
+        // Also when the copy below throws.
+        const detail::AtEnd release_buf([&]() noexcept {
+            if (out_ptr != nullptr) {
+                catch_all([&] { state->rc->vtable->release_response(state->rc, out_ptr, out_len); });
+            }
+        });
+        auto st = abi_check::read_status(r);
+        if (!st) return unexpected(std::move(st).error());
+        if (out_ptr == nullptr || out_len == 0)
+            return unexpected(module_error("Runtime Control call returned empty OK response"));
+        return std::vector<std::uint8_t>(out_ptr, out_ptr + out_len);
+    }
+
+    static Result<PreparedCall> prepare_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
+                                                  std::span<const std::uint8_t> params_cbor,
+                                                  std::optional<std::uint64_t> timeout_ms, CompletionCallback on_done,
+                                                  bool sensitive_resp = false) {
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
+        const detail::InstanceCore::BindingUse use(state->core);
+        if (!use) return unexpected(use.refusal());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+
+        const std::uint64_t call_id = state->release_set->alloc_id();
+        auto box = std::make_shared<detail::ConsumerCallBox>();
+        box->call_id = call_id;
+        box->open = state->open_rc_calls;
+        box->on_done = std::move(on_done);
+        box->core = state->core;
+        box->callbacks = detail::ModuleCallbacks::for_core(state->core);
+        box->sensitive = sensitive_resp;
+
+        auto entry = std::make_shared<PreparedCallEntry>();
+        entry->keepalive = box;
+        entry->within.route_set = state->id;
+
+        logos_async_options_t opts{};
+        opts.abi_version = kAsyncCallAbiVersion;
+        opts.struct_size = sizeof(opts);
+        opts.has_timeout = timeout_ms.has_value();
+        opts.timeout_ms = timeout_ms.value_or(0u);
+
+        logos_async_callbacks_t cbs{};
+        cbs.abi_version = kAsyncCallAbiVersion;
+        cbs.struct_size = sizeof(cbs);
+        cbs.complete = &detail::ConsumerCallBox::on_complete;
+        cbs.user_data = box.get();
+
+        const std::string m(method);
+        state->open_rc_calls->add(call_id);
+        Result<void> st;
+        {
+            PreparedCallEntry::Preparing preparing(*entry);
+            state->release_set->insert_with_id(call_id, entry, kReleasePhaseCall);
+            st = abi_check::read_status(state->rc->vtable->prepare_call(
+                state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &opts, &cbs, &entry->call));
+            if (st) st = abi_check::check_async_call(&entry->call);
+            if (st) preparing.prepared();
+        }
+        if (!st) {
+            state->release_set->release_and_wait(call_id);
+            return unexpected(std::move(st).error());
+        }
+        return PreparedCall(state->release_set, state->effective_handoff_exec(), call_id, std::move(entry));
+    }
+
     static Result<Route> materialize_in(const std::shared_ptr<State> state, std::string_view route_id,
                                         const std::array<std::uint8_t, 32>& expected_contract_root,
                                         std::span<const std::uint8_t> schema_cbor, EndCallback on_end,
@@ -2521,6 +2665,748 @@ private:
     }
 
     std::shared_ptr<State> state_;
+};
+
+// --- Route leases (logos-sdk-common docs/ROUTE-LEASE.md) -----------------------------------------
+
+namespace detail {
+
+// The lease whose replacement hook this thread runs (ROUTE-LEASE R6).
+inline thread_local const void* g_in_lease_hook = nullptr;
+
+struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
+    using State = RouteSet::State;
+
+    // A new handle and what the Runtime said of its route.
+    struct Made {
+        Route route;
+        std::string route_id;
+        std::optional<std::uint64_t> expires_at;
+        bool reopened = false;
+    };
+
+    // What one replacement asks the Runtime: a renewal of `route_id`, or an open.
+    struct Ask {
+        bool reopen = false;
+        std::string route_id;
+        std::string key;
+    };
+
+    // Set when the lease is made, then only read.
+    std::weak_ptr<State> set;
+    std::uint64_t set_closes = 0;  // `State::closes` when the lease was made
+    InstanceCore* core = nullptr;
+    RouteRequest request;  // cardinality single
+    WallClock clock;
+    LeaseReplacedCallback on_replaced;
+
+    std::mutex mu;
+    std::condition_variable cv;
+    bool closed = false;
+    bool renewing = false;  // one renewal or open at a time [G348]
+    bool first_key_used = false;
+    Route current;
+    std::string route_id;
+    std::optional<std::uint64_t> expires_at;
+    std::int64_t validity = 0;            // R1: `expires_at` minus the clock when the lease learned it
+    bool route_ended = false;             // a renewal was refused with NOT_AUTHORISED (R4)
+    std::optional<Failure> last_failure;  // of the last renewal or open
+    std::deque<Route> retired;            // R5
+    std::deque<LeaseReplacement> hooks;   // R6, in the order of the replacements
+    bool hooks_running = false;
+    std::vector<std::pair<std::optional<std::uint64_t>, LeaseRouteCallback>> waiters;  // R8
+    std::optional<PreparedCall> pending;  // R8: the renewal's or the open's Runtime Control call
+
+    std::uint64_t now() const { return clock ? clock() : system_wall_clock_ms(); }
+
+    // The route set, unless it was dropped or closed since the lease was made.
+    std::shared_ptr<State> live_set() const noexcept {
+        std::shared_ptr<State> s = set.lock();
+        if (!s || s->closes.load(std::memory_order_acquire) != set_closes) return nullptr;
+        return s;
+    }
+    bool closed_locked() const noexcept { return closed || !live_set(); }
+    static Failure closed_failure() { return Failure(ErrorCode::NotReady, "the lease is closed"); }
+
+    std::int64_t left_locked(std::uint64_t t) const noexcept {
+        return static_cast<std::int64_t>(*expires_at) - static_cast<std::int64_t>(t);
+    }
+    // [ROUTE-LEASE R2; G348] Less than max(validity / 10, 5 s) left, or less than the deadline. Never without an
+    // `expires_at` [SPEC RUNTIME l.2893]; always with a validity of zero or less.
+    bool due_locked(std::uint64_t t, std::optional<std::uint64_t> deadline) const noexcept {
+        if (!expires_at.has_value()) return false;
+        if (validity <= 0) return true;
+        const std::int64_t left = left_locked(t);
+        if (left < std::max<std::int64_t>(validity / 10, kLeaseRenewFloorMs)) return true;
+        return deadline.has_value() && left < static_cast<std::int64_t>(*deadline);
+    }
+    // [ROUTE-LEASE R8] The current handle has the deadline left (none: any time).
+    bool fits_locked(std::uint64_t t, std::optional<std::uint64_t> deadline) const noexcept {
+        if (!expires_at.has_value()) return true;
+        const std::int64_t left = left_locked(t);
+        return left > 0 && (!deadline.has_value() || left >= static_cast<std::int64_t>(*deadline));
+    }
+    // A call may still use the current handle: its route is not known to have ended, and it is not `refused`.
+    bool usable_locked(std::uint64_t refused) const noexcept {
+        return current && !route_ended && current.route_id() != refused && !current.end_reason().has_value();
+    }
+    // [ROUTE-LEASE R4] The next replacement opens a new route: there is none, or it ended.
+    bool reopen_locked() const noexcept { return !current || route_ended || current.end_reason().has_value(); }
+
+    // [ROUTE-LEASE R4; G339] The first open has the request's key (a fresh one when it has none), every later open and
+    // every renewal a fresh one [SPEC RUNTIME l.3072-3082].
+    Ask ask_locked() {
+        Ask a;
+        a.reopen = reopen_locked();
+        a.route_id = route_id;
+        if (a.reopen && !first_key_used && !request.request_key.empty()) {
+            a.key = request.request_key;
+        } else {
+            a.key = RouteSet::fresh_request_key();
+        }
+        if (a.reopen) first_key_used = true;
+        return a;
+    }
+
+    std::vector<std::uint8_t> establish_bytes(const std::string& key) const {
+        RouteRequest req = request;
+        req.cardinality = RouteCardinality::Single;
+        req.request_key = key;
+        return encode_establish_route_request(req);
+    }
+
+    Result<Made> made_from_open(const std::shared_ptr<State>& s, Result<EstablishedRoutes> opened) const {
+        if (!opened) return unexpected(std::move(opened).error());
+        if (opened->records.size() != 1) {
+            return unexpected(module_error("establish_route answered " + std::to_string(opened->records.size()) +
+                                           " routes to a single one"));
+        }
+        RouteRecordSummary& rec = opened->records.front();
+        auto route = RouteSet::materialize_in(s, rec.route_id, request.contract_root, request.schema_cbor, {}, {});
+        if (!route) return unexpected(std::move(route).error());
+        return Made{std::move(*route), std::move(rec.route_id), rec.expires_at, true};
+    }
+
+    Result<Made> made_from_renewal(const std::shared_ptr<State>& s, const std::string& rid,
+                                   Result<RouteRecordSummary> rec) const {
+        if (!rec) return unexpected(std::move(rec).error());
+        if (rec->state != RouteState::Ready) {
+            return unexpected(Failure(ErrorCode::NotReady, "renew_route answered a route that is not ready"));
+        }
+        // [SPEC RUNTIME l.3337-3338] The renewed authority reaches only a handle made after it.
+        auto route = RouteSet::materialize_in(s, rid, request.contract_root, request.schema_cbor, {}, {});
+        if (!route) return unexpected(std::move(route).error());
+        return Made{std::move(*route), rid, rec->expires_at, false};
+    }
+
+    // One replacement with blocking Runtime Control calls: a renewal, then an open when it was refused with
+    // NOT_AUTHORISED [SPEC RUNTIME l.3094, l.3342-3344], which `ended` reports (R4).
+    Result<Made> replace_blocking(const std::shared_ptr<State>& s, const Ask& a, bool& ended) const {
+        if (!a.reopen) {
+            auto raw = RouteSet::call_rc_raw_in(s, "renew_route", encode_renew_route_request(a.route_id, a.key));
+            if (raw) return made_from_renewal(s, a.route_id, parse_renew_response(*raw));
+            if (raw.error().code != ErrorCode::NotAuthorised) return unexpected(std::move(raw).error());
+            ended = true;
+        }
+        auto raw = RouteSet::call_rc_raw_in(s, "establish_route",
+                                            establish_bytes(a.reopen ? a.key : RouteSet::fresh_request_key()));
+        if (!raw) return unexpected(std::move(raw).error());
+        return made_from_open(s, parse_establish_response(*raw));
+    }
+
+    void install_locked(Made m, std::uint64_t t) {
+        Route old = std::move(current);
+        current = std::move(m.route);
+        route_id = std::move(m.route_id);
+        expires_at = m.expires_at;
+        validity = expires_at.has_value() ? static_cast<std::int64_t>(*expires_at) - static_cast<std::int64_t>(t) : 0;
+        route_ended = false;
+        last_failure.reset();
+        if (old) {
+            retired.push_back(old);
+            hooks.push_back(LeaseReplacement{std::move(old), current, m.reopened});
+        }
+    }
+
+    // [ROUTE-LEASE R5] The replaced handles to release now: each that ended with no prepared call open, then, past
+    // `kLeaseRetiredKept` that have not ended, the oldest without one. A call in flight is never cancelled by it.
+    std::vector<Route> sweep_locked() noexcept {
+        std::vector<Route> out;
+        catch_all([&] {
+            for (auto it = retired.begin(); it != retired.end();) {
+                if (it->end_reason().has_value() && it->open_calls() == 0) {
+                    out.push_back(std::move(*it));
+                    it = retired.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            const auto unended = [](const Route& r) { return !r.end_reason().has_value(); };
+            auto live = static_cast<std::size_t>(std::count_if(retired.begin(), retired.end(), unended));
+            while (live > kLeaseRetiredKept) {
+                auto it = std::find_if(retired.begin(), retired.end(),
+                                       [&](const Route& r) { return unended(r) && r.open_calls() == 0; });
+                if (it == retired.end()) break;
+                out.push_back(std::move(*it));
+                retired.erase(it);
+                --live;
+            }
+        });
+        return out;
+    }
+
+    // Outside `mu`: the set holds them no more either.
+    void release_routes(std::vector<Route>& routes) const noexcept {
+        if (routes.empty()) return;
+        const std::shared_ptr<State> s = set.lock();
+        for (Route& r : routes) {
+            const std::uint64_t id = r.route_id();
+            r.release();
+            if (s) s->forget(id);
+        }
+        routes.clear();
+    }
+
+    // [ROUTE-LEASE R6] The hooks, one at a time in the order of the replacements, never under `mu`. A thread that
+    // finds another one running them leaves its own to it.
+    void run_hooks() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (hooks_running || hooks.empty()) return;
+            hooks_running = true;
+        }
+        for (;;) {
+            std::optional<LeaseReplacement> next;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                if (hooks.empty() || closed) {
+                    hooks_running = false;
+                    break;
+                }
+                next.emplace(std::move(hooks.front()));
+                hooks.pop_front();
+            }
+            if (!on_replaced || instance_failed(core)) continue;
+            const void* outer = g_in_lease_hook;
+            g_in_lease_hook = this;
+            if (!catch_all([&] { on_replaced(*next); })) {
+                if (core != nullptr) core->mark_failed_and_report("lease_replaced", /*deferred=*/true);
+            }
+            g_in_lease_hook = outer;
+        }
+    }
+
+    void answer(const LeaseRouteCallback& cb, Result<Route> r) const noexcept {
+        if (!cb || instance_failed(core)) return;
+        if (!catch_all([&] { cb(std::move(r)); })) {
+            if (core != nullptr) core->mark_failed_and_report("lease_route", /*deferred=*/true);
+        }
+    }
+
+    // [ROUTE-LEASE R6] Inside the hook: the new handle, and no renewal.
+    Result<Route> in_hook() {
+        std::lock_guard<std::mutex> lock(mu);
+        if (closed_locked()) return unexpected(closed_failure());
+        if (!current) return unexpected(Failure(ErrorCode::NotReady, "the lease has no handle"));
+        return current;
+    }
+
+    // [ROUTE-LEASE R2, R4, R7] A handle for a call that needs `deadline` ms (none: any time left), never the one with
+    // the SDK identifier `refused`. A renewal that failed behind a current handle that still fits goes to `renewal`.
+    Result<Route> acquire(std::optional<std::uint64_t> deadline, std::uint64_t refused,
+                          std::optional<Failure>* renewal = nullptr) {
+        if (g_in_lease_hook == this) return in_hook();
+        if (is_on_module_thread()) return acquire_confined(deadline, refused);
+        bool waited = false;
+        for (;;) {
+            const std::uint64_t t = now();
+            std::vector<Route> drop;
+            const AtEnd release_drop([&]() noexcept { release_routes(drop); });
+            std::shared_ptr<State> s;
+            Ask a;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                if (closed_locked()) return unexpected(closed_failure());
+                if (renewing) {
+                    // [G348] Rather than take a handle that may end first.
+                    cv.wait(lock, [&] { return !renewing || closed; });
+                    waited = true;
+                    continue;
+                }
+                drop = sweep_locked();
+                const bool usable = usable_locked(refused);
+                if (usable && !due_locked(t, deadline)) return current;
+                if (waited) {
+                    // The renewal waited for was this use's: at most one per use (R4).
+                    if (usable && fits_locked(t, deadline)) return current;
+                    if (last_failure.has_value()) return unexpected(*last_failure);
+                    return unexpected(Failure(ErrorCode::NotReady, "no handle of the lease has the deadline left"));
+                }
+                s = live_set();
+                renewing = true;
+                a = ask_locked();
+            }
+            bool ended = false;
+            Result<Made> made = replace_blocking(s, a, ended);
+            return finish(std::move(made), ended, deadline, refused, renewal);
+        }
+    }
+
+    // Installs `made`, or keeps the current handle (R2: a failed renewal keeps it unless the route ended); then the
+    // hooks, and the releases.
+    Result<Route> finish(Result<Made> made, bool ended, std::optional<std::uint64_t> deadline, std::uint64_t refused,
+                         std::optional<Failure>* renewal) {
+        const std::uint64_t t = now();
+        std::vector<Route> drop;
+        Result<Route> out = unexpected(closed_failure());
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            renewing = false;
+            if (ended) route_ended = true;
+            if (closed_locked()) {
+                if (made) drop.push_back(std::move(made->route));
+            } else if (made) {
+                install_locked(std::move(*made), t);
+                out = current;
+            } else {
+                last_failure = made.error();
+                if (usable_locked(refused) && fits_locked(t, deadline)) {
+                    if (renewal != nullptr) *renewal = made.error();
+                    out = current;
+                } else {
+                    out = unexpected(made.error());
+                }
+            }
+            for (Route& r : sweep_locked()) drop.push_back(std::move(r));
+        }
+        cv.notify_all();
+        run_hooks();
+        release_routes(drop);
+        return out;
+    }
+
+    // [ROUTE-LEASE R8] On a confined module's thread, which no blocking call may hold: the current handle while it has
+    // the deadline left, with the renewal or open started in the background when due; `NOT_READY` meanwhile.
+    Result<Route> acquire_confined(std::optional<std::uint64_t> deadline, std::uint64_t refused) {
+        const std::uint64_t t = now();
+        std::vector<Route> drop;
+        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
+        std::optional<Ask> start;
+        Result<Route> out = unexpected(Failure(ErrorCode::NotReady, "the lease is renewing its route"));
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (closed_locked()) return unexpected(closed_failure());
+            drop = sweep_locked();
+            const bool usable = usable_locked(refused);
+            if (usable && !due_locked(t, deadline)) return current;
+            if (!renewing) {
+                renewing = true;
+                start = ask_locked();
+            }
+            if (usable && fits_locked(t, deadline)) out = current;
+        }
+        if (start.has_value()) begin_async(*start);
+        return out;
+    }
+
+    // [ROUTE-LEASE R8] The renewal or open as a prepared Runtime Control call; its answer comes on the module thread.
+    void begin_async(const Ask& a) {
+        const std::shared_ptr<State> s = live_set();
+        if (!s) {
+            finish_async(unexpected(closed_failure()));
+            return;
+        }
+        std::weak_ptr<LeaseShared> weak = weak_from_this();
+        CompletionCallback cb([weak, reopen = a.reopen, rid = a.route_id](Result<std::vector<std::uint8_t>> raw) {
+            if (auto self = weak.lock()) self->on_async_answer(reopen, rid, std::move(raw));
+        });
+        const std::vector<std::uint8_t> bytes =
+            a.reopen ? establish_bytes(a.key) : encode_renew_route_request(a.route_id, a.key);
+        auto prep = RouteSet::prepare_rc_raw_in(s, a.reopen ? "establish_route" : "renew_route", bytes, std::nullopt,
+                                                std::move(cb));
+        if (!prep) {
+            finish_async(unexpected(std::move(prep).error()));
+            return;
+        }
+        PreparedCall call = std::move(*prep);
+        if (auto st = call.submit(); !st) {
+            call.release();
+            finish_async(unexpected(std::move(st).error()));
+            return;
+        }
+        std::optional<PreparedCall> old;  // released outside `mu`
+        std::lock_guard<std::mutex> lock(mu);
+        old = std::move(pending);
+        pending.emplace(std::move(call));
+    }
+
+    void on_async_answer(bool reopen, const std::string& rid, Result<std::vector<std::uint8_t>> raw) {
+        std::optional<PreparedCall> done;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            done = std::move(pending);
+            pending.reset();
+        }
+        done.reset();  // inside its own completion: handed off (IF l.2043)
+        const std::shared_ptr<State> s = live_set();
+        if (!s) {
+            finish_async(unexpected(closed_failure()));
+            return;
+        }
+        if (reopen) {
+            if (!raw) {
+                finish_async(unexpected(std::move(raw).error()));
+                return;
+            }
+            finish_async(made_from_open(s, parse_establish_response(*raw)));
+            return;
+        }
+        if (raw) {
+            finish_async(made_from_renewal(s, rid, parse_renew_response(*raw)));
+            return;
+        }
+        if (raw.error().code != ErrorCode::NotAuthorised) {
+            finish_async(unexpected(std::move(raw).error()));
+            return;
+        }
+        // [SPEC RUNTIME l.3094, l.3342-3344] The route ended: a new one (R4).
+        Ask a;
+        a.reopen = true;
+        a.key = RouteSet::fresh_request_key();
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            route_ended = true;
+        }
+        begin_async(a);
+    }
+
+    // As `finish`, then the waiting `route_async` callbacks: the current handle to each that it fits, the failure to
+    // the others.
+    void finish_async(Result<Made> made) {
+        const std::uint64_t t = now();
+        std::vector<Route> drop;
+        std::vector<std::pair<LeaseRouteCallback, Result<Route>>> answers;
+        decltype(waiters) dropped_waiters;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            renewing = false;
+            if (closed_locked()) {
+                if (made) drop.push_back(std::move(made->route));
+                dropped_waiters.swap(waiters);  // a closed lease calls back no more
+            } else {
+                const bool ok = made.has_value();
+                if (ok) {
+                    install_locked(std::move(*made), t);
+                } else {
+                    last_failure = made.error();
+                }
+                for (auto& w : waiters) {
+                    if (usable_locked(0) && fits_locked(t, w.first)) {
+                        answers.emplace_back(std::move(w.second), Result<Route>(current));
+                    } else if (ok) {
+                        answers.emplace_back(std::move(w.second),
+                                             Result<Route>(unexpected(Failure(
+                                                 ErrorCode::NotReady, "no handle of the lease has the deadline left"))));
+                    } else {
+                        answers.emplace_back(std::move(w.second), Result<Route>(unexpected(made.error())));
+                    }
+                }
+                waiters.clear();
+            }
+            for (Route& r : sweep_locked()) drop.push_back(std::move(r));
+        }
+        cv.notify_all();
+        run_hooks();
+        for (auto& a : answers) answer(a.first, std::move(a.second));
+        release_routes(drop);
+    }
+
+    void route_async(std::optional<std::uint64_t> deadline, LeaseRouteCallback cb) {
+        if (!cb) return;
+        if (g_in_lease_hook == this || !is_on_module_thread()) {
+            answer(cb, acquire(deadline, 0));
+            return;
+        }
+        const std::uint64_t t = now();
+        std::vector<Route> drop;
+        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
+        std::optional<Ask> start;
+        Result<Route> at_once = unexpected(closed_failure());
+        bool waits = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!closed_locked()) {
+                drop = sweep_locked();
+                const bool usable = usable_locked(0);
+                if ((!usable || due_locked(t, deadline)) && !renewing) {
+                    renewing = true;
+                    start = ask_locked();
+                }
+                if (usable && fits_locked(t, deadline)) {
+                    at_once = current;
+                } else {
+                    waiters.emplace_back(deadline, cb);
+                    waits = true;
+                }
+            }
+        }
+        if (start.has_value()) begin_async(*start);
+        if (!waits) answer(cb, std::move(at_once));
+    }
+
+    Result<void> renew_if_due() {
+        if (g_in_lease_hook == this) {
+            auto r = in_hook();
+            if (!r) return unexpected(std::move(r).error());
+            return {};
+        }
+        if (!is_on_module_thread()) {
+            std::optional<Failure> renewal;
+            auto r = acquire(std::nullopt, 0, &renewal);
+            if (!r) return unexpected(std::move(r).error());
+            if (renewal.has_value()) return unexpected(std::move(*renewal));
+            return {};
+        }
+        const std::uint64_t t = now();
+        std::vector<Route> drop;
+        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
+        std::optional<Ask> start;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (closed_locked()) return unexpected(closed_failure());
+            drop = sweep_locked();
+            if ((!usable_locked(0) || due_locked(t, std::nullopt)) && !renewing) {
+                renewing = true;
+                start = ask_locked();
+            }
+        }
+        if (start.has_value()) begin_async(*start);
+        return {};
+    }
+
+    void close() noexcept {
+        std::vector<Route> drop;
+        std::optional<PreparedCall> call;
+        std::string rid;
+        decltype(waiters) dropped_waiters;
+        decltype(hooks) dropped_hooks;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (closed) return;
+            closed = true;
+            catch_all([&] {
+                if (current) drop.push_back(current);
+                for (Route& r : retired) drop.push_back(std::move(r));
+                rid = route_id;
+            });
+            current = Route{};
+            retired.clear();
+            call = std::move(pending);
+            pending.reset();
+            dropped_waiters.swap(waiters);
+            dropped_hooks.swap(hooks);
+        }
+        cv.notify_all();
+        call.reset();
+        release_routes(drop);
+        // [ROUTE-LEASE R4] Never re-opened; closed at the Runtime where this thread may block. On a confined module's
+        // own thread the route is left to its expiry.
+        if (!rid.empty() && !is_on_module_thread()) {
+            if (const std::shared_ptr<State> s = live_set()) {
+                catch_all([&] {
+                    (void)RouteSet::call_rc_raw_in(s, "close_route", encode_close_route_request(rid, std::nullopt));
+                });
+            }
+        }
+    }
+
+    std::string runtime_route_id() {
+        std::lock_guard<std::mutex> lock(mu);
+        return route_id;
+    }
+    std::optional<std::uint64_t> current_expires_at() {
+        std::lock_guard<std::mutex> lock(mu);
+        return expires_at;
+    }
+};
+
+}  // namespace detail
+
+// [ROUTE-LEASE] One route kept usable for as long as a consumer needs it: renewed ahead of its expiry onto a new handle
+// (R2), re-opened after its end (R4), the replaced handles kept until their own end (R5), and a hook that carries
+// subscriptions to each new handle (R6). Copies share one lease. Made by `RouteSet::lease`; closed with its route set.
+//
+// Off a confined module's thread a use may block on the renewal or the open. On it (R8) they run as prepared Runtime
+// Control calls: `route` hands out the current handle while it has the deadline left, and refuses with `NOT_READY`
+// (retry-safe, nothing dispatched) meanwhile; `route_async` calls back once a handle has it.
+class RouteLease {
+public:
+    RouteLease() noexcept = default;
+    explicit operator bool() const noexcept { return shared_ != nullptr; }
+
+    // The handle for a call that needs `deadline_ms` (none: any time left). It renews first when due (R2), and opens a
+    // new route when the last one ended (R4). A failed renewal keeps the current handle while it has the deadline left.
+    Result<Route> route(std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
+        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
+        return shared_->acquire(deadline_ms, 0);
+    }
+
+    // [ROUTE-LEASE R7] A handle other than `refused`, which refused a call with a code that `retry_is_safe` allows:
+    // after a renewal, or an open when the route ended. The failure when there is none.
+    Result<Route> route_instead_of(const Route& refused, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
+        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
+        return shared_->acquire(deadline_ms, refused.route_id());
+    }
+
+    // [ROUTE-LEASE R8] Calls `on_route` with a handle that has `deadline_ms` left, or with the renewal's or the open's
+    // failure: at once when the current handle has it, else when the renewal or the open ends. On a confined module's
+    // thread it never blocks and calls back there; elsewhere it is `route`, called back before it returns. A lease
+    // that is closed meanwhile calls back no more.
+    void route_async(std::optional<std::uint64_t> deadline_ms, LeaseRouteCallback on_route) const {
+        if (!shared_) {
+            if (on_route) on_route(unexpected(Failure(ErrorCode::NotReady, "the lease is empty")));
+            return;
+        }
+        shared_->route_async(deadline_ms, std::move(on_route));
+    }
+
+    // [ROUTE-LEASE R6] For a consumer that only listens, and so never uses the lease for a call: renews when due and
+    // re-opens when the route ended. Call it at least once per max(validity / 10, 5 s). Off a confined module's thread
+    // it answers a failed renewal, the current handle staying; on it, the renewal runs in the background.
+    Result<void> renew_if_due() const {
+        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
+        return shared_->renew_if_due();
+    }
+
+    // [ROUTE-LEASE R7] `f(route)` on the lease's handle, and once more on another one when it failed with a code that
+    // `retry_is_safe` allows. `f` returns a `Result`. Build the request outside it, so a retry reuses its idempotency
+    // values.
+    template <class F>
+    std::invoke_result_t<F&, const Route&> call(F&& f, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
+        using R = std::invoke_result_t<F&, const Route&>;
+        auto first_route = route(deadline_ms);
+        if (!first_route) return R(unexpected(std::move(first_route).error()));
+        R first = f(*first_route);
+        if (first.has_value() || !retry_is_safe(first.error().code)) return first;
+        auto again = route_instead_of(*first_route, deadline_ms);
+        if (!again || again->route_id() == first_route->route_id()) return first;
+        return f(*again);
+    }
+
+    // The Runtime's identifier of the current route (`RouteRecordSummary::route_id`), empty before the first open.
+    std::string runtime_route_id() const { return shared_ ? shared_->runtime_route_id() : std::string(); }
+    // The current route's `expires_at`, Unix milliseconds; none when it has no validity end or before the first open.
+    std::optional<std::uint64_t> expires_at() const {
+        return shared_ ? shared_->current_expires_at() : std::optional<std::uint64_t>();
+    }
+
+    // Releases the lease's handles and, off a confined module's thread, closes its route at the Runtime. The lease opens
+    // nothing more, and calls no waiting `route_async` callback.
+    void close() const noexcept {
+        if (shared_) shared_->close();
+    }
+
+private:
+    friend class RouteSet;
+    explicit RouteLease(std::shared_ptr<detail::LeaseShared> shared) noexcept : shared_(std::move(shared)) {}
+
+    std::shared_ptr<detail::LeaseShared> shared_;
+};
+
+inline Result<RouteLease> RouteSet::lease(const RouteRequest& request, LeaseOptions options) const {
+    const std::shared_ptr<State> state = state_;
+    if (!state || state->rc == nullptr) {
+        return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+    }
+    if (request.cardinality != RouteCardinality::Single) {
+        return unexpected(Failure(ErrorCode::InvalidParams, "a lease is one route: cardinality single"));
+    }
+    if (request.schema_cbor.empty()) return unexpected(Failure(ErrorCode::InvalidParams, "an empty schema"));
+    auto shared = std::make_shared<detail::LeaseShared>();
+    shared->set = state;
+    shared->set_closes = state->closes.load(std::memory_order_acquire);
+    shared->core = state->core;
+    shared->request = request;
+    shared->clock = std::move(options.clock);
+    shared->on_replaced = std::move(options.on_replaced);
+    return RouteLease(std::move(shared));
+}
+
+// [ROUTE-LEASE R9] What a generated typed client calls through: one handle, or a lease's at each call, retried as
+// `RouteLease::call` does (a prepared or coroutine call when its preparation was refused). A client made from one
+// handle keeps it until it fails; one made from a lease follows the renewals. A subscription is made on the lease's
+// current handle: the lease's hook carries it (R6).
+class ClientRoute {
+public:
+    ClientRoute() noexcept = default;
+    explicit ClientRoute(Route route) noexcept : route_(std::move(route)) {}
+    explicit ClientRoute(RouteLease lease) noexcept : lease_(std::move(lease)) {}
+
+    explicit operator bool() const noexcept { return static_cast<bool>(lease_) || static_cast<bool>(route_); }
+    // The one handle; empty for a client on a lease.
+    const Route& route() const noexcept { return route_; }
+    Route& route() noexcept { return route_; }
+    const RouteLease& lease() const noexcept { return lease_; }
+
+    template <class Req, class Resp>
+    Result<Resp> call_typed(std::string_view method, const Req& req, bool sensitive_req = false,
+                            bool sensitive_resp = false) const {
+        if (!lease_) return route_.call_typed<Req, Resp>(method, req, sensitive_req, sensitive_resp);
+        return lease_.call(
+            [&](const Route& r) { return r.call_typed<Req, Resp>(method, req, sensitive_req, sensitive_resp); });
+    }
+
+    template <class Req, class Resp>
+    AsyncCall<Resp> call_async_typed(std::string_view method, const Req& req,
+                                     std::optional<std::uint64_t> timeout_ms = std::nullopt, bool sensitive_req = false,
+                                     bool sensitive_resp = false) const {
+        if (!lease_) return route_.call_async_typed<Req, Resp>(method, req, timeout_ms, sensitive_req, sensitive_resp);
+        auto r = lease_.route(timeout_ms);
+        if (!r) return AsyncCall<Resp>(unexpected(std::move(r).error()));
+        AsyncCall<Resp> first = r->call_async_typed<Req, Resp>(method, req, timeout_ms, sensitive_req, sensitive_resp);
+        const std::optional<ErrorCode> refused = first.immediate_failure();
+        if (!refused.has_value() || !retry_is_safe(*refused)) return first;
+        auto again = lease_.route_instead_of(*r, timeout_ms);
+        if (!again || again->route_id() == r->route_id()) return first;
+        return again->call_async_typed<Req, Resp>(method, req, timeout_ms, sensitive_req, sensitive_resp);
+    }
+
+    template <class Req, class Resp, class OnDone>
+    Result<PreparedCall> prepare_typed(std::string_view method, const Req& req, std::optional<std::uint64_t> timeout_ms,
+                                       OnDone&& on_done, bool sensitive_req = false,
+                                       bool sensitive_resp = false) const {
+        if (!lease_) {
+            return route_.prepare_typed<Req, Resp>(method, req, timeout_ms, std::forward<OnDone>(on_done),
+                                                   sensitive_req, sensitive_resp);
+        }
+        // The preparation that succeeds gets the callback.
+        auto fn = std::make_shared<std::decay_t<OnDone>>(std::forward<OnDone>(on_done));
+        return lease_.call(
+            [&](const Route& r) {
+                return r.prepare_typed<Req, Resp>(
+                    method, req, timeout_ms, [fn](Result<Resp> out) { (*fn)(std::move(out)); }, sensitive_req,
+                    sensitive_resp);
+            },
+            timeout_ms);
+    }
+
+    template <class Ev, class OnEvent>
+    Result<Subscription> subscribe(std::string_view event_name, OnEvent&& on_event, EndCallback on_end = {},
+                                   bool sensitive = false,
+                                   std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
+        if (!lease_) {
+            return route_.subscribe<Ev>(event_name, std::forward<OnEvent>(on_event), std::move(on_end), sensitive,
+                                        delivery_bound);
+        }
+        auto r = lease_.route();
+        if (!r) return unexpected(std::move(r).error());
+        return r->subscribe<Ev>(event_name, std::forward<OnEvent>(on_event), std::move(on_end), sensitive,
+                                delivery_bound);
+    }
+
+private:
+    Route route_;
+    RouteLease lease_;
 };
 
 LOGOS_SDK_END

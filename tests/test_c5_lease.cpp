@@ -1,0 +1,849 @@
+// tests/test_c5_lease.cpp: the route lease (`RouteLease`; logos-sdk-common docs/ROUTE-LEASE.md, Basecamp step 12).
+//
+// A Runtime Control mock answers `establish_route`, `renew_route` and `close_route` on a clock the test moves: a
+// route ends at its `expires_at`, after which a renewal is refused with NOT_AUTHORISED (RUNTIME l.3094), and each
+// materialization is a handle of its own. Proves:
+// - R2: renewal ahead of expiry, at max(validity / 10, 5 s) left or less than the deadline, onto a new handle; a
+//   failed renewal keeps the handle; no `expires_at`, no renewal; the clock is read at each use (R3).
+// - R4: a new route, with a fresh request key, after the handle's end or a renewal refused with NOT_AUTHORISED.
+// - R5: a replaced handle stays until its end, or past `kLeaseRetiredKept`, and never while a call is open on it.
+// - R6: the hook moves a subscription to the new handle; inside it the lease hands out that handle, renewing nothing.
+// - R7: `retry_is_safe`, and one retry, on another handle, only after NOT_AUTHORISED or NOT_READY.
+// - R8: on a confined module's thread the renewal runs as a prepared call; no handle with less than the deadline
+//   left; `route_async` answers on the module thread once one has it.
+// - R9: a typed client on a lease follows it. The lease closes with its route set.
+#include "check.hpp"
+
+#include <logos/sdk/consumer.hpp>
+#include <logos/sdk/gen/logos_common.hpp>
+#include <logos/sdk/runtime.hpp>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using namespace logos::sdk;
+using Detail = ::logos::invalid_params_detail;
+
+constexpr std::uint64_t kT0 = 1'767'225'600'000u;  // 2026-01-01, Unix ms
+constexpr std::uint64_t kValidity = 60'000u;
+const std::uint8_t kEmptyMap[1] = {0xa0};
+const std::vector<std::uint8_t> kSchema = {0xa0};
+
+logos_result_t answer_ok() { return logos_result_t{LOGOS_OK, nullptr, nullptr, 0}; }
+logos_result_t answer_code(logos_error_code_t c) { return logos_result_t{c, nullptr, nullptr, 0}; }
+
+bool eventually(const std::function<bool()>& done) {
+    for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return done();
+}
+
+// --- One materialized handle ---------------------------------------------------------------------
+
+struct MockCall {
+    logos_async_complete_fn complete = nullptr;
+    void* user_data = nullptr;
+    std::string method;
+    std::vector<std::uint8_t> params;
+    std::atomic<bool> submitted{false};
+    std::atomic<bool> released{false};
+};
+
+void call_submit(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->submitted.store(true); }
+void call_cancel(logos_async_call_t*) {}
+void call_release(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->released.store(true); }
+
+const logos_async_call_vtable_t kCallVtable = {
+    kAsyncCallAbiVersion, sizeof(logos_async_call_vtable_t), &call_submit, &call_cancel, &call_release,
+};
+
+struct MockHandle {
+    std::string route_id;
+    std::atomic<int> code{LOGOS_OK};  // what its calls answer
+    std::atomic<int> calls{0};
+    std::atomic<int> released{0};
+    std::mutex mu;
+    logos_route_end_handler_t end_cb = nullptr;
+    void* end_ud = nullptr;
+    std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
+    logos_subscription_id_t next_sub = 1;
+    std::deque<MockCall> prepared;
+
+    void end(logos_error_code_t reason) {
+        logos_route_end_handler_t cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            cb = end_cb;
+            ud = end_ud;
+        }
+        if (cb != nullptr) cb(reason, ud);
+    }
+    std::size_t subscriptions() {
+        std::lock_guard<std::mutex> lock(mu);
+        return subs.size();
+    }
+};
+
+MockHandle& handle_of(logos_route_handle_t* r) { return *static_cast<MockHandle*>(r->state); }
+
+logos_result_t route_call(logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t, std::uint8_t** out,
+                          std::size_t* n) {
+    MockHandle& h = handle_of(r);
+    h.calls.fetch_add(1);
+    const int code = h.code.load();
+    if (code != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(code));
+    // A value of the typed client's response type (R9's test); the raw calls ignore it.
+    static const std::vector<std::uint8_t> answer = encode_unchecked(Detail{});
+    *n = answer.size();
+    *out = new std::uint8_t[answer.size()];
+    std::memcpy(*out, answer.data(), answer.size());
+    return answer_ok();
+}
+void route_release_response(logos_route_handle_t*, std::uint8_t* p, std::size_t) { delete[] p; }
+logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
+                               logos_subscription_id_t* out) {
+    MockHandle& m = handle_of(r);
+    std::lock_guard<std::mutex> lock(m.mu);
+    *out = m.next_sub++;
+    m.subs.emplace(*out, std::make_pair(h, ud));
+    return answer_ok();
+}
+logos_result_t route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t id) {
+    MockHandle& m = handle_of(r);
+    std::lock_guard<std::mutex> lock(m.mu);
+    m.subs.erase(id);
+    return answer_ok();
+}
+void route_release(logos_route_handle_t* r) { handle_of(r).released.fetch_add(1); }
+logos_result_t route_prepare(logos_route_handle_t* r, const char* m, const std::uint8_t*, std::size_t,
+                             const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
+    MockHandle& h = handle_of(r);
+    const int code = h.code.load();
+    if (code != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(code));
+    std::lock_guard<std::mutex> lock(h.mu);
+    MockCall& c = h.prepared.emplace_back();
+    c.complete = cbs->complete;
+    c.user_data = cbs->user_data;
+    c.method = m;
+    *out = logos_async_call_t{&kCallVtable, &c};
+    return answer_ok();
+}
+logos_result_t route_observe_end(logos_route_handle_t* r, logos_route_end_handler_t cb, void* ud) {
+    MockHandle& m = handle_of(r);
+    std::lock_guard<std::mutex> lock(m.mu);
+    m.end_cb = cb;
+    m.end_ud = ud;
+    return answer_ok();
+}
+logos_result_t route_observe_sub_end(logos_route_handle_t*, logos_subscription_end_handler_t, void*) {
+    return answer_ok();
+}
+
+const logos_route_vtable_t kRouteVtable = {
+    kRouteVtableAbiVersion, sizeof(logos_route_vtable_t), &route_call,    &route_release_response,
+    &route_subscribe,       &route_unsubscribe,           &route_release, &route_prepare,
+    &route_observe_end,     &route_observe_sub_end,
+};
+
+// --- The Runtime Control mock ----------------------------------------------------------------------
+
+void write_record(cbor::Writer& w, const std::string& id, std::optional<std::uint64_t> expires_at) {
+    w.map(expires_at.has_value() ? 4u : 3u);  // deterministic order: shorter keys first
+    w.text("route");
+    w.text(id);
+    w.text("state");
+    w.text("ready");
+    w.text("module");
+    w.text("provider_module");
+    if (expires_at.has_value()) {
+        w.text("expires_at");
+        w.uint(*expires_at);
+    }
+}
+
+std::string text_field(std::span<const std::uint8_t> params, std::string_view key) {
+    auto v = decode_payload(params);
+    if (!v || !v->is(cbor::Kind::Map)) return {};
+    const cbor::Value* f = v->find(key);
+    return f != nullptr && f->is(cbor::Kind::Text) ? std::string(f->text_view()) : std::string();
+}
+
+struct MockRc {
+    std::atomic<std::uint64_t>* clock = nullptr;  // the Runtime's
+    std::uint64_t validity = kValidity;           // 0: routes without `expires_at`
+    std::atomic<int> establish_code{LOGOS_OK};
+    std::atomic<int> renew_code{LOGOS_OK};
+    std::atomic<int> establishes{0};
+    std::atomic<int> renews{0};
+    std::atomic<int> closes{0};
+
+    std::mutex mu;
+    std::vector<std::string> keys;                 // of each establish_route
+    std::map<std::string, std::uint64_t> expiry;   // route id -> expires_at
+    std::map<std::string, bool> ended;             // closed at the Runtime
+    std::deque<MockHandle> handles;                // every materialization, in order
+    std::deque<MockCall> prepared;                 // the prepared Runtime Control calls
+    int next_route = 1;
+    logos_runtime_control_binding_t binding{vtable(), this};
+
+    std::uint64_t now() const { return clock->load(); }
+
+    // The answer to `method` now: a status and a response.
+    std::pair<logos_error_code_t, std::vector<std::uint8_t>> answer(std::string_view method,
+                                                                     std::span<const std::uint8_t> params) {
+        std::vector<std::uint8_t> out;
+        cbor::Writer w(out);
+        std::lock_guard<std::mutex> lock(mu);
+        if (method == "establish_route") {
+            establishes.fetch_add(1);
+            keys.push_back(text_field(params, "request_key"));
+            if (establish_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(establish_code.load()), {}};
+            const std::string id = "route-" + std::to_string(next_route++);
+            std::optional<std::uint64_t> exp;
+            if (validity > 0) {
+                exp = now() + validity;
+                expiry[id] = *exp;
+            }
+            w.map(3);
+            w.text("routes");
+            w.array(1);
+            write_record(w, id, exp);
+            w.text("partial");
+            w.boolean(false);
+            w.text("continuations");
+            w.array(0);
+            return {LOGOS_OK, out};
+        }
+        if (method == "renew_route") {
+            renews.fetch_add(1);
+            const std::string id = text_field(params, "route");
+            if (renew_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(renew_code.load()), {}};
+            // [SPEC RUNTIME l.3094] An expired or closed route is not renewed.
+            const auto e = expiry.find(id);
+            if (ended[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
+            std::optional<std::uint64_t> exp;
+            if (validity > 0) {
+                exp = now() + validity;
+                expiry[id] = *exp;
+            }
+            w.map(1);
+            w.text("route");
+            write_record(w, id, exp);
+            return {LOGOS_OK, out};
+        }
+        if (method == "close_route") {
+            closes.fetch_add(1);
+            ended[text_field(params, "route")] = true;
+            w.map(1);
+            w.text("state");
+            w.text("closed");
+            return {LOGOS_OK, out};
+        }
+        return {LOGOS_ERR_METHOD_NOT_FOUND, {}};
+    }
+
+    // Completes the prepared Runtime Control call `i`, answered at the time it completes, on this thread.
+    void complete(std::size_t i) {
+        MockCall* c = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (i >= prepared.size()) {
+                CHECK(i < prepared.size());
+                return;
+            }
+            c = &prepared[i];
+        }
+        auto [code, bytes] = answer(c->method, c->params);
+        c->complete(c->user_data, logos_result_t{code, nullptr, nullptr, 0}, bytes.empty() ? nullptr : bytes.data(),
+                    bytes.size(), logos_response_owner_t{});
+    }
+    std::size_t prepared_count() {
+        std::lock_guard<std::mutex> lock(mu);
+        return prepared.size();
+    }
+    // A handle that was never made reads as a fresh one, so a check on it fails instead of the test crashing.
+    MockHandle& handle(std::size_t i) {
+        static MockHandle none;
+        std::lock_guard<std::mutex> lock(mu);
+        return i < handles.size() ? handles[i] : none;
+    }
+    std::size_t handle_count() {
+        std::lock_guard<std::mutex> lock(mu);
+        return handles.size();
+    }
+    std::string key(std::size_t i) {
+        std::lock_guard<std::mutex> lock(mu);
+        return i < keys.size() ? keys[i] : std::string("(none)");
+    }
+
+    static const logos_runtime_control_vtable_t* vtable() {
+        static const logos_runtime_control_vtable_t v = {
+            kRuntimeControlVtableAbiVersion,
+            sizeof(logos_runtime_control_vtable_t),
+            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
+               std::uint8_t** out, std::size_t* out_n) {
+                auto [code, bytes] = static_cast<MockRc*>(b->state)->answer(m, {p, n});
+                if (code != LOGOS_OK) return answer_code(code);
+                *out_n = bytes.size();
+                *out = new std::uint8_t[bytes.size()];
+                std::memcpy(*out, bytes.data(), bytes.size());
+                return answer_ok();
+            },
+            [](const logos_runtime_control_binding_t*, std::uint8_t* p, std::size_t) { delete[] p; },
+            [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
+               logos_subscription_id_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
+            [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return answer_ok(); },
+            [](const logos_runtime_control_binding_t* b, const char* route_id, const std::uint8_t[32],
+               const std::uint8_t*, std::size_t, logos_route_handle_t* out) {
+                auto* self = static_cast<MockRc*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                MockHandle& h = self->handles.emplace_back();
+                h.route_id = route_id;
+                *out = logos_route_handle_t{&kRouteVtable, &h};
+                return answer_ok();
+            },
+            [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
+               logos_runtime_control_binding_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
+            [](logos_runtime_control_binding_t*) {},
+            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
+               const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
+                auto* self = static_cast<MockRc*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                MockCall& c = self->prepared.emplace_back();
+                c.complete = cbs->complete;
+                c.user_data = cbs->user_data;
+                c.method = m;
+                c.params.assign(p, p + n);
+                *out = logos_async_call_t{&kCallVtable, &c};
+                return answer_ok();
+            },
+            [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) {
+                return answer_ok();
+            },
+        };
+        return &v;
+    }
+};
+
+RouteRequest request(std::string key = {}) {
+    RouteRequest r;
+    r.request_key = std::move(key);
+    r.schema_cbor = kSchema;
+    return r;
+}
+
+// A route set over the mock, shared (not confined), and the clock that the Runtime and the lease share.
+struct Fixture {
+    std::atomic<std::uint64_t> now{kT0};
+    LazyServiceThread svc;
+    std::shared_ptr<ReleaseSet> set = std::make_shared<ReleaseSet>();
+    MockRc rc;
+    RouteSet routes;
+    std::vector<LeaseReplacement> replaced;  // what the hook saw
+    std::mutex replaced_mu;
+
+    explicit Fixture(std::uint64_t validity = kValidity) {
+        rc.clock = &now;
+        rc.validity = validity;
+        routes = RouteSet::from_raw(&rc.binding, set, &svc, &svc);
+    }
+    ~Fixture() {
+        routes.close();
+        set->sweep_all();
+        svc.close();
+        set->sweep_all();
+    }
+    LeaseOptions options(LeaseReplacedCallback hook = {}) {
+        LeaseOptions o;
+        o.clock = [this] { return now.load(); };
+        if (hook) {
+            o.on_replaced = std::move(hook);
+        } else {
+            o.on_replaced = [this](const LeaseReplacement& r) {
+                std::lock_guard<std::mutex> lock(replaced_mu);
+                replaced.push_back(r);
+            };
+        }
+        return o;
+    }
+    RouteLease lease(std::string key = {}) {
+        auto l = routes.lease(request(std::move(key)), options());
+        CHECK(l.has_value());
+        return l ? *l : RouteLease{};
+    }
+    std::size_t replacements() {
+        std::lock_guard<std::mutex> lock(replaced_mu);
+        return replaced.size();
+    }
+};
+
+// --- R7 -------------------------------------------------------------------------------------------
+
+TEST(lease_retry_is_safe_only_before_admission) {
+    for (ErrorCode c : {ErrorCode::Ok, ErrorCode::MethodNotFound, ErrorCode::InvalidParams, ErrorCode::Module,
+                        ErrorCode::Transport, ErrorCode::Timeout, ErrorCode::VersionMismatch, ErrorCode::Cancelled}) {
+        CHECK(!retry_is_safe(c));
+    }
+    CHECK(retry_is_safe(ErrorCode::NotAuthorised));
+    CHECK(retry_is_safe(ErrorCode::NotReady));
+    static_assert(retry_is_safe(ErrorCode::NotReady), "a constant expression");
+}
+
+// --- R1: what a lease is made of --------------------------------------------------------------------
+
+TEST(lease_is_one_route_with_a_schema) {
+    Fixture f;
+    RouteRequest all = request();
+    all.cardinality = RouteCardinality::AllRuntimeVisible;
+    auto a = f.routes.lease(all, f.options());
+    CHECK(!a.has_value() && a.error().code == ErrorCode::InvalidParams);
+    RouteRequest empty = request();
+    empty.schema_cbor.clear();
+    auto e = f.routes.lease(empty, f.options());
+    CHECK(!e.has_value() && e.error().code == ErrorCode::InvalidParams);
+    auto none = RouteSet{}.lease(request());
+    CHECK(!none.has_value() && none.error().code == ErrorCode::NotReady);
+    CHECK_EQ(f.rc.establishes.load(), 0);  // no Runtime Control call until a use
+    auto l = f.routes.lease(request());
+    CHECK(l.has_value());
+    CHECK_EQ(f.rc.establishes.load(), 0);
+    CHECK(!l->expires_at().has_value());
+    CHECK(l->runtime_route_id().empty());
+}
+
+TEST(lease_opens_at_its_first_use_with_the_request_key) {
+    Fixture f;
+    RouteLease lease = f.lease("caller-key");
+    auto r = lease.route();
+    CHECK(r.has_value());
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(f.rc.key(0), std::string("caller-key"));
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-1"));
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + kValidity));
+    CHECK_EQ(f.replacements(), 0u);  // the first open replaces nothing
+}
+
+// --- R2, R3 -----------------------------------------------------------------------------------------
+
+TEST(lease_renews_ahead_of_expiry_onto_a_new_handle) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    // A tenth of the validity left: not yet.
+    f.now = kT0 + kValidity - kValidity / 10;
+    auto same = lease.route();
+    CHECK(same.has_value() && same->route_id() == h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 0);
+    // Less: due. The clock is read at this use: nothing renews from a timer.
+    f.now = kT0 + kValidity - kValidity / 10 + 1;
+    const std::uint64_t due = f.now.load();
+    auto h2 = lease.route();
+    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-1"));
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(due + kValidity));
+    CHECK_EQ(f.replacements(), 1u);
+    CHECK(f.replacements() == 1u && f.replaced[0].old_route.route_id() == h1->route_id());
+    CHECK(f.replacements() == 1u && f.replaced[0].new_route.route_id() == h2->route_id());
+    CHECK(f.replacements() == 1u && !f.replaced[0].reopened);
+    // [SPEC RUNTIME l.3338] The old handle stays: its session ends at its own expiry.
+    CHECK_EQ(f.rc.handle(0).released.load(), 0);
+    CHECK(h1->call_raw("m", kEmptyMap).has_value());
+    // A deadline longer than what is left renews first.
+    f.now = due + 1000;
+    const std::uint64_t left = kValidity - 1000;
+    auto fits = lease.route(left);
+    CHECK(fits.has_value() && fits->route_id() == h2->route_id());
+    auto h3 = lease.route(left + 1);
+    CHECK(h3.has_value() && h3->route_id() != h2->route_id());
+    CHECK_EQ(f.rc.renews.load(), 2);
+}
+
+TEST(lease_renewal_floor_is_five_seconds) {
+    Fixture f(20'000);  // a tenth is 2 s: the 5 s floor decides
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    f.now = kT0 + 20'000 - 5'000;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 0);
+    f.now = kT0 + 20'000 - 4'999;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+}
+
+TEST(lease_without_expires_at_never_renews) {
+    Fixture f(0);
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    CHECK(!lease.expires_at().has_value());
+    f.now = kT0 + 365ull * 24 * 3600 * 1000;
+    CHECK(lease.route(1'000'000).has_value());
+    CHECK(lease.renew_if_due().has_value());
+    CHECK_EQ(f.rc.renews.load(), 0);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+}
+
+TEST(lease_failed_renewal_keeps_the_handle) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    f.rc.renew_code = LOGOS_ERR_NOT_READY;
+    f.now = kT0 + kValidity - 1000;
+    auto kept = lease.route();
+    CHECK(kept.has_value() && kept->route_id() == h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    auto r = lease.renew_if_due();
+    CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
+    // Not with less than the deadline left.
+    auto late = lease.route(1001);
+    CHECK(!late.has_value() && late.error().code == ErrorCode::NotReady);
+    f.rc.renew_code = LOGOS_OK;
+    CHECK(lease.renew_if_due().has_value());
+    CHECK(lease.route().has_value() && lease.route()->route_id() != h1->route_id());
+}
+
+// --- R4 -------------------------------------------------------------------------------------------
+
+TEST(lease_reopens_after_the_handle_ended) {
+    Fixture f;
+    RouteLease lease = f.lease("caller-key");
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);  // the route's end, reported
+    auto h2 = lease.route();
+    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 0);  // ended: no renewal first
+    CHECK_EQ(f.rc.establishes.load(), 2);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-2"));
+    // [SPEC RUNTIME l.3074-3082] Not the first key: that one would replay the ended route.
+    CHECK(f.rc.key(1) != f.rc.key(0));
+    CHECK(f.rc.key(1).rfind("sdk-req-", 0) == 0);
+    CHECK_EQ(f.replacements(), 1u);
+    CHECK(f.replacements() == 1u && f.replaced[0].reopened);
+}
+
+TEST(lease_reopens_when_a_late_renewal_is_refused) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    // Past the end, which was not reported: the renewal is refused with NOT_AUTHORISED (RUNTIME l.3094).
+    f.now = kT0 + kValidity + 1;
+    auto h2 = lease.route();
+    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 2);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-2"));
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + kValidity + 1 + kValidity));
+    CHECK(f.replaced.size() == 1u && f.replaced[0].reopened);
+    // A refused open is the use's failure; the next use tries again.
+    f.rc.handle(1).end(LOGOS_ERR_NOT_AUTHORISED);
+    f.rc.establish_code = LOGOS_ERR_NOT_AUTHORISED;
+    auto refused = lease.route();
+    CHECK(!refused.has_value() && refused.error().code == ErrorCode::NotAuthorised);
+    f.rc.establish_code = LOGOS_OK;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.establishes.load(), 4);
+}
+
+// --- R5 -------------------------------------------------------------------------------------------
+
+TEST(lease_keeps_a_replaced_handle_until_its_end) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    // A prepared call open on the first handle.
+    auto call = h1->prepare_raw("m", kEmptyMap, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(call.has_value());
+    f.now = kT0 + kValidity - 1000;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.handle_count(), 2u);
+    f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);  // its session's end
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.handle(0).released.load(), 0);  // the call is open
+    call->release();
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.handle(0).released.load(), 1);
+    // Past `kLeaseRetiredKept` replaced handles that have not ended, the oldest goes.
+    for (std::size_t i = 0; i < kLeaseRetiredKept + 2; ++i) {
+        f.now = f.now.load() + kValidity - 1000;
+        CHECK(lease.route().has_value());
+    }
+    CHECK_EQ(f.rc.handle(1).released.load(), 1);
+    CHECK_EQ(f.rc.handle(2).released.load(), 1);
+    CHECK_EQ(f.rc.handle(3).released.load(), 0);
+}
+
+// --- R6 -------------------------------------------------------------------------------------------
+
+TEST(lease_hook_moves_a_subscription_to_the_new_handle) {
+    Fixture f;
+    std::shared_ptr<RouteLease> self = std::make_shared<RouteLease>();
+    std::shared_ptr<Subscription> sub = std::make_shared<Subscription>();
+    std::vector<std::uint64_t> olds;
+    std::thread::id hook_thread;
+    int renews_in_hook = -1;
+    bool new_handle_in_hook = false;
+    auto l = f.routes.lease(request(), f.options([&](const LeaseReplacement& r) {
+        hook_thread = std::this_thread::get_id();
+        olds.push_back(r.old_route.route_id());
+        // Subscribe on the new handle, then end the old subscription.
+        auto next = r.new_route.subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+        CHECK(next.has_value());
+        (void)sub->unsubscribe();
+        *sub = std::move(*next);
+        // Inside the hook the lease hands out the new handle and renews nothing, though the deadline is past the
+        // route's end. (Once: a hook that renewed would replace the handle again, and run again, for ever.)
+        if (olds.size() == 1) {
+            const int before = f.rc.renews.load();
+            auto in = self->route(kValidity * 10);
+            new_handle_in_hook = in.has_value() && in->route_id() == r.new_route.route_id();
+            renews_in_hook = f.rc.renews.load() - before;
+        }
+    }));
+    CHECK(l.has_value());
+    *self = *l;
+    auto h1 = l->route();
+    CHECK(h1.has_value());
+    auto first = h1->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(first.has_value());
+    *sub = std::move(*first);
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    // A listener's renewal: `renew_if_due`.
+    f.now = kT0 + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK(hook_thread == std::this_thread::get_id());
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+    CHECK(new_handle_in_hook);
+    CHECK_EQ(renews_in_hook, 0);
+    // One hook per replacement, in their order.
+    f.now = f.now.load() + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    CHECK_EQ(olds.size(), 2u);
+    CHECK(olds.size() == 2u && olds[0] == h1->route_id());
+    CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
+    (void)sub->unsubscribe();
+    self.reset();
+}
+
+// --- R7 -------------------------------------------------------------------------------------------
+
+TEST(lease_retries_once_on_another_handle_only_when_safe) {
+    struct Case {
+        logos_error_code_t code;
+        int attempts;
+    };
+    for (const Case c : {Case{LOGOS_ERR_NOT_AUTHORISED, 2}, Case{LOGOS_ERR_NOT_READY, 2}, Case{LOGOS_ERR_TRANSPORT, 1},
+                         Case{LOGOS_ERR_TIMEOUT, 1}, Case{LOGOS_ERR_MODULE, 1}, Case{LOGOS_ERR_CANCELLED, 1}}) {
+        Fixture f;
+        RouteLease lease = f.lease();
+        auto h1 = lease.route();
+        CHECK(h1.has_value());
+        f.rc.handle(0).code = c.code;
+        int attempts = 0;
+        std::vector<std::uint64_t> on;
+        auto r = lease.call([&](const Route& route) {
+            ++attempts;
+            on.push_back(route.route_id());
+            return route.call_raw("m", kEmptyMap);
+        });
+        CHECK_EQ(attempts, c.attempts);
+        if (c.attempts == 2) {
+            CHECK(r.has_value());
+            CHECK(on.size() == 2u && on[0] != on[1]);  // never on the handle that refused
+            CHECK_EQ(f.rc.renews.load(), 1);           // the route was live: renewed
+        } else {
+            CHECK(!r.has_value() && r.error().code == from_c(c.code));
+            CHECK_EQ(f.rc.renews.load(), 0);
+        }
+    }
+}
+
+TEST(lease_retries_no_more_than_once) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    f.rc.handle(0).code = LOGOS_ERR_NOT_AUTHORISED;
+    int attempts = 0;
+    auto r = lease.call([&](const Route& route) {
+        ++attempts;
+        if (f.rc.handle_count() > 1) f.rc.handle(1).code = LOGOS_ERR_NOT_AUTHORISED;
+        return route.call_raw("m", kEmptyMap);
+    });
+    CHECK_EQ(attempts, 2);
+    CHECK(!r.has_value() && r.error().code == ErrorCode::NotAuthorised);
+    // No other handle to be had: the first failure stands.
+    Fixture g;
+    RouteLease other = g.lease();
+    CHECK(other.route().has_value());
+    g.rc.handle(0).code = LOGOS_ERR_NOT_READY;
+    g.rc.renew_code = LOGOS_ERR_NOT_READY;
+    attempts = 0;
+    auto s = other.call([&](const Route& route) {
+        ++attempts;
+        return route.call_raw("m", kEmptyMap);
+    });
+    CHECK_EQ(attempts, 1);
+    CHECK(!s.has_value() && s.error().code == ErrorCode::NotReady);
+}
+
+// --- R8: a confined module's thread -------------------------------------------------------------------
+
+struct Confined {
+    std::atomic<std::uint64_t> now{kT0};
+    MockRc rc;
+    std::shared_ptr<detail::InstanceCore> core;
+    std::unique_ptr<RouteSet> routes;
+
+    Confined() {
+        rc.clock = &now;
+        logos_module_init_input_t in{};
+        in.runtime_control = &rc.binding;
+        core = std::make_shared<detail::InstanceCore>(in, true);
+        CHECK(core->start_confined());
+        routes = std::make_unique<RouteSet>(RouteSet::create(Services(core.get())));
+    }
+    ~Confined() {
+        routes.reset();
+        core->release_set->sweep_all();
+        if (core->module_thread) core->module_thread->close();
+        core->service_thread.close();
+        core->release_set->sweep_all();
+    }
+    template <class F>
+    void on_module_thread(F&& f) {
+        CHECK(core->module_thread->call_sync(std::forward<F>(f)));
+    }
+    bool is_module_thread() const { return core->module_thread->runs_on_this_thread(); }
+};
+
+TEST(lease_on_a_confined_thread_renews_in_the_background) {
+    Confined c;
+    std::atomic<int> hooks{0};
+    std::atomic<int> hooks_off_thread{0};
+    LeaseOptions o;
+    o.clock = [&] { return c.now.load(); };
+    o.on_replaced = [&](const LeaseReplacement&) {
+        hooks.fetch_add(1);
+        if (!c.is_module_thread()) hooks_off_thread.fetch_add(1);
+    };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    // The first open, from a thread that may block.
+    auto h1 = lease->route();
+    CHECK(h1.has_value());
+    c.now = kT0 + kValidity - 2000;  // due, with 2 s left
+    std::optional<Result<Route>> plain, tight;
+    std::atomic<int> answered{0};
+    Result<Route> waited = unexpected(Failure(ErrorCode::Module));
+    std::atomic<bool> answered_on_thread{false};
+    c.on_module_thread([&] {
+        plain = lease->route(1000);   // fits: the current handle, the renewal started
+        tight = lease->route(3000);   // does not: NOT_READY, nothing dispatched
+        lease->route_async(3000, [&](Result<Route> r) {
+            waited = std::move(r);
+            answered_on_thread = c.is_module_thread();
+            answered.fetch_add(1);
+        });
+    });
+    CHECK(plain.has_value() && plain->has_value() && (*plain)->route_id() == h1->route_id());
+    CHECK(tight.has_value() && !tight->has_value() && tight->error().code == ErrorCode::NotReady);
+    CHECK_EQ(answered.load(), 0);
+    CHECK_EQ(c.rc.prepared_count(), 1u);  // one renewal for all three
+    CHECK_EQ(c.rc.renews.load(), 0);
+    std::thread([&] { c.rc.complete(0); }).join();  // the answer, on a thread of the Runtime's
+    CHECK(eventually([&] { return answered.load() == 1; }));
+    CHECK(waited.has_value() && waited->route_id() != h1->route_id());
+    CHECK(answered_on_thread.load());
+    CHECK_EQ(hooks.load(), 1);
+    CHECK_EQ(hooks_off_thread.load(), 0);
+    CHECK_EQ(c.rc.renews.load(), 1);
+    // A route that ended: the open runs in the background too; a renewal refused with NOT_AUTHORISED opens one.
+    c.now = kT0 + 3 * kValidity;
+    std::optional<Result<Route>> during;
+    c.on_module_thread([&] { during = lease->route(); });
+    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
+    CHECK_EQ(c.rc.prepared_count(), 2u);
+    std::thread([&] { c.rc.complete(1); }).join();  // renew_route: NOT_AUTHORISED
+    CHECK(eventually([&] { return c.rc.prepared_count() == 3u; }));
+    std::thread([&] { c.rc.complete(2); }).join();  // establish_route
+    CHECK(eventually([&] { return hooks.load() == 2; }));
+    CHECK_EQ(c.rc.establishes.load(), 2);
+    std::optional<Result<Route>> after;
+    c.on_module_thread([&] { after = lease->route(); });
+    CHECK(after.has_value() && after->has_value());
+    CHECK_EQ(lease->runtime_route_id(), std::string("route-2"));
+    c.on_module_thread([&] { lease->close(); });  // on the module thread: no blocking close_route
+    CHECK_EQ(c.rc.closes.load(), 0);
+}
+
+// --- R9, and the lease's end ---------------------------------------------------------------------------
+
+TEST(lease_typed_client_follows_the_lease) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client(lease);
+    CHECK(static_cast<bool>(client));
+    CHECK(!client.route());
+    CHECK((client.call_typed<Detail, Detail>("m", Detail{}).has_value()));
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    // Past the route's end the client's next call re-opens.
+    f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
+    CHECK((client.call_typed<Detail, Detail>("m", Detail{}).has_value()));
+    CHECK_EQ(f.rc.establishes.load(), 2);
+    // A refused preparation is retried on another handle, which gets the callback.
+    f.rc.handle(1).code = LOGOS_ERR_NOT_AUTHORISED;
+    int done = 0;
+    auto prep = client.prepare_typed<Detail, Detail>("m", Detail{}, std::nullopt, [&](Result<Detail>) { ++done; });
+    CHECK(prep.has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.handle(2).prepared.size(), 1u);
+    prep->release();
+}
+
+TEST(lease_closes_with_its_route_set) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    RouteLease other = f.lease();
+    // `close` releases the handles and closes the route at the Runtime; nothing opens again.
+    CHECK(other.route().has_value());
+    CHECK_EQ(f.rc.handle_count(), 1u);
+    other.close();
+    CHECK_EQ(f.rc.closes.load(), 1);
+    CHECK_EQ(f.rc.handle(0).released.load(), 1);
+    auto after = other.route();
+    CHECK(!after.has_value() && after.error().code == ErrorCode::NotReady);
+    CHECK(!other.renew_if_due().has_value());
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    // The route set's close closes its leases.
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.establishes.load(), 2);
+    f.routes.close();
+    CHECK_EQ(f.rc.handle(1).released.load(), 1);
+    auto r = lease.route();
+    CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
+    CHECK_EQ(f.rc.establishes.load(), 2);
+}
+
+}  // namespace

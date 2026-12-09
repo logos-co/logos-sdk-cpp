@@ -4,8 +4,9 @@
 # Describes `watch_module.cddl`, renders `watch_module` provider bindings AND `meter_module_client.hpp`
 # via `logos-cpp-gen`, builds `libwatch_module.{so,dylib}` with full runtime hygiene checks
 # (exact `.map`/`.exp` exports, zero `STB_GNU_UNIQUE`, zero shared C++ runtime `NEEDED`, zero
-# `STATIC_TLS`), and runs `lcn-conform consumer --delivery-bound` (all 5 `standin` end-report orders
-# + G339 1024-event delivery bound) plus cross-compiler consumer->provider conformance!
+# `STATIC_TLS`), and runs `lcn-conform consumer --delivery-bound --lease` (all 5 `standin` end-report
+# orders + G339 1024-event delivery bound + the route lease, logos-sdk-common docs/ROUTE-LEASE.md) plus
+# cross-compiler consumer->provider conformance!
 {
   pkgs,
   common,
@@ -120,12 +121,12 @@ let
         report=$out/report.txt
         {
           echo "=== C5 consumer conformance suite (${name}) ==="
-          echo "--- lcn-conform consumer: watch_module -> meter_module (all 5 orders + G339 1024 bound) ---"
+          echo "--- lcn-conform consumer: watch_module -> meter_module (all 5 orders + G339 1024 bound + lease) ---"
           lcn-conform consumer ${watchMod}/lib/libwatch_module.${ext} \
             --module:watch_module \
             --provider:${meterMod}/lib/libmeter_module.${ext} \
             --provider-module:meter_module \
-            --delivery-bound | tee out_consumer.txt
+            --delivery-bound --lease | tee out_consumer.txt
 
           grep -q '^\[PASS\] consumer' out_consumer.txt || {
             echo "FAIL: watch_module did not PASS consumer" >&2
@@ -133,6 +134,13 @@ let
           }
           grep -q '^\[PASS\] delivery_bound' out_consumer.txt || {
             echo "FAIL: watch_module did not PASS delivery_bound" >&2
+            exit 1
+          }
+
+          # [ROUTE-LEASE R10] Four cases under each of the 5 orders, and `retry` under `endWithin`.
+          leases=$(grep -c '^\[PASS\] lease\[' out_consumer.txt || true)
+          test "$leases" -eq 21 || {
+            echo "FAIL: watch_module passed $leases lease rows, not 21" >&2
             exit 1
           }
 
