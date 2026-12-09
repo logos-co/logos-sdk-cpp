@@ -43,6 +43,7 @@
 #endif
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
@@ -3844,23 +3845,31 @@ TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
     }
 }
 
-TEST(c5_fresh_request_key_has_process_nonce_and_is_unique) {
+TEST(c5_fresh_request_key_is_128_random_bits) {
+    // [DECISIONS G339] Every supported host has a system random source.
+    std::array<std::uint8_t, 16> b{};
+    CHECK(logos::sdk::RouteSet::system_random(b));
     const std::string k1 = logos::sdk::RouteSet::fresh_request_key();
     const std::string k2 = logos::sdk::RouteSet::fresh_request_key();
     CHECK(k1 != k2);
-    CHECK(k1.size() >= 1 && k1.size() <= 128);
-    CHECK(k2.size() >= 1 && k2.size() <= 128);
-    // Format: "sdk-req-<32 lowercase hex chars>-<seq>"
+    // Format: "sdk-req-<32 lowercase hex chars>", well within request_key's 1..128 bytes.
     constexpr std::string_view kHdr = "sdk-req-";
-    CHECK(k1.starts_with(kHdr));
-    CHECK(k2.starts_with(kHdr));
-    CHECK(k1.size() > kHdr.size() + 33);
-    CHECK_EQ(k1[kHdr.size() + 32], '-');
-    CHECK_EQ(k1.substr(0, kHdr.size() + 33), k2.substr(0, kHdr.size() + 33));
-    for (std::size_t idx = 0; idx < 32; ++idx) {
-        const char ch = k1[kHdr.size() + idx];
-        CHECK((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+    for (const std::string& k : {k1, k2}) {
+        CHECK_EQ(k.size(), kHdr.size() + 32);
+        CHECK(k.starts_with(kHdr));
+        for (std::size_t idx = kHdr.size(); idx < k.size(); ++idx) {
+            const char ch = k[idx];
+            CHECK((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+        }
     }
+    // Random per key, not a shared prefix and a counter.
+    CHECK(k1.substr(0, kHdr.size() + 16) != k2.substr(0, kHdr.size() + 16));
+    std::unordered_set<std::string> seen;
+    for (int i = 0; i < 1000; ++i) CHECK(seen.insert(logos::sdk::RouteSet::fresh_request_key()).second);
+    std::array<std::uint8_t, 16> z{};
+    z[0] = 0xab;
+    z[15] = 0x01;
+    CHECK_EQ(logos::sdk::RouteSet::request_key_text(z), std::string("sdk-req-ab000000000000000000000000000001"));
 }
 
 }  // namespace

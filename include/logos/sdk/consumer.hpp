@@ -67,6 +67,13 @@
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__OpenBSD__)
+#include <stdlib.h>  // arc4random_buf
+#elif defined(__linux__)
+#include <unistd.h>  // getentropy (glibc 2.25, musl)
+#endif
+
 LOGOS_SDK_BEGIN
 
 // [G339] Default bounded pending-event queue capacity per subscription.
@@ -2328,38 +2335,66 @@ public:
         return rec;
     }
 
+    // [DECISIONS G339] A fresh `request_key` (R l.3072): 128 random bits from the operating system,
+    // as hex, as the Nim kit's `freshKey`. A module that restarts in a new process is the same
+    // authenticated consumer, so a key its old process used would replay that process's retained,
+    // closed route (R l.3072-3082). Without system randomness (a sandbox that refuses the call): a
+    // counter and the wall clock, unique within this process and, unless the clock goes back,
+    // across its restarts.
     static std::string fresh_request_key() {
-        static const std::string kPrefix = []() {
-            auto now_sys = static_cast<std::uint64_t>(
-                std::chrono::system_clock::now().time_since_epoch().count());
-            auto now_steady = static_cast<std::uint64_t>(
-                std::chrono::steady_clock::now().time_since_epoch().count());
-            int stack_anchor = 0;
-            std::uint64_t hi = now_sys ^ (reinterpret_cast<std::uintptr_t>(&stack_anchor) * 0x9e3779b97f4a7c15ull);
-            std::uint64_t lo = now_steady ^ (now_sys >> 17);
-#if LOGOS_SDK_EXCEPTIONS
-            try {
-                std::random_device rd;
-                hi ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
-                lo ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
-            } catch (...) {
-                // Fall back to clock + ASLR entropy if random_device is unavailable in a sandbox.
+        std::array<std::uint8_t, 16> b{};
+        if (!system_random(b)) {
+            static std::atomic<std::uint64_t> seq{0};
+            const std::uint64_t n = seq.fetch_add(1, std::memory_order_relaxed) + 1;
+            const auto t = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count());
+            for (int i = 0; i < 8; ++i) {
+                b[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(n >> (8 * i));
+                b[static_cast<std::size_t>(8 + i)] = static_cast<std::uint8_t>(t >> (8 * i));
             }
-#else
+        }
+        return request_key_text(b);
+    }
+
+    // `sdk-req-` and the 16 bytes as lower-case hex.
+    static std::string request_key_text(const std::array<std::uint8_t, 16>& b) {
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string out = "sdk-req-";
+        out.reserve(8 + 32);
+        for (std::uint8_t x : b) {
+            out.push_back(kHex[x >> 4]);
+            out.push_back(kHex[x & 0xf]);
+        }
+        return out;
+    }
+
+    // Fills `b` from the operating system's random source: `arc4random_buf` (cannot fail) on Apple,
+    // Android and the BSDs, `getentropy` on Linux; `false` when there is none or the call is refused.
+    static bool system_random(std::array<std::uint8_t, 16>& b) noexcept {
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__OpenBSD__)
+        ::arc4random_buf(b.data(), b.size());
+        return true;
+#elif defined(__linux__)
+        return ::getentropy(b.data(), b.size()) == 0;
+#elif defined(_WIN32) && LOGOS_SDK_EXCEPTIONS
+        // [IMPL] No Windows build of this SDK is tested; its `std::random_device` is the system's.
+        try {
             std::random_device rd;
-            hi ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
-            lo ^= (static_cast<std::uint64_t>(rd()) << 32) ^ static_cast<std::uint64_t>(rd());
+            for (std::size_t i = 0; i < b.size(); i += 4) {
+                const auto v = static_cast<std::uint32_t>(rd());
+                for (std::size_t j = 0; j < 4; ++j) b[i + j] = static_cast<std::uint8_t>(v >> (8 * j));
+            }
+            return true;
+        } catch (...) {
+            return false;
+        }
+#else
+        (void)b;
+        return false;
 #endif
-            static constexpr char kHex[] = "0123456789abcdef";
-            std::string out = "sdk-req-";
-            out.reserve(8 + 32 + 1);
-            for (int shift = 60; shift >= 0; shift -= 4) out.push_back(kHex[(hi >> shift) & 0xf]);
-            for (int shift = 60; shift >= 0; shift -= 4) out.push_back(kHex[(lo >> shift) & 0xf]);
-            out.push_back('-');
-            return out;
-        }();
-        static std::atomic<std::uint64_t> seq{0};
-        return kPrefix + std::to_string(seq.fetch_add(1, std::memory_order_relaxed) + 1);
     }
 
     Result<RouteState> close_route(std::string_view route_id,
