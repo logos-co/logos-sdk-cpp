@@ -252,6 +252,8 @@ in
         schemaCorpus
         schemaVerdict
         schemaVerdicts
+        schemaResponseRef
+        schemaResponses
         ;
       inherit
         headers
@@ -272,7 +274,7 @@ in
     // c6.checks
     // mobile.checks
     // {
-      inherit (c2) cppGen described goldens;
+      inherit (c2) cppGen described goldens schemaResponses;
     };
   inherit (mobile) apps;
   devShell = pkgs.mkShell {

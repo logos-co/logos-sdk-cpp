@@ -39,7 +39,10 @@ Everything is built through Nix (`flake.nix`).
 C headers `describe` writes) and, for a module binding, the export lists (`<stem>.map`, `<stem>.exp`)
 and `<stem>_module.cpp`, which defines every listed symbol over the author's class. `--confined` and
 `--async-api` choose the mode and the deferred provider API; `client` (or `--client`) writes
-`<stem>_client.hpp`, the typed consumer of a module. It formats the description and derives nothing.
+`<stem>_client.hpp`, the typed consumer of a module. It formats the description and derives nothing,
+except the schema response a client's routes carry: it encodes it from the description's documents as
+logos-sdk-common's `schemaResponse` does, and the `schemaResponses` check compares the two for every
+description (`logos-cpp-gen schema` prints it).
 Its own reader is its render of the format's description (`gen/`).
 
 `docs/MODULE-KIT.md` is the guide for module authors. `template/` is a module to start from, built with

@@ -40,6 +40,12 @@ This guide explains how to author, build, test, and package Logos native modules
      `_MODULE_async_api`).
    - `<stem>.map` (GNU linker version script) and `<stem>.exp` (macOS exported symbols list).
    - `<stem>_client.hpp` (when `--client` or `logos-cpp-gen client` is used): `::logos::client::<Module>Client`.
+     When the description has a primary contract, the class also carries its `contract_root` and the
+     `schema_response` a route that selects it needs, and `route_request()` fills a `RouteRequest` with both:
+     ```cpp
+     auto opened = routes.open_route(::logos::client::MeterModuleClient::route_request());
+     ```
+     Do not hand-type a root or build the schema response yourself.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 

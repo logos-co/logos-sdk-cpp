@@ -215,9 +215,66 @@ let
       $out/verdicts.txt > $out/summary.txt
     cat $out/summary.txt
   '';
+
+  # [SPEC INTERFACE §5.1] The schema response of each description's primary contract, as
+  # logos-sdk-common's `schemaResponse` makes it: the reference for `logos-cpp-gen schema` and the
+  # constants `<stem>_client.hpp` carries (tools/logos-cpp-gen/schema.hpp). Compiled inside
+  # `lcn-common`'s derivation, as the schema verdicts are.
+  schemaResponseRef = lcnCommon.overrideAttrs (old: {
+    pname = "c5-schema-response";
+    postUnpack = (old.postUnpack or "") + ''
+      cp ${../tests/nim/c5_schema_response.nim} $sourceRoot/c5_schema_response.nim
+    '';
+    buildPhase = ''
+      runHook preBuild
+      nim c -d:release --outdir:build/bin c5_schema_response.nim
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm755 build/bin/c5_schema_response $out/bin/c5-schema-response
+    '';
+    meta = (old.meta or { }) // {
+      mainProgram = "c5-schema-response";
+    };
+  });
+  # Every description: the renderer's bytes equal common's, and a program built on the rendered
+  # client header prints the same root and bytes.
+  schemaResponses = pkgs.runCommandCC "c5-schema-responses" { nativeBuildInputs = [ cppGen ]; } ''
+    mkdir -p $out
+    fail=0
+    for d in ${descriptions}/*.lcnbd; do
+      f=$(basename $d .lcnbd)
+      want=$(${schemaResponseRef}/bin/c5-schema-response $d)
+      got=$(logos-cpp-gen schema $d)
+      if [ "$want" = - ]; then
+        [ "$got" = - ] || { echo "$f: the renderer has a schema response, common has none" >&2; fail=1; }
+        echo "$f: no primary contract" >> $out/responses.txt
+        continue
+      fi
+      if [ "$got" != "''${want#* }" ]; then
+        echo "$f: logos-cpp-gen schema differs from common's schemaResponse" >&2; fail=1; continue
+      fi
+      rm -rf c
+      mkdir c
+      logos-cpp-gen client $d --out:c
+      h=$(cd c && ls *_client.hpp)
+      cls=$(sed -n 's/^class \([A-Za-z0-9_]*\) {$/\1/p' c/$h)
+      printf '#include "%s"\n#include <cstdio>\nint main() {\n    for (auto x : logos::client::%s::contract_root) std::printf("%%02x", x);\n    std::printf(" ");\n    for (auto x : logos::client::%s::schema_response) std::printf("%%02x", x);\n    std::printf("\\n");\n}\n' "$h" "$cls" "$cls" > c/main.cpp
+      c++ ${toolflags} -pthread -I${src}/include -I${headers}/include -I${described}/include \
+        -I${readerHeaders}/include -I${rendered} -I${renderedExtra} -Ic -o c/main c/main.cpp
+      if [ "$(./c/main)" != "$want" ]; then
+        echo "$f: $h carries another root or schema response than common's" >&2; fail=1; continue
+      fi
+      echo "$f: $(( ''${#got} / 2 )) bytes" >> $out/responses.txt
+    done
+    cat $out/responses.txt
+    [ $fail = 0 ] || exit 1
+  '';
 in
 {
   inherit
+    schemaResponseRef
+    schemaResponses
     descriptions
     readerHeaders
     cppGen

@@ -10,6 +10,9 @@
 //   logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR
 //       writes the sources the description carries and `describe.args`, the `lcn-gen describe`
 //       arguments that describe them again (as `lcn-gen describe --check` accepts them)
+//   logos-cpp-gen schema DESCRIPTION.lcnbd
+//       prints, in hex, the `logos.schema_response` of a route that selects the primary contract: the
+//       bytes `<stem>_client.hpp` carries (schema.hpp); `-` for a description with no such contract
 //
 // A description of another format version is refused, naming both versions (G601).
 #include "read.hpp"
@@ -29,7 +32,8 @@ int usage() {
     std::cerr << "usage: logos-cpp-gen render DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api] [--client]\n"
                  "       logos-cpp-gen client DESCRIPTION.lcnbd --out:DIR\n"
                  "       logos-cpp-gen stubs DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api]\n"
-                 "       logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR\n";
+                 "       logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR\n"
+                 "       logos-cpp-gen schema DESCRIPTION.lcnbd\n";
     return 2;
 }
 
@@ -107,6 +111,16 @@ void sources(const lcg::Description& d, const std::string& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "schema") {
+        try {
+            const lcg::Description d = lcg::read(read_file(argv[2]));
+            std::cout << (lcg::has_routable_primary(d) ? lcg::hex(lcg::schema_response(d)) : std::string("-")) << "\n";
+        } catch (const std::exception& e) {
+            std::cerr << "logos-cpp-gen: " << argv[2] << ": " << e.what() << "\n";
+            return 1;
+        }
+        return 0;
+    }
     if (argc < 4) return usage();
     const std::string command = argv[1], input = argv[2];
     std::string out;

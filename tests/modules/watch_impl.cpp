@@ -147,20 +147,16 @@ struct RouteEntry {
 
 class WatchModule final : public WatchModuleBase {
 public:
-    WatchModule(RouteSet set, std::array<std::uint8_t, 32> root, std::vector<std::uint8_t> schema, bool all,
-                std::string state_dir)
+    WatchModule(RouteSet set, bool all, std::string state_dir)
         : set_(std::move(set)),
-          root_(root),
-          schema_(std::move(schema)),
           all_(all),
           state_dir_(std::move(state_dir)),
           counters_(std::make_shared<Counters>()) {}
 
     Result<std::pair<std::uint64_t, std::string>> open_routes() {
-        RouteRequest req;
-        req.cardinality = all_ ? RouteCardinality::AllRuntimeVisible : RouteCardinality::Single;
-        req.contract_root = root_;
-        req.schema_cbor = schema_;
+        // The generated client's root and schema response (init checked them against the stand-in's).
+        RouteRequest req = MeterModuleClient::route_request(all_ ? RouteCardinality::AllRuntimeVisible
+                                                                  : RouteCardinality::Single);
 
         auto counters = counters_;
         auto opened = set_.open_route(req, [counters](ErrorCode ec) {
@@ -444,8 +440,6 @@ private:
     }
 
     RouteSet set_;
-    std::array<std::uint8_t, 32> root_{};
-    std::vector<std::uint8_t> schema_;
     bool all_ = false;
     std::string state_dir_;
     std::shared_ptr<Counters> counters_;
@@ -508,8 +502,16 @@ namespace module LOGOS_SDK_HIDDEN {
             ::logos::sdk::Failure(::logos::sdk::ErrorCode::InvalidParams, "watch.cmd: non-empty schema"));
     }
 
-    std::array<std::uint8_t, 32> root{};
-    std::copy_n(root_vec->begin(), 32u, root.begin());
+    // [SPEC INTERFACE §5.1] The stand-in computes the root and schema response from its provider's
+    // accepted surface (common's `schemaResponse`); the generated client must carry the same bytes.
+    if (!std::equal(root_vec->begin(), root_vec->end(), MeterModuleClient::contract_root.begin(),
+                    MeterModuleClient::contract_root.end()) ||
+        !std::equal(schema->begin(), schema->end(), MeterModuleClient::schema_response.begin(),
+                    MeterModuleClient::schema_response.end())) {
+        return ::logos::sdk::unexpected(::logos::sdk::Failure(
+            ::logos::sdk::ErrorCode::InvalidParams,
+            "watch.cmd: the stand-in's root or schema response is not meter_module_client.hpp's"));
+    }
 
     bool all = false;
     bool noopen = false;
@@ -524,7 +526,7 @@ namespace module LOGOS_SDK_HIDDEN {
             ::logos::sdk::Failure(::logos::sdk::ErrorCode::Module, "Runtime Control binding unavailable"));
     }
 
-    auto mod = std::make_unique<WatchModule>(std::move(set), root, std::move(*schema), all, state_dir);
+    auto mod = std::make_unique<WatchModule>(std::move(set), all, state_dir);
     if (!noopen) {
         auto opened = mod->open_routes();
         if (!opened) {

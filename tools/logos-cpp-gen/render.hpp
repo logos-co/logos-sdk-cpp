@@ -32,6 +32,7 @@
 #define LOGOS_CPP_GEN_RENDER_HPP
 
 #include "model.hpp"
+#include "schema.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -114,6 +115,17 @@ inline std::string bytes_init(const Bytes& b) {
         char buf[8];
         std::snprintf(buf, sizeof buf, "0x%02x", b[i]);
         s += buf;
+    }
+    return s + "}";
+}
+
+// As `bytes_init`, sixteen bytes to a line, each line indented by `indent`.
+inline std::string bytes_block(const Bytes& b, const std::string& indent) {
+    std::string s = "{";
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "0x%02x", b[i]);
+        s += (i % 16 == 0 ? "\n" + indent : std::string(" ")) + buf + (i + 1 < b.size() ? "," : "");
     }
     return s + "}";
 }
@@ -1222,9 +1234,30 @@ private:
                         "#ifndef " + guard + "\n#define " + guard + "\n\n";
         b += "#include \"" + types_header + "\"\n";
         b += "#include <logos/sdk/consumer.hpp>\n\n";
-        b += "#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <utility>\n\n";
+        b += "#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <utility>\n\n";
         b += "namespace logos {\nnamespace client LOGOS_SDK_HIDDEN {\n\n";
         b += "class " + cls + " {\npublic:\n";
+        // [SPEC INTERFACE §5.1] What a route that selects the primary contract carries, so that a consumer
+        // neither hand-types the root nor builds the schema response itself. A binding with no primary
+        // contract is reached through its interfaces' own clients.
+        if (has_routable_primary(d_)) {
+            const Document& primary = primary_document(d_);
+            const Bytes response = schema_response(d_);
+            b += "    // [SPEC INTERFACE §5.1] The primary contract's root and the `logos.schema_response` that a route\n"
+                 "    // selecting it carries (RUNTIME `materialize_route`), as logos-sdk-common's `schemaResponse`\n"
+                 "    // encodes them from this description.\n";
+            b += "    static constexpr std::array<std::uint8_t, 32> contract_root = " + bytes_init(primary.root) + ";\n";
+            b += "    static constexpr std::array<std::uint8_t, " + std::to_string(response.size()) +
+                 "> schema_response = " + bytes_block(response, "        ") + ";\n\n";
+            b += "    // A request for routes to this contract; `RouteSet::open_route` makes its request key.\n";
+            b += "    static ::logos::sdk::RouteRequest route_request(\n"
+                 "        ::logos::sdk::RouteCardinality cardinality = ::logos::sdk::RouteCardinality::Single) {\n"
+                 "        ::logos::sdk::RouteRequest r;\n"
+                 "        r.cardinality = cardinality;\n"
+                 "        r.contract_root = contract_root;\n"
+                 "        r.schema_cbor.assign(schema_response.begin(), schema_response.end());\n"
+                 "        return r;\n    }\n\n";
+        }
         b += "    " + cls + "() noexcept = default;\n";
         b += "    explicit " + cls + "(::logos::sdk::Route route) noexcept : route_(std::move(route)) {}\n\n";
         b += "    const ::logos::sdk::Route& route() const noexcept { return route_; }\n";
