@@ -51,6 +51,9 @@
 
 namespace {
 
+// A schema response to materialize with: the SDK refuses an empty one, and the mocks read none.
+const std::uint8_t kAnySchema[1] = {0xa0};
+
 using namespace logos::sdk;
 
 // --- Mock Async Call & Route Harness -------------------------------------------------------------
@@ -1664,7 +1667,7 @@ struct RcConsumer {
     MockRouteState rstate;
     MockRc rc{rstate};
     std::shared_ptr<RouteSet> routes = std::make_shared<RouteSet>(RouteSet::from_raw(&rc.binding, set, &svc, &svc));
-    Result<Route> route = routes->materialize("r", std::array<std::uint8_t, 32>{}, {});
+    Result<Route> route = routes->materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema);
 
     // Completes `call` on a thread of the Runtime's, and waits for its release. It must not come from there.
     void complete(MockAsyncCallState& call) {
@@ -1681,6 +1684,15 @@ struct RcConsumer {
 };
 
 const std::uint8_t kEmptyMap[1] = {0xa0};
+
+// [Nim kit routes.nim, Rust consumer.rs: parity] An empty schema is refused before the binding is asked.
+TEST(c5_materialize_refuses_an_empty_schema) {
+    RcConsumer c;
+    CHECK(c.route.has_value());
+    auto none = c.routes->materialize("r2", std::array<std::uint8_t, 32>{}, {});
+    CHECK(!none.has_value() && none.error().code == ErrorCode::InvalidParams);
+    CHECK(!none.has_value() && none.error().message.value_or("") == "an empty schema");
+}
 
 // [SPEC INTERFACE l.2043] A call is not released from its own completion callback, whatever asks for it
 // there: its route's release, its route set's, or the callback itself when it holds the last of them.
@@ -2693,7 +2705,7 @@ struct InstanceWithRoute {
     explicit InstanceWithRoute(bool confined) : c(confined) {
         c.rc = rc.binding;
         routes = RouteSet::create(Services(c.core.get()));
-        route = routes.materialize("r", std::array<std::uint8_t, 32>{}, {});
+        route = routes.materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema);
     }
     // The route's release, its route set's, and destroy's sweep.
     void close_by(int kind) {
@@ -3004,7 +3016,7 @@ void check_owned_frames() {
             MockRouteState rstate;
             MockRc rc{rstate};
             auto routes = RouteSet::from_raw(&rc.binding, set, &svc, &ex);
-            auto route = routes.materialize("r", std::array<std::uint8_t, 32>{}, {});
+            auto route = routes.materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema);
             CHECK(route.has_value());
             rstate.cancels_at_release = rc.calls.cancels_at_release = cancels;
             {
@@ -3060,7 +3072,7 @@ struct LastHandles {
 LastHandles last_handles(ConfinedConsumer& c, int which) {
     LastHandles h;
     h.routes = std::make_unique<RouteSet>(RouteSet::create(Services(c.core.get())));
-    auto route = h.routes->materialize("r", std::array<std::uint8_t, 32>{}, {});
+    auto route = h.routes->materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema);
     CHECK(route.has_value());
     auto sub = route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
     CHECK(sub.has_value());
@@ -3096,7 +3108,7 @@ TEST(c5_refused_operation_drops_the_last_handle_after_itself) {
                 std::unique_ptr<Route> other;  // the one that the operation is on, if it is not the last
                 if (op != 1 && !h.route) {
                     rc.route = &second;
-                    auto again = routes->materialize("r2", std::array<std::uint8_t, 32>{}, {});
+                    auto again = routes->materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
                     CHECK(again.has_value());
                     other = std::make_unique<Route>(std::move(*again));
                 }
@@ -3194,7 +3206,9 @@ TEST(c5_route_set_dropped_inside_open_route_still_opens) {
         w.boolean(false);
         w.text("continuations");
         w.array(0);
-        auto opened = routes->open_route(RouteRequest{});
+        RouteRequest req;
+        req.schema_cbor.assign(std::begin(kAnySchema), std::end(kAnySchema));
+        auto opened = routes->open_route(req);
         CHECK(opened.has_value());
         CHECK(opened && opened->routes.size() == 1u && opened->routes.front().route.has_value());
         CHECK_EQ(rc.buffers.load(), 0);
@@ -3375,7 +3389,7 @@ TEST(c5_nested_callback_does_not_wait_for_a_closer_of_the_outer_one) {
         MockRouteState other;
         InstanceWithRoute i(/*confined=*/false);
         i.rc.route = &other;
-        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
         CHECK(i.route.has_value() && second.has_value());
         std::atomic<bool> in{false};
         std::atomic<bool> out{false};
@@ -3463,7 +3477,7 @@ TEST(c5_completion_does_not_wait_for_a_release_that_drops_its_call) {
         MockRouteState other;
         InstanceWithRoute i(confined);
         i.rc.route = &other;
-        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
         CHECK(i.route.has_value() && second.has_value());
         std::atomic<bool> in{false};
         std::atomic<bool> out{false};
@@ -3504,7 +3518,7 @@ TEST(c5_completion_does_not_wait_for_a_handler_that_drops_its_call) {
         MockRouteState other;
         InstanceWithRoute i(/*confined=*/false);
         i.rc.route = &other;
-        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
         CHECK(i.route.has_value() && second.has_value());
         std::optional<Subscription> sub;
         std::atomic<bool> in{false};
@@ -3570,7 +3584,7 @@ struct RunsElsewhere {
 
     explicit RunsElsewhere(InstanceWithRoute& instance) : i(instance) {
         i.rc.route = &other;
-        route = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        route = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
         CHECK(route.has_value());
     }
     void prepare(bool runtime_control, CompletionCallback done) {
@@ -3788,9 +3802,9 @@ TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
         MockRouteState held_by_other;
         MockRouteState many;
         i.rc.route = &held_by_callback;
-        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, {});
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
         i.rc.route = &held_by_other;
-        auto third = i.routes.materialize("r3", std::array<std::uint8_t, 32>{}, {});
+        auto third = i.routes.materialize("r3", std::array<std::uint8_t, 32>{}, kAnySchema);
         i.rc.route = &many;
         CHECK(i.route.has_value() && second.has_value() && third.has_value());
         Gate service;
@@ -3821,7 +3835,7 @@ TEST(c5_closer_waits_for_a_callback_that_a_third_close_took) {
             secret_scan::on_new(
                 kRoutes * sizeof(Route), [](void* gate) { static_cast<Gate*>(gate)->pass(); }, &grows);
             for (std::size_t n = 0; n < kRoutes && !grows.in.load(); ++n) {
-                if (!i.routes.materialize("r", std::array<std::uint8_t, 32>{}, {})) std::abort();
+                if (!i.routes.materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema)) std::abort();
             }
             i.routes.close();
         });

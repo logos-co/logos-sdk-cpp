@@ -79,6 +79,9 @@ struct Codec<Flat> {
 
 namespace {
 
+// A schema response to materialize with: the SDK refuses an empty one.
+const std::uint8_t kAnySchema[1] = {0xa0};
+
 using namespace logos::sdk;
 using namespace std::chrono_literals;
 
@@ -753,7 +756,7 @@ Task<Result<Reason>> lane_releases(Base&, Invocation inv, Reason r) {
         g_shared->lane, std::move(inv), "lane_releases",
         [r, f = std::move(finishes)](Invocation& view) -> Result<Reason> {
             RouteSet set = RouteSet::create(view.services());
-            if (auto route = set.materialize("r", std::array<std::uint8_t, 32>{}, {})) route->release();
+            if (auto route = set.materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema)) route->release();
             return r;
         });
 }
@@ -816,7 +819,7 @@ struct Opened {
         const std::uint8_t empty_map[1] = {0xa0};
         auto o = std::make_shared<Opened>();
         o->routes = RouteSet::create(services);
-        o->route = o->routes.materialize("r", std::array<std::uint8_t, 32>{}, {}, [o](ErrorCode) {});
+        o->route = o->routes.materialize("r", std::array<std::uint8_t, 32>{}, kAnySchema, [o](ErrorCode) {});
         if (!o->route) return o;
         o->sub = o->route->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
         o->call = o->route->prepare_raw("m", empty_map, std::nullopt, [o](Result<std::vector<std::uint8_t>>) {});

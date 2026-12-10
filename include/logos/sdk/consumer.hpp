@@ -2356,7 +2356,8 @@ public:
         return AsyncCall<Resp>(std::move(*prepared), std::move(cell));
     }
 
-    // Materializes an already-established route id into a live `Route` handle.
+    // Materializes an already-established route id into a live `Route` handle. An empty schema is refused with
+    // `INVALID_PARAMS` before the binding is asked, as the Nim kit and the Rust SDK refuse it.
     Result<Route> materialize(std::string_view route_id, const std::array<std::uint8_t, 32>& expected_contract_root,
                               std::span<const std::uint8_t> schema_cbor, EndCallback on_end = {},
                               SubEndCallback on_sub_end = {}) const {
@@ -2637,6 +2638,8 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        // [SPEC INTERFACE l.3902] `schema_cbor` holds one schema response, at least one byte.
+        if (schema_cbor.empty()) return unexpected(Failure(ErrorCode::InvalidParams, "an empty schema"));
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         std::string rid(route_id);
         logos_route_handle_t raw{};
