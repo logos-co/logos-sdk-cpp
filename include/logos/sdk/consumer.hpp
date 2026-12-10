@@ -53,6 +53,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -1622,6 +1623,16 @@ inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint
 
 }  // namespace detail
 
+namespace detail {
+// [ROUTE-LEASE R6] A subscription that a lease carries to each new handle (`RouteLease::subscribe`), defined with the
+// lease. The consumer holds one `Subscription` for it throughout.
+struct CarriedSub;
+struct LeaseShared;
+inline logos_subscription_id_t carried_id(const CarriedSub& c) noexcept;
+inline Result<void> carried_unsubscribe(CarriedSub& c) noexcept;
+inline void carried_end(CarriedSub& c) noexcept;
+}  // namespace detail
+
 // --- Subscription (move-only RAII) ---------------------------------------------------------------
 
 class Subscription {
@@ -1636,6 +1647,7 @@ public:
         std::lock_guard<std::mutex> lock(o.mu_);
         shared_ = std::move(o.shared_);
         ended_ = std::move(o.ended_);
+        carried_ = std::move(o.carried_);
     }
     Subscription& operator=(Subscription&& o) noexcept {
         if (this != &o) {
@@ -1643,6 +1655,7 @@ public:
             std::scoped_lock lock(mu_, o.mu_);
             shared_ = std::move(o.shared_);
             ended_ = std::move(o.ended_);
+            carried_ = std::move(o.carried_);
         }
         return *this;
     }
@@ -1651,11 +1664,13 @@ public:
     // service thread.
     ~Subscription() { end(); }
 
+    // The binding's identifier; for one a lease carries, its part's on the current handle.
     logos_subscription_id_t id() const noexcept {
+        if (const auto c = held_carried()) return detail::carried_id(*c);
         const auto s = held();
         return s ? s->id() : 0u;
     }
-    explicit operator bool() const noexcept { return held() != nullptr; }
+    explicit operator bool() const noexcept { return held() != nullptr || held_carried() != nullptr; }
 
     // After OK the handler hears nothing more, and this object is empty. A failure changes nothing: the subscription
     // is still the author's, events go on reaching the handler, and the next `unsubscribe` asks the binding again.
@@ -1670,7 +1685,16 @@ public:
     // and the route's release asks the binding again.
     // [SPEC INTERFACE l.1937-1940] An event handler ends its own subscription only: for another one of its
     // route this answers NOT_READY and changes nothing.
+    //
+    // [ROUTE-LEASE R6] One that a lease carries (`RouteLease::subscribe`) ends its part on the current handle as above,
+    // and is carried no more.
     Result<void> unsubscribe() noexcept {
+        if (const auto c = held_carried()) {
+            if (auto res = detail::carried_unsubscribe(*c); !res) return res;
+            std::lock_guard<std::mutex> lock(mu_);
+            carried_.reset();
+            return {};
+        }
         const auto s = held();
         if (!s) {
             wait_ended();
@@ -1696,6 +1720,14 @@ public:
     }
 
 private:
+    friend struct detail::LeaseShared;
+
+    static Subscription carried_by_lease(std::shared_ptr<detail::CarriedSub> c) noexcept {
+        Subscription s;
+        s.carried_ = std::move(c);
+        return s;
+    }
+
     std::shared_ptr<detail::SubShared> held() const noexcept {
         std::lock_guard<std::mutex> lock(mu_);
         return shared_;
@@ -1703,6 +1735,14 @@ private:
     std::shared_ptr<detail::SubShared> take() noexcept {
         std::lock_guard<std::mutex> lock(mu_);
         return std::move(shared_);
+    }
+    std::shared_ptr<detail::CarriedSub> held_carried() const noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return carried_;
+    }
+    std::shared_ptr<detail::CarriedSub> take_carried() noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        return std::move(carried_);
     }
 
     static bool in_handler_of_another(const detail::SubShared& s) noexcept {
@@ -1741,15 +1781,17 @@ private:
     }
 
     void end() noexcept {
+        if (const auto c = take_carried()) return detail::carried_end(*c);
         const auto s = take();
         if (!s) return wait_ended();
         if ((detail::is_on_handle(s->route_id) || in_handler_of_another(*s)) && hand_off(*s)) return;
         release_entry(*s);
     }
 
-    mutable std::mutex mu_;  // for the two below alone, so that two threads may call `unsubscribe`
+    mutable std::mutex mu_;  // for the three below alone, so that two threads may call `unsubscribe`
     std::shared_ptr<detail::SubShared> shared_;
-    std::weak_ptr<detail::SubShared> ended_;  // the one that `unsubscribe` answered OK for
+    std::weak_ptr<detail::SubShared> ended_;      // the one that `unsubscribe` answered OK for
+    std::shared_ptr<detail::CarriedSub> carried_;  // instead of `shared_`: one that a lease carries
 };
 
 // --- Route (copyable handle to one materialized route) -------------------------------------------
@@ -2689,6 +2731,54 @@ namespace detail {
 // The lease whose replacement hook this thread runs (ROUTE-LEASE R6).
 inline thread_local const void* g_in_lease_hook = nullptr;
 
+// [ROUTE-LEASE R6] A subscription made through a lease: its part on the newest handle that took it, and how to make one
+// on another handle. `LeaseShared::carry_one` moves it; the consumer's `Subscription` holds it.
+struct CarriedSub {
+    std::function<Result<Subscription>(const Route&, EndCallback)> make;
+    mutable std::mutex mu;
+    Subscription current;  // the part on the handle `on`
+    std::uint64_t on = 0;  // that handle's SDK identifier
+    bool over = false;     // ended by the consumer, by the SDK or by a refusal, or its lease closed: carried no more
+    EndCallback on_end;    // the consumer's, for the subscription's own end only
+};
+
+inline logos_subscription_id_t carried_id(const CarriedSub& c) noexcept {
+    std::lock_guard<std::mutex> lock(c.mu);
+    return c.current.id();
+}
+
+// Ends the part on the current handle, and the carrying. A refusal changes nothing, as `Subscription::unsubscribe`'s.
+inline Result<void> carried_unsubscribe(CarriedSub& c) noexcept {
+    Subscription part;
+    {
+        std::lock_guard<std::mutex> lock(c.mu);
+        if (!c.current) {
+            c.over = true;
+            return {};
+        }
+        part = std::move(c.current);
+        c.over = true;
+    }
+    auto res = part.unsubscribe();
+    if (!res) {
+        std::lock_guard<std::mutex> lock(c.mu);
+        if (!c.current) {  // nothing was carried meanwhile: as it was
+            c.current = std::move(part);
+            c.over = false;
+        }
+    }
+    return res;
+}
+
+// The consumer's `Subscription` went: its part ends, outside the lock, and nothing carries it.
+inline void carried_end(CarriedSub& c) noexcept {
+    Subscription part;
+    std::lock_guard<std::mutex> lock(c.mu);
+    c.over = true;
+    part = std::move(c.current);
+    // `part` ends after the lock is released: declared before it.
+}
+
 struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     using State = RouteSet::State;
 
@@ -2733,6 +2823,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     bool hooks_running = false;
     std::vector<std::pair<std::optional<std::uint64_t>, LeaseRouteCallback>> waiters;  // R8
     std::optional<PreparedCall> pending;  // R8: the renewal's or the open's Runtime Control call
+    std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
 
     std::uint64_t now() const { return clock ? clock() : system_wall_clock_ms(); }
 
@@ -2916,7 +3007,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 next.emplace(std::move(hooks.front()));
                 hooks.pop_front();
             }
-            if (!on_replaced || instance_failed(core)) continue;
+            if (instance_failed(core)) continue;
+            carry_all(next->new_route);  // before the hook, which then finds them on the new handle
+            if (!on_replaced) continue;
             const void* outer = g_in_lease_hook;
             g_in_lease_hook = this;
             if (!catch_all([&] { on_replaced(*next); })) {
@@ -2924,6 +3017,104 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             }
             g_in_lease_hook = outer;
         }
+    }
+
+    // [ROUTE-LEASE R6] The end callback of a carried subscription's part on the handle `rid`. Only the SDK's own end of
+    // the subscription (MODULE_ERROR: past the delivery bound, an event that does not decode) ends it for the consumer.
+    // Any other end (its handle's, its route's, the provider's) is carried past at the next replacement.
+    static EndCallback part_end(const std::shared_ptr<CarriedSub>& c, std::uint64_t rid) {
+        return EndCallback([weak = std::weak_ptr<CarriedSub>(c), rid](ErrorCode reason) {
+            if (reason != ErrorCode::Module) return;
+            const auto held = weak.lock();
+            if (!held) return;
+            EndCallback cb;
+            {
+                std::lock_guard<std::mutex> lock(held->mu);
+                if (held->over || held->on != rid) return;
+                held->over = true;
+                cb = std::move(held->on_end);
+            }
+            if (cb) cb(reason);
+        });
+    }
+
+    // A refusal of a resubscription that a later handle may not repeat.
+    static bool carry_again(ErrorCode code) noexcept {
+        return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady || code == ErrorCode::Transport;
+    }
+
+    // [ROUTE-LEASE R6] Moves `c` to the handle `to`: subscribes there, then ends the part on the old handle. A refusal
+    // that `carry_again` allows leaves the old part, which ends with its handle, and the next replacement tries again;
+    // any other ends the subscription, with that code to the consumer's `on_end`.
+    void carry_one(const std::shared_ptr<CarriedSub>& c, const Route& to) noexcept {
+        catch_all([&] {
+            {
+                std::lock_guard<std::mutex> lock(c->mu);
+                if (c->over || c->on == to.route_id()) return;
+            }
+            auto next = c->make(to, part_end(c, to.route_id()));
+            Subscription old;  // ends at the end of this scope, after the new part was made
+            EndCallback ended;
+            ErrorCode code = ErrorCode::Ok;
+            {
+                std::lock_guard<std::mutex> lock(c->mu);
+                if (next) {
+                    if (c->over) {
+                        old = std::move(*next);
+                    } else {
+                        old = std::move(c->current);
+                        c->current = std::move(*next);
+                        c->on = to.route_id();
+                    }
+                } else if (!c->over && !carry_again(next.error().code)) {
+                    c->over = true;
+                    old = std::move(c->current);
+                    ended = std::move(c->on_end);
+                    code = next.error().code;
+                }
+            }
+            old = Subscription{};
+            if (ended) ended(code);
+        });
+    }
+
+    void carry_all(const Route& to) noexcept {
+        std::vector<std::shared_ptr<CarriedSub>> list;
+        catch_all([&] {
+            std::lock_guard<std::mutex> lock(mu);
+            for (const auto& w : carried) {
+                if (auto c = w.lock()) list.push_back(std::move(c));
+            }
+        });
+        for (const auto& c : list) carry_one(c, to);
+    }
+
+    // [ROUTE-LEASE R6] A subscription the lease carries: its first part on the handle a use gets now.
+    Result<Subscription> subscribe_carried(std::function<Result<Subscription>(const Route&, EndCallback)> make,
+                                           EndCallback on_end) {
+        auto r = acquire(std::nullopt, 0);
+        if (!r) return unexpected(std::move(r).error());
+        auto c = std::make_shared<CarriedSub>();
+        c->make = std::move(make);
+        c->on_end = std::move(on_end);
+        auto first = c->make(*r, part_end(c, r->route_id()));
+        if (!first) return unexpected(std::move(first).error());
+        {
+            std::lock_guard<std::mutex> lock(c->mu);
+            c->current = std::move(*first);
+            c->on = r->route_id();
+        }
+        Route now_current;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (closed_locked()) return unexpected(closed_failure());
+            std::erase_if(carried, [](const std::weak_ptr<CarriedSub>& w) { return w.expired(); });
+            carried.push_back(c);
+            now_current = current;
+        }
+        // A replacement since the use: carried now, as at the replacement.
+        if (now_current && now_current.route_id() != r->route_id()) carry_one(c, now_current);
+        return Subscription::carried_by_lease(std::move(c));
     }
 
     void answer(const LeaseRouteCallback& cb, Result<Route> r) const noexcept {
@@ -3297,10 +3488,12 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::string rid;
         decltype(waiters) dropped_waiters;
         decltype(hooks) dropped_hooks;
+        decltype(carried) carried_subs;
         {
             std::lock_guard<std::mutex> lock(mu);
             if (closed) return;
             closed = true;
+            carried_subs.swap(carried);
             catch_all([&] {
                 if (current) drop.push_back(current);
                 for (Route& r : retired) drop.push_back(std::move(r));
@@ -3315,6 +3508,10 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         }
         cv.notify_all();
         call.reset();
+        // [ROUTE-LEASE R6] Its carried subscriptions end, without their `on_end`.
+        for (const auto& w : carried_subs) {
+            if (const auto c = w.lock()) carried_end(*c);
+        }
         release_routes(drop);
         // [ROUTE-LEASE R4] Never re-opened; closed at the Runtime where this thread may block. On a confined module's
         // own thread the route is left to its expiry.
@@ -3389,6 +3586,30 @@ public:
         return shared_->renew_if_due();
     }
 
+    // [ROUTE-LEASE R6] A typed subscription that the lease carries. It is made on the current handle, then, at each
+    // replacement and before the hook runs, on the new handle, with the part on the old one ended after it. The consumer
+    // holds one `Subscription` throughout; `unsubscribe` or its end stops it.
+    // - `on_end` hears only the subscription's own end: the SDK's (MODULE_ERROR, as `Route::subscribe`'s), or a
+    //   resubscription refused with a contract error (that code). A handle's end is carried past. A resubscription
+    //   refused with NOT_AUTHORISED, NOT_READY or TRANSPORT_ERROR is tried again at the next replacement, and the old
+    //   part delivers until its handle ends. A closed lease ends it without `on_end`.
+    // - During a replacement both parts may deliver, the same event too, and in shared mode on two threads at once.
+    //   Nothing is replayed, and a gap is possible (R6). A consumer that only listens calls `renew_if_due`.
+    template <class Ev, class OnEvent>
+    Result<Subscription> subscribe(std::string_view event_name, OnEvent&& on_event, EndCallback on_end = {},
+                                   bool sensitive = false,
+                                   std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
+        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
+        auto fn = std::make_shared<std::decay_t<OnEvent>>(std::forward<OnEvent>(on_event));
+        std::string name(event_name);
+        return shared_->subscribe_carried(
+            [fn, name, sensitive, delivery_bound](const Route& r, EndCallback end) {
+                return r.subscribe<Ev>(
+                    name, [fn](Ev& ev) { (*fn)(ev); }, std::move(end), sensitive, delivery_bound);
+            },
+            std::move(on_end));
+    }
+
     // [ROUTE-LEASE R7] `f(route)` on the lease's handle, and once more on another one when it failed with a code that
     // `retry_is_safe` allows. `f` returns a `Result`. Build the request outside it, so a retry reuses its idempotency
     // values.
@@ -3450,8 +3671,8 @@ inline Result<RouteLease> RouteSet::lease(const RouteRequest& request, LeaseOpti
 
 // [ROUTE-LEASE R9] What a generated typed client calls through: one handle, or a lease's at each call, retried as
 // `RouteLease::call` does (a prepared or coroutine call when its preparation was refused). A client made from one
-// handle keeps it until it fails; one made from a lease follows the renewals. A subscription is made on the lease's
-// current handle: the lease's hook carries it (R6).
+// handle keeps it until it fails; one made from a lease follows the renewals. A subscription made through a client on a
+// lease is the lease's to carry to each new handle (`RouteLease::subscribe`, R6).
 class ClientRoute {
 public:
     ClientRoute() noexcept = default;
@@ -3514,10 +3735,8 @@ public:
             return route_.subscribe<Ev>(event_name, std::forward<OnEvent>(on_event), std::move(on_end), sensitive,
                                         delivery_bound);
         }
-        auto r = lease_.route();
-        if (!r) return unexpected(std::move(r).error());
-        return r->subscribe<Ev>(event_name, std::forward<OnEvent>(on_event), std::move(on_end), sensitive,
-                                delivery_bound);
+        return lease_.subscribe<Ev>(event_name, std::forward<OnEvent>(on_event), std::move(on_end), sensitive,
+                                    delivery_bound);
     }
 
 private:

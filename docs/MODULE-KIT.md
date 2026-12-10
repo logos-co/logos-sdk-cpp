@@ -349,11 +349,20 @@ The C++ choices:
   prove that the provider did not run the call.
 - Typed clients: `<Module>Client(lease)` asks the lease for the handle at each call, and retries as `call` does,
   also a prepared or coroutine call whose preparation was refused (R9). `<Module>Client(route)` keeps its one handle.
-- Subscriptions: one lives on the handle it was made on, and that handle's session ends at its old expiry whatever
-  a renewal did. In `on_replaced`, subscribe on `new_route`, then end the old subscription. Hooks run one at a time,
-  in the order of the replacements, never under the lease's lock; inside one, `route()` gives the new handle and
-  renews nothing. A consumer that only listens calls `renew_if_due()` at least once per `max(validity / 10, 5 s)`.
-  Expect a duplicate or a gap at a replacement: nothing is replayed (RUNTIME l.3337-3339).
+- Subscriptions: make them through the lease, with `lease.subscribe<Ev>(...)` or a lease client's
+  `subscribe_<event>(...)`, and the lease carries each to every new handle itself (R6). At a replacement, before the
+  hook, it subscribes on the new handle, then ends the part on the old one. You hold one `Subscription` throughout.
+  - Its `on_end` hears only its own end: `MODULE_ERROR` from the SDK (the delivery bound, an event that does not
+    decode), or a resubscription refused with a contract error. A handle's end is carried past.
+  - A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again at the next
+    replacement; meanwhile the old part delivers until its handle ends. A closed lease ends them without `on_end`.
+  - During a replacement both parts may deliver, the same event too, and in shared mode on two threads at once.
+- A subscription made on a handle (`route->subscribe<Ev>(...)`) lives on it, and that handle's session ends at its old
+  expiry whatever a renewal did. Move it in `on_replaced`: subscribe on `new_route`, then end the old subscription.
+  Hooks run one at a time, in the order of the replacements, never under the lease's lock; inside one, `route()`
+  gives the new handle and renews nothing.
+- A consumer that only listens calls `renew_if_due()` at least once per `max(validity / 10, 5 s)`. Expect a duplicate
+  or a gap at a replacement: nothing is replayed (RUNTIME l.3337-3338, INTERFACE l.1394).
 - Replaced handles stay valid for whoever holds one until their own end. The lease releases one once its end was
   reported and no prepared call is open on it, and, past `kLeaseRetiredKept` that have not ended, the oldest without
   an open call (R5).
@@ -368,6 +377,9 @@ The C++ choices:
     handle's session ends with `TRANSPORT_ERROR`, which is never retried.
   - A deadline longer than the route's validity can never be met: `route(deadline_ms)` refuses it every time, and
     `route_async` answers `NOT_READY` after each renewal. (Off the module thread, every use with it renews.)
+  - A blocking call there is refused by the SDK with `NOT_READY` before the binding is asked. Through `lease.call` or
+    a lease client that refusal is retried as the Runtime's is (R7): it asks for another handle, which starts a
+    renewal each time. Harmless and wasteful: use the prepared and coroutine calls there.
 - `lease.close()` releases the lease's handles and, off a confined module's thread, closes its route at the Runtime;
   it never opens again. `RouteSet::close()` closes its leases too, first: a thread waiting for a lease's renewal then
   returns `NOT_READY`. A `route_async` callback still waiting then is not called.

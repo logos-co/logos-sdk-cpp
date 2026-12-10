@@ -147,8 +147,7 @@ struct RouteEntry {
 };
 
 // Subscribes to the meter's changes on `route`, counting them into `counters` (op 6's handler).
-Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr<Counters>& counters) {
-    MeterModuleClient client(route);
+Result<Subscription> subscribe_changes(const MeterModuleClient& client, const std::shared_ptr<Counters>& counters) {
     auto c_ev = counters;
     auto c_end = counters;
     return client.subscribe_changed_event(
@@ -166,8 +165,12 @@ Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr
         });
 }
 
+Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr<Counters>& counters) {
+    return subscribe_changes(MeterModuleClient(route), counters);
+}
+
 // The lease operations' state (ops 40-46): the clock the case gives, what the hook saw, and op 43's
-// subscription, which the hook carries to each new handle when `carry` is set.
+// subscription, which the lease carries (route 1) or the hook carries (`carry`, route 2) to each new handle.
 struct LeaseProbe {
     std::atomic<std::uint64_t> now{0};
     std::atomic<std::uint64_t> replaced{0};
@@ -448,10 +451,17 @@ private:
                 return make_answer(r ? 0u : code_of(r.error()), expires(), lease.runtime_route_id());
             }
             case 43u: {
-                lease_->carry.store(req.route == 1u, std::memory_order_seq_cst);
-                auto route = lease.route();
-                if (!route) return make_answer(code_of(route.error()), 0u, "");
-                auto sub = subscribe_changes(*route, counters_);
+                // 1: made through a client on the lease, which carries it (ROUTE-LEASE R6); 2: made on the current
+                // handle and carried by the replacement hook; 0: left on that handle.
+                lease_->carry.store(req.route == 2u, std::memory_order_seq_cst);
+                Result<Subscription> sub = unexpected(Failure(ErrorCode::NotReady));
+                if (req.route == 1u) {
+                    sub = subscribe_changes(MeterModuleClient(lease), counters_);
+                } else {
+                    auto route = lease.route();
+                    if (!route) return make_answer(code_of(route.error()), 0u, "");
+                    sub = subscribe_changes(*route, counters_);
+                }
                 if (!sub) return make_answer(code_of(sub.error()), 0u, "");
                 std::shared_ptr<Subscription> old;
                 {

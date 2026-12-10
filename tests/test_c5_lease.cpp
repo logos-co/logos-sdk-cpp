@@ -80,25 +80,49 @@ struct MockHandle {
     std::mutex mu;
     logos_route_end_handler_t end_cb = nullptr;
     void* end_ud = nullptr;
+    logos_subscription_end_handler_t sub_end_cb = nullptr;
+    void* sub_end_ud = nullptr;
     std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
     logos_subscription_id_t next_sub = 1;
     std::deque<MockCall> prepared;
 
+    // The handle's end, and its subscriptions' with it.
     void end(logos_error_code_t reason) {
         logos_route_end_handler_t cb = nullptr;
         void* ud = nullptr;
+        logos_subscription_end_handler_t sub_cb = nullptr;
+        void* sub_ud = nullptr;
+        std::vector<logos_subscription_id_t> ended;
         {
             std::lock_guard<std::mutex> lock(mu);
             cb = end_cb;
             ud = end_ud;
+            sub_cb = sub_end_cb;
+            sub_ud = sub_end_ud;
+            for (const auto& [id, h] : subs) ended.push_back(id);
+            subs.clear();
         }
         if (cb != nullptr) cb(reason, ud);
+        if (sub_cb != nullptr) {
+            for (logos_subscription_id_t id : ended) sub_cb(id, reason, sub_ud);
+        }
     }
     std::size_t subscriptions() {
         std::lock_guard<std::mutex> lock(mu);
         return subs.size();
     }
+    // An event to each subscription, as the binding delivers one.
+    void deliver(const std::vector<std::uint8_t>& bytes) {
+        std::vector<std::pair<logos_event_handler_t, void*>> to;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            for (const auto& [id, h] : subs) to.push_back(h);
+        }
+        for (const auto& [h, ud] : to) h("e", bytes.data(), bytes.size(), ud);
+    }
 };
+
+std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `subscribe` answers
 
 MockHandle& handle_of(logos_route_handle_t* r) { return *static_cast<MockHandle*>(r->state); }
 
@@ -119,6 +143,7 @@ void route_release_response(logos_route_handle_t*, std::uint8_t* p, std::size_t)
 logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
                                logos_subscription_id_t* out) {
     MockHandle& m = handle_of(r);
+    if (g_subscribe_code.load() != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(g_subscribe_code.load()));
     std::lock_guard<std::mutex> lock(m.mu);
     *out = m.next_sub++;
     m.subs.emplace(*out, std::make_pair(h, ud));
@@ -151,7 +176,11 @@ logos_result_t route_observe_end(logos_route_handle_t* r, logos_route_end_handle
     m.end_ud = ud;
     return answer_ok();
 }
-logos_result_t route_observe_sub_end(logos_route_handle_t*, logos_subscription_end_handler_t, void*) {
+logos_result_t route_observe_sub_end(logos_route_handle_t* r, logos_subscription_end_handler_t cb, void* ud) {
+    MockHandle& m = handle_of(r);
+    std::lock_guard<std::mutex> lock(m.mu);
+    m.sub_end_cb = cb;
+    m.sub_end_ud = ud;
     return answer_ok();
 }
 
@@ -776,6 +805,108 @@ TEST(lease_hook_runs_outside_the_lease_lock) {
     if (other) other->join();
     CHECK_EQ(returned_in_hook.load(), 1);
     self.reset();
+}
+
+// [ROUTE-LEASE R6; Fable F6] A subscription made through a lease client is the lease's to carry: at each replacement,
+// before the hook, it is made on the new handle, then its part on the old one ends. The consumer holds one object.
+TEST(lease_carries_a_subscription_made_through_it) {
+    Fixture f;
+    std::size_t on_new_in_hook = 99;
+    auto l = f.routes.lease(request(), f.options([&](const LeaseReplacement&) {
+        on_new_in_hook = f.rc.handle(f.rc.handle_count() - 1).subscriptions();
+    }));
+    CHECK(l.has_value());
+    ClientRoute client(*l);
+    std::atomic<int> ends{0};
+    auto sub = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
+    CHECK(sub.has_value());
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    f.now = kT0 + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    CHECK_EQ(on_new_in_hook, 1u);  // the hook found it on the new handle
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+    CHECK(sub.has_value() && static_cast<bool>(*sub));
+    // A handle's end is not the subscription's; a re-open carries it too.
+    f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
+    f.rc.revoke("route-1");
+    f.rc.handle(1).end(LOGOS_ERR_NOT_AUTHORISED);
+    CHECK(l->route().has_value());
+    CHECK_EQ(l->runtime_route_id(), std::string("route-2"));
+    CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
+    // A refusal a later handle may not repeat: the old part stays, and the next replacement tries again.
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    f.now = f.now.load() + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    g_subscribe_code = LOGOS_OK;
+    CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
+    CHECK_EQ(f.rc.handle(3).subscriptions(), 0u);
+    f.now = f.now.load() + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
+    CHECK_EQ(f.rc.handle(4).subscriptions(), 1u);
+    CHECK_EQ(ends.load(), 0);
+    // The consumer's unsubscribe ends it for good.
+    CHECK(sub.has_value() && sub->unsubscribe().has_value());
+    CHECK_EQ(f.rc.handle(4).subscriptions(), 0u);
+    f.now = f.now.load() + kValidity - 1000;
+    CHECK(l->renew_if_due().has_value());
+    CHECK_EQ(f.rc.handle(5).subscriptions(), 0u);
+    CHECK_EQ(ends.load(), 0);
+}
+
+// Its own ends: a resubscription refused with a contract error, and the SDK's (an event that does not decode). Each
+// reaches `on_end` once and is carried no more. A closed lease ends it without `on_end`.
+TEST(lease_carried_subscription_ends_only_by_its_own_end) {
+    {
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::atomic<int> ends{0};
+        std::atomic<int> code{0};
+        auto sub = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode c) {
+            code = static_cast<int>(c);
+            ends.fetch_add(1);
+        });
+        CHECK(sub.has_value());
+        g_subscribe_code = LOGOS_ERR_INVALID_PARAMS;
+        f.now = kT0 + kValidity - 1000;
+        CHECK(lease.renew_if_due().has_value());
+        g_subscribe_code = LOGOS_OK;
+        CHECK_EQ(ends.load(), 1);
+        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::InvalidParams));
+        CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+        f.now = f.now.load() + kValidity - 1000;
+        CHECK(lease.renew_if_due().has_value());
+        CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
+        CHECK_EQ(ends.load(), 1);
+    }
+    {
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::atomic<int> ends{0};
+        std::atomic<int> code{0};
+        auto sub = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode c) {
+            code = static_cast<int>(c);
+            ends.fetch_add(1);
+        });
+        CHECK(sub.has_value());
+        f.rc.handle(0).deliver({0x01});  // not a `Detail`
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+        f.now = kT0 + kValidity - 1000;
+        CHECK(lease.renew_if_due().has_value());
+        CHECK_EQ(f.rc.handle(1).subscriptions(), 0u);
+        CHECK_EQ(ends.load(), 1);
+        // A closed lease ends a carried subscription, without `on_end`.
+        auto other = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
+        CHECK(other.has_value());
+        CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+        lease.close();
+        CHECK_EQ(f.rc.handle(1).subscriptions(), 0u);
+        CHECK_EQ(ends.load(), 1);
+    }
 }
 
 // --- R7 -------------------------------------------------------------------------------------------
