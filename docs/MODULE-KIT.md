@@ -62,7 +62,9 @@ This guide explains how to author, build, test, and package Logos native modules
      lists govern delivery to the consumer: an event arrives only when `publish_events` and
      `subscribe_events` both permit it, so an empty `publish_events` lets no event through, whatever
      `subscribe_events` says (RUNTIME l.2923, l.2925, l.2937). Leave `publish_events` out unless the route
-     is to receive fewer events.
+     is to receive fewer events. A list left out asks for every declaration of its kind, which only a grant
+     whose scope leaves that list out too covers: a grant that names the list refuses a request without it
+     (core `authority/policy.nim` `listCovers`, l.597-606).
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 
