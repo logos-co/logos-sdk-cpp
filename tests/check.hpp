@@ -4,7 +4,8 @@
 //
 // Each suite is one program; `main` runs every TEST in it, prints one line per failed check and a
 // summary, and exits nonzero if anything failed. With CHECK_PROGRESS set, each test's name goes to
-// stderr as it begins, so a run that does not end shows where it is.
+// stderr as it begins, so a run that does not end shows where it is. With CHECK_ONLY set, only the
+// test of that name runs (for a planted control that would hang another test).
 #ifndef LOGOS_SDK_TESTS_CHECK_HPP
 #define LOGOS_SDK_TESTS_CHECK_HPP
 
@@ -58,14 +59,18 @@ std::string show(const T& v) {
 
 inline int run_all(const char* suite) {
     const bool progress = std::getenv("CHECK_PROGRESS") != nullptr;
+    const char* only = std::getenv("CHECK_ONLY");
+    std::size_t ran = 0;
     for (const Case& c : cases()) {
+        if (only != nullptr && *only != '\0' && std::string(only) != c.name) continue;
+        ++ran;
         if (progress) std::fprintf(stderr, "     test %s\n", c.name);
         const int before = failures();
         c.fn();
         if (failures() != before) std::printf("     in %s\n", c.name);
     }
     std::printf("%s %s: %zu tests, %d checks, %d failed\n", failures() == 0 ? "PASSED" : "FAILED", suite,
-                cases().size(), checks(), failures());
+                ran, checks(), failures());
     return failures() == 0 ? 0 : 1;
 }
 

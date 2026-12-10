@@ -753,6 +753,31 @@ TEST(lease_hook_moves_a_subscription_to_the_new_handle) {
     self.reset();
 }
 
+// [ROUTE-LEASE R6; Fable F7] The hook never runs under the lease's lock: while it runs, another thread's use of the
+// lease returns. (Under the lock that use would wait until the hook ended; the hook waits for it only a while.)
+TEST(lease_hook_runs_outside_the_lease_lock) {
+    Fixture f;
+    std::shared_ptr<RouteLease> self = std::make_shared<RouteLease>();
+    std::optional<std::thread> other;
+    std::atomic<bool> other_done{false};
+    std::atomic<int> returned_in_hook{-1};
+    auto l = f.routes.lease(request(), f.options([&](const LeaseReplacement&) {
+        other.emplace([&] {
+            (void)self->route();
+            other_done = true;
+        });
+        returned_in_hook = eventually([&] { return other_done.load(); }) ? 1 : 0;
+    }));
+    CHECK(l.has_value());
+    *self = *l;
+    CHECK(l->route().has_value());
+    f.now = kT0 + kValidity - 1000;
+    CHECK(l->route().has_value());  // renews: the hook runs
+    if (other) other->join();
+    CHECK_EQ(returned_in_hook.load(), 1);
+    self.reset();
+}
+
 // --- R7 -------------------------------------------------------------------------------------------
 
 TEST(lease_retries_once_on_another_handle_only_when_safe) {
