@@ -2965,6 +2965,43 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         });
     }
 
+    // [Fable F3] The renewal or open that `renewing` marks, from the moment it is set until `settle` clears it, or until
+    // it is handed to the prepared call whose answer settles it. Should anything throw before (an allocation in an
+    // exceptions build, or the caller's clock), its end abandons it.
+    class Renewal {
+    public:
+        explicit Renewal(LeaseShared& lease) noexcept : lease_(&lease) {}
+        Renewal(const Renewal&) = delete;
+        Renewal& operator=(const Renewal&) = delete;
+        ~Renewal() {
+            if (lease_ != nullptr) lease_->abandon_renewal();
+        }
+        void done() noexcept { lease_ = nullptr; }
+
+    private:
+        LeaseShared* lease_;
+    };
+
+    // A renewal or open that ended with a throw before `settle`: the flag is cleared, the waiting threads wake, and the
+    // waiting callbacks get a failure. Nothing waits for it for ever.
+    void abandon_renewal() noexcept {
+        decltype(waiters) left;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            renewing = false;
+            left.swap(waiters);
+        }
+        cv.notify_all();
+        catch_all([&] {
+            Answers answers;
+            for (auto& w : left) {
+                answers.emplace_back(std::move(w.second),
+                                     Result<Route>(unexpected(module_error("the lease's renewal or open failed"))));
+            }
+            deliver(std::move(answers));
+        });
+    }
+
     // The blocking use that ran a renewal or an open: what it asked, and what it gets.
     struct Use {
         std::optional<std::uint64_t> deadline;
@@ -2978,14 +3015,16 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     // hooks run, the waiting `route_async` callbacks are answered (the current handle to each that it fits, else the
     // failure), and the replaced handles that may go are released. `use`, the blocking use that ran it, gets the new
     // handle, or after a failure the current one while it has the deadline left.
-    void settle(Result<Made> made, bool ended, Use* use) {
+    void settle(Renewal& held, Result<Made> made, bool ended, Use* use) {
         const std::uint64_t t = now();
+        const AtEnd wake([this]() noexcept { cv.notify_all(); });  // also when something below throws
         std::vector<Route> drop;
         Answers answers;
         decltype(waiters) dropped_waiters;
         {
             std::lock_guard<std::mutex> lock(mu);
             renewing = false;
+            held.done();
             if (ended) route_ended = true;
             if (closed_locked()) {
                 if (made) drop.push_back(std::move(made->route));
@@ -3041,6 +3080,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             const AtEnd release_drop([&]() noexcept { release_routes(drop); });
             std::shared_ptr<State> s;
             Ask a;
+            std::optional<Renewal> held;
             {
                 std::unique_lock<std::mutex> lock(mu);
                 if (closed_locked()) return unexpected(closed_failure());
@@ -3060,20 +3100,21 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                     return unexpected(Failure(ErrorCode::NotReady, "no handle of the lease has the deadline left"));
                 }
                 s = live_set();
-                renewing = true;
                 a = ask_locked();
+                renewing = true;
+                held.emplace(*this);
             }
             bool ended = false;
             Result<Made> made = replace_blocking(s, a, ended);
-            return finish(std::move(made), ended, deadline, refused, renewal);
+            return finish(*held, std::move(made), ended, deadline, refused, renewal);
         }
     }
 
     // `settle` for the blocking use that ran the renewal or the open.
-    Result<Route> finish(Result<Made> made, bool ended, std::optional<std::uint64_t> deadline, std::uint64_t refused,
-                         std::optional<Failure>* renewal) {
+    Result<Route> finish(Renewal& held, Result<Made> made, bool ended, std::optional<std::uint64_t> deadline,
+                         std::uint64_t refused, std::optional<Failure>* renewal) {
         Use use{deadline, refused, renewal, std::nullopt};
-        settle(std::move(made), ended, &use);
+        settle(held, std::move(made), ended, &use);
         if (!use.out.has_value()) return unexpected(closed_failure());
         return std::move(*use.out);
     }
@@ -3085,6 +3126,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::vector<Route> drop;
         const AtEnd release_drop([&]() noexcept { release_routes(drop); });
         std::optional<Ask> start;
+        std::optional<Renewal> held;
         Result<Route> out = unexpected(Failure(ErrorCode::NotReady, "the lease is renewing its route"));
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -3093,20 +3135,21 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             const bool usable = usable_locked(refused);
             if (usable && !due_locked(t, deadline)) return current;
             if (!renewing) {
-                renewing = true;
                 start = ask_locked();
+                renewing = true;
+                held.emplace(*this);
             }
             if (usable && fits_locked(t, deadline)) out = current;
         }
-        if (start.has_value()) begin_async(*start);
+        if (start.has_value()) begin_async(*held, *start);
         return out;
     }
 
     // [ROUTE-LEASE R8] The renewal or open as a prepared Runtime Control call; its answer comes on the module thread.
-    void begin_async(const Ask& a) {
+    void begin_async(Renewal& held, const Ask& a) {
         const std::shared_ptr<State> s = live_set();
         if (!s) {
-            finish_async(unexpected(closed_failure()));
+            finish_async(held, unexpected(closed_failure()));
             return;
         }
         std::weak_ptr<LeaseShared> weak = weak_from_this();
@@ -3119,15 +3162,16 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         auto prep = RouteSet::prepare_rc_raw_in(s, a.reopen ? "establish_route" : "renew_route", bytes, std::nullopt,
                                                 std::move(cb));
         if (!prep) {
-            finish_async(unexpected(std::move(prep).error()));
+            finish_async(held, unexpected(std::move(prep).error()));
             return;
         }
         PreparedCall call = std::move(*prep);
         if (auto st = call.submit(); !st) {
             call.release();
-            finish_async(unexpected(std::move(st).error()));
+            finish_async(held, unexpected(std::move(st).error()));
             return;
         }
+        held.done();                      // its answer settles it: `on_async_answer`
         std::optional<PreparedCall> old;  // released outside `mu`
         std::lock_guard<std::mutex> lock(mu);
         old = std::move(pending);
@@ -3135,6 +3179,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
 
     void on_async_answer(bool reopen, bool handle_ended, const std::string& rid, Result<std::vector<std::uint8_t>> raw) {
+        Renewal held(*this);  // the renewal or open in the background, which this answer ends
         std::optional<PreparedCall> done;
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -3144,23 +3189,23 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         done.reset();  // inside its own completion: handed off (IF l.2043)
         const std::shared_ptr<State> s = live_set();
         if (!s) {
-            finish_async(unexpected(closed_failure()));
+            finish_async(held, unexpected(closed_failure()));
             return;
         }
         if (reopen) {
             if (!raw) {
-                finish_async(unexpected(std::move(raw).error()));
+                finish_async(held, unexpected(std::move(raw).error()));
                 return;
             }
-            finish_async(made_from_open(s, parse_establish_response(*raw)));
+            finish_async(held, made_from_open(s, parse_establish_response(*raw)));
             return;
         }
         if (raw) {
-            finish_async(made_from_renewal(s, rid, parse_renew_response(*raw)));
+            finish_async(held, made_from_renewal(s, rid, parse_renew_response(*raw)));
             return;
         }
         if (!route_gone(raw.error().code, handle_ended)) {
-            finish_async(unexpected(std::move(raw).error()));
+            finish_async(held, unexpected(std::move(raw).error()));
             return;
         }
         // [SPEC RUNTIME l.3094, l.3342-3344] The route ended: a new one (R4).
@@ -3171,11 +3216,11 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             std::lock_guard<std::mutex> lock(mu);
             route_ended = true;
         }
-        begin_async(a);
+        begin_async(held, a);
     }
 
     // `settle` for a renewal or an open that ran in the background.
-    void finish_async(Result<Made> made) { settle(std::move(made), false, nullptr); }
+    void finish_async(Renewal& held, Result<Made> made) { settle(held, std::move(made), false, nullptr); }
 
     void route_async(std::optional<std::uint64_t> deadline, LeaseRouteCallback cb) {
         if (!cb) return;
@@ -3187,6 +3232,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::vector<Route> drop;
         const AtEnd release_drop([&]() noexcept { release_routes(drop); });
         std::optional<Ask> start;
+        std::optional<Renewal> held;
         Result<Route> at_once = unexpected(closed_failure());
         bool waits = false;
         {
@@ -3195,8 +3241,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 drop = sweep_locked();
                 const bool usable = usable_locked(0);
                 if ((!usable || due_locked(t, deadline)) && !renewing) {
-                    renewing = true;
                     start = ask_locked();
+                    renewing = true;
+                    held.emplace(*this);
                 }
                 if (usable && fits_locked(t, deadline)) {
                     at_once = current;
@@ -3206,7 +3253,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 }
             }
         }
-        if (start.has_value()) begin_async(*start);
+        if (start.has_value()) begin_async(*held, *start);
         if (!waits) answer(cb, std::move(at_once));
     }
 
@@ -3227,16 +3274,18 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::vector<Route> drop;
         const AtEnd release_drop([&]() noexcept { release_routes(drop); });
         std::optional<Ask> start;
+        std::optional<Renewal> held;
         {
             std::lock_guard<std::mutex> lock(mu);
             if (closed_locked()) return unexpected(closed_failure());
             drop = sweep_locked();
             if ((!usable_locked(0) || due_locked(t, std::nullopt)) && !renewing) {
-                renewing = true;
                 start = ask_locked();
+                renewing = true;
+                held.emplace(*this);
             }
         }
-        if (start.has_value()) begin_async(*start);
+        if (start.has_value()) begin_async(*held, *start);
         return {};
     }
 

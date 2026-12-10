@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -988,6 +989,109 @@ TEST(lease_wait_ends_when_its_route_set_closes) {
     other.join();
     CHECK(waited.has_value() && !waited->has_value() && waited->error().code == ErrorCode::NotReady);
 }
+
+#if LOGOS_SDK_EXCEPTIONS
+// [Fable F3] Something that throws between a renewal's start and its end (here the caller's clock, read as the renewal
+// ends) leaves no use waiting for it: the next use runs a renewal of its own.
+TEST(lease_renewal_that_throws_leaves_no_use_waiting) {
+    Fixture f;
+    std::atomic<bool> armed{false};
+    LeaseOptions o = f.options();
+    o.clock = [&]() -> std::uint64_t {
+        if (armed.load() && f.rc.renews.load() == 1) {
+            armed = false;
+            throw std::runtime_error("the clock failed");
+        }
+        return f.now.load();
+    };
+    auto l = f.routes.lease(request(), o);
+    CHECK(l.has_value());
+    CHECK(l->route().has_value());
+    f.now = kT0 + kValidity - 1000;  // due
+    armed = true;
+    bool threw = false;
+    try {
+        (void)l->route();
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);
+    CHECK_EQ(f.rc.renews.load(), 1);
+    std::atomic<bool> done{false};
+    std::optional<Result<Route>> next;
+    std::thread other([&] {
+        next = l->route();
+        done = true;
+    });
+    const bool returned = eventually([&] { return done.load(); });
+    CHECK(returned);
+    if (!returned) l->close();  // the way out where the renewal stayed marked as running
+    other.join();
+    CHECK(next.has_value() && next->has_value());
+    CHECK_EQ(f.rc.renews.load(), 2);
+}
+
+// The same with a callback waiting on the module's thread: it is answered with a failure there.
+TEST(lease_renewal_that_throws_answers_the_waiting_callbacks) {
+    Confined c;
+    std::atomic<bool> armed{false};
+    LeaseOptions o;
+    o.clock = [&]() -> std::uint64_t {
+        if (armed.load() && c.rc.renews.load() == 1) {
+            armed = false;
+            throw std::runtime_error("the clock failed");
+        }
+        return c.now.load();
+    };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    CHECK(lease->route().has_value());
+    c.now = kT0 + kValidity - 2000;
+    std::atomic<bool> in_renewal{false};
+    std::atomic<bool> go{false};
+    c.rc.before_blocking = [&](std::string_view m) {
+        if (m != "renew_route") return;
+        in_renewal = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    armed = true;
+    std::atomic<bool> threw{false};
+    std::thread other([&] {
+        try {
+            (void)lease->route();
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+    });
+    CHECK(eventually([&] { return in_renewal.load(); }));
+    std::atomic<int> answered{0};
+    std::atomic<bool> on_thread{false};
+    Result<Route> got = Route{};
+    c.on_module_thread([&] {
+        lease->route_async(3000, [&](Result<Route> r) {
+            got = std::move(r);
+            on_thread = c.is_module_thread();
+            answered.fetch_add(1);
+        });
+    });
+    go = true;
+    other.join();
+    CHECK(threw.load());
+    const bool heard = eventually([&] { return answered.load() == 1; });
+    CHECK(heard);
+    if (!heard) {  // the renewal stayed marked as running: the next use would wait for ever
+        c.on_module_thread([&] { lease->close(); });
+        return;
+    }
+    CHECK(!got.has_value() && got.error().code == ErrorCode::Module);
+    CHECK(on_thread.load());
+    // And the next use renews.
+    c.rc.before_blocking = {};
+    CHECK(lease->route().has_value());
+    CHECK_EQ(c.rc.renews.load(), 2);
+    c.on_module_thread([&] { lease->close(); });
+}
+#endif
 
 // --- R9, and the lease's end ---------------------------------------------------------------------------
 
