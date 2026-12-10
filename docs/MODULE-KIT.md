@@ -394,6 +394,9 @@ The C++ choices:
 
 - **CMake:** `find_package(LogosSdk REQUIRED)` provides `LogosSdk::sdk`, `LOGOS_CPP_GEN`,
   `LOGOS_MODULE_CHECK`, and `logos_configure_module_target(...)`. See `template/CMakeLists.txt`.
+  A version may be asked for, as `find_package(LogosSdk 0.1 REQUIRED)`: below 1.0 it matches the same minor
+  version only, at or above the one asked for. `LogosSdk::sdk`'s include directory also holds the C headers
+  the shipped renders in `logos/sdk/gen/` include.
   - **Android:** configure with the NDK's toolchain file (`$NDK` is the NDK's root; logos-sdk-common's
     `android-ndk` has it at `libexec/android-sdk/ndk-bundle`) and name the package's directory, since the
     toolchain file confines package searches to the NDK's sysroot:

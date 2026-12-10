@@ -2,11 +2,15 @@
 #
 # Provides:
 #   - LogosSdk::sdk          INTERFACE target (C++20, SDK + core C headers, Threads::Threads)
-#   - LOGOS_SDK_INCLUDE_DIR  include directory containing <logos/sdk/sdk.hpp> and <logos_types.h>
+#   - LOGOS_SDK_INCLUDE_DIR  include directory containing <logos/sdk/sdk.hpp>, <logos_types.h> and the
+#                            C headers the shipped renders in <logos/sdk/gen/> include
 #   - LOGOS_CPP_GEN          path to `logos-cpp-gen`
 #   - LOGOS_MODULE_CHECK     path to `logos-module-check`
 #   - logos_configure_module_target(...) helper applying §4.4 visibility, export lists,
 #     static C++ runtime (Q9(a)), -fno-gnu-unique (GCC only), and P2 placement enforcement.
+#
+# Its version file, LogosSdkConfigVersion.cmake, is written beside it when the package is built
+# (nix/c6.nix, from VERSION).
 
 include_guard(GLOBAL)
 

@@ -124,14 +124,15 @@ The repository keeps no spectrace ledger; it is checked by `lcn-conform` and by 
 | `consumer.hpp` | `RouteSet`, `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>`, `RouteLease`, `ClientRoute`. |
 | `codec.hpp`, `schema.hpp` | `Box<T>`, coders, `decode<T>` / `encode<T>`, `wipe_typed`; schema tables and validator. |
 | `gen/` | Committed renders shipped with the SDK: the common schema, `lcn.storage_fetch`, Runtime Control. |
-| `cmake/LogosSdkConfig.cmake` | The hand-written CMake package config. |
+| `cmake/LogosSdkConfig.cmake` | The hand-written CMake package config; `nix/c6.nix` writes its version file. |
+| `VERSION` | The SDK's version, which the CMake version file carries. |
 | `tools/logos-cpp-gen/` | The renderer: CLI, description reader, model, `render.hpp`, schema response, and its reader's own render of the format's description. |
 | `tools/logos-module-check.py` | Binary checker of a built module library. |
 | `nix/` | `checks.nix` (compiler legs, headers, oracle, report, `lib`, dev shell), `c2.nix` (renderer, goldens, differentials), `c3.nix`–`c6.nix` (conformance and packaging), `mkLogosCppModule.nix`, `mobile.nix`, `mobile-module.nix`, iOS build scripts. |
 | `template/` | `greeter_module`: CMake project, contract, implementation, README. |
 | `tests/` | Unit suites (one program with its own harness), oracle and differential drivers, C/C++ layout, the probe library and C host, renderer checks, test modules, goldens, Nim verdict programs, `run-leg.sh`. |
 
-The flake's source set is `cmake`, `include`, `template`, `tests` and `tools`; documentation changes rebuild nothing.
+The flake's source set is `cmake`, `include`, `template`, `tests` and `tools`, and `nix/c6.nix` reads `VERSION`; documentation changes rebuild nothing.
 
 ---
 
@@ -139,7 +140,7 @@ The flake's source set is `cmake`, `include`, `template`, `tests` and `tools`; d
 
 ### The CMake Package
 
-`find_package(LogosSdk REQUIRED)` against an installed prefix (`CMAKE_PREFIX_PATH` or `LogosSdk_DIR`) provides:
+`find_package(LogosSdk [<version>] REQUIRED)` against an installed prefix (`CMAKE_PREFIX_PATH` or `LogosSdk_DIR`) provides:
 
 - `LogosSdk::sdk`: an interface target with the include directory, `cxx_std_20` and `Threads::Threads`.
 - `LOGOS_SDK_INCLUDE_DIR`, `LOGOS_CPP_GEN`, `LOGOS_MODULE_CHECK`.
@@ -150,7 +151,7 @@ The flake's source set is `cmake`, `include`, `template`, `tests` and `tools`; d
   - on Android, links with `-z defs`, a static libc++, `--exclude-libs,ALL`, 16 KiB maximum page size and the version script;
   - on other Unix, links with `-z defs` and the version script, and, unless `SHARED_RUNTIME`, with static libstdc++ and libgcc and `--exclude-libs,ALL`.
 
-The package prefix (`packages.logos-sdk-cpp`) holds `include/logos/…`, `include/logos_types.h`, `bin/logos-cpp-gen`, `bin/logos-module-check` and `lib/cmake/LogosSdk/LogosSdkConfig.cmake`. The package carries no version file.
+The package prefix (`packages.logos-sdk-cpp`) holds `include/logos/…`, `include/logos_types.h`, the C headers the shipped renders include (`include/logos_runtime_control_types.h` and `include/lcn_NS_storage_fetch_types.h`, from `lcn-common describe` through `c2.described`), `bin/logos-cpp-gen`, `bin/logos-module-check`, `lib/cmake/LogosSdk/LogosSdkConfig.cmake` and `LogosSdkConfigVersion.cmake`. The version file is CMake's `write_basic_package_version_file` output for `VERSION`, with `SameMinorVersion` (below 1.0 a minor release may break, so `find_package(LogosSdk 0.1)` accepts 0.1.x at or above the request and refuses 0.2) and `ARCH_INDEPENDENT` (the target is headers only, and the phone builds use the prefix from another architecture's toolchain).
 
 ### `lib.mkLogosCppModule`
 
@@ -172,7 +173,7 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 - **Compiler legs** (`tests/run-leg.sh`): Linux gcc 13, 14, 15 and clang 18, 21; macOS clang 18, 21; C++20 everywhere, C++23 on gcc 15 and clang 21, `-fno-exceptions` on all but gcc 14. Each leg runs the unit suites, the 231 oracle vectors, a differential against the Nim decoder (100,000 inputs plus 200 nested), the C versus C++ layout of `logos_types.h`, and a probe library built as a module and loaded three times by a C host (on Linux again with a shared C++ runtime). It then runs the renderer checks: every render compiled alone and in two translation units, the schema differential, erasure of a marked method's payload, and a module library per binding.
 - **Renderer** (`nix/c2.nix`): `cppGen` builds the renderer and checks it refuses format versions other than 1; `described` re-describes every description from the sources it carries, byte for byte; `goldens` compares renders with the committed ones; `schemaResponses` and `accessRoots` compare the renderer's schema responses and the clients' declaration roots with `logos-sdk-common`'s.
-- **Conformance:** `c3` (eight shared-mode providers: `lcn-conform check`, vectors, `coload` across gcc and clang), `c4` (confined with the deferred API), `c5` (the consumer `watch_module` under `lcn-conform consumer --delivery-bound --lease`, and confined under `--lease-confined`), `c6` (the template through `mkLogosCppModule`, `logos-module-check` over every test module, and on Linux gcc and clang modules in a process with the shared C++ runtime preloaded).
+- **Conformance:** `c3` (eight shared-mode providers: `lcn-conform check`, vectors, `coload` across gcc and clang), `c4` (confined with the deferred API), `c5` (the consumer `watch_module` under `lcn-conform consumer --delivery-bound --lease`, and confined under `--lease-confined`), `c6` (the template through `mkLogosCppModule`, `logos-module-check` over every test module, on Linux gcc and clang modules in a process with the shared C++ runtime preloaded, and `c6-package-consumer`: every header the prefix ships compiled alone with only the prefix's `include/` on the path, as C++20 and the C headers as C11, and a CMake project that finds the package by version, refuses the next minor version, and builds and runs a program including every shipped header).
 - **Mobile:** the template for Android `x86_64` and `arm64-v8a` (with and without exceptions, and once with the NDK's shared C++ runtime), on x86_64 Linux; the iOS apps build device and simulator frameworks on an arm64 Mac.
 
 ### CI
@@ -362,8 +363,7 @@ Unit suites in one program with the repository's own harness (CBOR, failures, fa
 - **Route lease:** on a confined module thread the first `lease.route()` always answers `NOT_READY`; a deadline longer than the route's validity is never met; blocking calls through a lease retry wastefully; at a replacement both routes may deliver the same event, and nothing is replayed. If an allocation fails while a renewal's end answers waiting `route_async` callbacks, callbacks already taken from the waiting list can be lost (only when memory runs out).
 - **Linking:** `-fno-gnu-unique` is GCC only; a shared C++ runtime is allowed only with process placement.
 - **Confined without `--async-api`** is accepted by the CLI but never built in the tree.
-- **Package headers:** the shipped renders `gen/logos_runtime_control.hpp` and `gen/lcn_NS_storage_fetch.hpp` include C headers (`logos_runtime_control_types.h`, `lcn_NS_storage_fetch_types.h`) that the package prefix does not contain; a module that includes them must generate those headers with `lcn-common describe`.
-- **CMake package version:** there is no `LogosSdkConfigVersion.cmake`, so `find_package(LogosSdk 0.1)` checks no version.
+- **Package version:** `VERSION` must be set to the release before its tag; nothing checks it against the tags.
 
 ### Documentation Drift Noticed While Writing This Guide
 

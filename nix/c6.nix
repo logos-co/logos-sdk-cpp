@@ -32,17 +32,125 @@ let
     '';
   };
 
-  logosSdkCpp = pkgs.runCommand "logos-sdk-cpp" { } ''
+  # [IMPL] The SDK's version, the one `find_package(LogosSdk <version>)` checks: the release this
+  # tree becomes, so a tag first sets it in VERSION. Below 1.0 a minor release may break, so a
+  # request matches only the same major and minor version, at or below this one (SameMinorVersion).
+  sdkVersion = lib.fileContents ../VERSION;
+
+  # The C headers the shipped renders (include/logos/sdk/gen/) include beside `logos_types.h`: each
+  # binding's `<stem>_types.h`, as `lcn-common describe` writes it from the description's sources
+  # (c2.described, which also checks that describe writes the description itself unchanged).
+  shippedCHeaders = [
+    "logos_runtime_control_types.h"
+    "lcn_NS_storage_fetch_types.h"
+  ];
+
+  logosSdkCpp = pkgs.runCommand "logos-sdk-cpp" { nativeBuildInputs = [ pkgs.cmake ]; } ''
     mkdir -p $out/include/logos $out/bin $out/lib/cmake/LogosSdk
     cp -r ${../include/logos}/. $out/include/logos/
     cp ${headers}/include/logos_types.h $out/include/
+    ${lib.concatMapStrings (h: ''
+      cp ${c2.described}/include/${h} $out/include/
+    '') shippedCHeaders}
     cp ${c2.cppGen}/bin/logos-cpp-gen $out/bin/
     cp ${logosModuleCheck}/bin/logos-module-check $out/bin/
     cp ${../cmake/LogosSdkConfig.cmake} $out/lib/cmake/LogosSdk/LogosSdkConfig.cmake
+    # ARCH_INDEPENDENT: `LogosSdk::sdk` is headers only, and the Android and iOS builds use this
+    # prefix from another architecture's toolchain.
+    cat > version.cmake <<'EOF'
+    include(CMakePackageConfigHelpers)
+    write_basic_package_version_file("''${OUT}" VERSION "''${VERSION}"
+      COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+    EOF
+    cmake -DOUT=$out/lib/cmake/LogosSdk/LogosSdkConfigVersion.cmake -DVERSION=${sdkVersion} \
+      -P version.cmake
     chmod +x $out/bin/logos-cpp-gen $out/bin/logos-module-check
     test -s $out/include/logos/sdk/sdk.hpp
     test -s $out/include/logos_types.h
+    grep -q 'PACKAGE_VERSION "${sdkVersion}"' $out/lib/cmake/LogosSdk/LogosSdkConfigVersion.cmake
   '';
+
+  # The installed package as a module project sees it, with nothing else on the include path: every
+  # header the prefix ships compiles alone, as C++ and the C headers as C too (`-c`: the cc wrapper
+  # adds its `-L` flags to `-fsyntax-only`, which -Werror then refuses on macOS); and a CMake project
+  # finds the package by its version, refuses the next minor version, and builds and runs a program
+  # that includes every shipped header. Every part runs, so one report shows every failure.
+  c6PackageConsumer = pkgs.stdenv.mkDerivation {
+    name = "c6-package-consumer";
+    inherit src;
+    nativeBuildInputs = [ pkgs.cmake ];
+    dontConfigure = true;
+    buildPhase = ''
+      inc=${logosSdkCpp}/include
+      (cd $inc && find . -type f \( -name '*.h' -o -name '*.hpp' \) | sed 's|^\./||' | LC_ALL=C sort) \
+        > headers.txt
+      mkdir tu
+      {
+        echo "=== C6 package consumer: ${logosSdkCpp} ==="
+        echo "--- every shipped header alone, -I<prefix>/include only ($(wc -l < headers.txt) headers) ---"
+        while read -r h; do
+          printf '#include <%s>\n' "$h" > tu/one.cpp
+          if c++ -std=c++20 -Wall -Wextra -Wpedantic -Werror -fvisibility=hidden -I$inc \
+              -c tu/one.cpp -o tu/one.o > tu/err.txt 2>&1; then
+            echo "ok   c++20 $h"
+          else
+            echo "FAIL c++20 $h"
+            head -n 5 tu/err.txt || true
+          fi
+          case "$h" in
+            *.h)
+              printf '#include <%s>\n' "$h" > tu/one.c
+              if cc -std=c11 -Wall -Wextra -Wpedantic -Werror -I$inc -c tu/one.c -o tu/one.o \
+                  > tu/err.txt 2>&1; then
+                echo "ok   c11   $h"
+              else
+                echo "FAIL c11   $h"
+                head -n 5 tu/err.txt || true
+              fi
+              ;;
+          esac
+        done < headers.txt
+
+        # consumer <find_package version> <EXACT or empty> <ok|refused>
+        consumer() {
+          echo "--- find_package(LogosSdk $1''${2:+ $2}): expect $3 ---"
+          rm -rf b
+          if cmake -S tests/c6/consumer -B b -DCMAKE_PREFIX_PATH=${logosSdkCpp} \
+              -DLOGOS_SDK_REQUEST="$1" -DLOGOS_SDK_EXACT="$2" \
+              -DLOGOS_SDK_EXPECTED_VERSION=${sdkVersion} -DLOGOS_SDK_HEADERS=$PWD/headers.txt \
+              > b.log 2>&1; then
+            if [ "$3" = refused ]; then
+              echo "FAIL found the package for a version it must refuse"
+            elif cmake --build b > b.log 2>&1 && ./b/logos_sdk_consumer; then
+              echo "ok   found; built and ran a program including all $(wc -l < headers.txt) headers"
+            else
+              echo "FAIL the consumer did not build or run"
+              tail -n 20 b.log || true
+            fi
+          elif [ "$3" = refused ]; then
+            echo "ok   refused"
+          else
+            echo "FAIL configure"
+            grep -v '^--' b.log | head -n 20 || true
+          fi
+        }
+        consumer ${sdkVersion} EXACT ok
+        consumer ${lib.versions.majorMinor sdkVersion} "" ok
+        consumer ${lib.versions.major sdkVersion}.${
+          toString (lib.toInt (lib.versions.minor sdkVersion) + 1)
+        } "" refused
+      } 2>&1 | tee report.txt
+      if grep -q '^FAIL' report.txt; then
+        echo "FAILED C6 package consumer: $(grep -c '^FAIL' report.txt) failure(s)" | tee -a report.txt
+        exit 1
+      fi
+      echo "PASSED C6 package consumer" | tee -a report.txt
+    '';
+    installPhase = ''
+      mkdir -p $out
+      cp report.txt headers.txt $out/
+    '';
+  };
 
   # The phone builds (mobile plan M2.4).
   mobileModule = import ./mobile-module.nix {
@@ -299,11 +407,13 @@ let
     c6-template-cmake = c6TemplateCmake;
     c6-module-check = c6ModuleCheck;
     c6-p5-dual-coload = c6P5DualCoload;
+    c6-package-consumer = c6PackageConsumer;
   };
 
   darwinChecks = {
     c6-template-cmake = c6TemplateCmake;
     c6-module-check = c6ModuleCheck;
+    c6-package-consumer = c6PackageConsumer;
   };
 in
 {
