@@ -493,6 +493,34 @@ TEST(lease_renews_ahead_of_expiry_onto_a_new_handle) {
     CHECK_EQ(f.rc.renews.load(), 2);
 }
 
+// [ROUTE-LEASE R2; Fable F5] In the blocking form the use that ran a renewal, and each use that waited for it, gets the
+// new handle whatever it has left: no better handle exists. Here a deadline longer than the validity.
+TEST(lease_hands_the_renewed_handle_to_the_uses_that_waited) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    f.now = kT0 + kValidity - 1000;
+    std::atomic<bool> in_renewal{false};
+    std::atomic<bool> go{false};
+    f.rc.before_blocking = [&](std::string_view m) {
+        if (m != "renew_route") return;
+        in_renewal = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    std::optional<Result<Route>> ran, waited;
+    std::thread a([&] { ran = lease.route(kValidity * 2); });
+    CHECK(eventually([&] { return in_renewal.load(); }));
+    std::thread b([&] { waited = lease.route(kValidity * 2); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // b waits for a's renewal
+    go = true;
+    a.join();
+    b.join();
+    CHECK(ran.has_value() && ran->has_value());
+    CHECK(waited.has_value() && waited->has_value() && ran.has_value() && ran->has_value() &&
+          (*waited)->route_id() == (*ran)->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+}
+
 TEST(lease_renewal_floor_is_five_seconds) {
     Fixture f(20'000);  // a tenth is 2 s: the 5 s floor decides
     RouteLease lease = f.lease();

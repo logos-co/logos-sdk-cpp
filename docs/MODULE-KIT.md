@@ -342,7 +342,7 @@ The C++ choices:
   new route, with a fresh request key, once a renewal was refused with `NOT_AUTHORISED`, or with `NOT_READY` after
   the handle's end (R4). A failed renewal keeps the handle while it has the deadline left.
   Renewals and opens run one at a time; a second thread waits for the running one rather than take a handle that may
-  end first.
+  end first, and then gets the new handle as the first does, whatever it has left: no better one exists.
 - Calls: `lease.call([&](const Route& r) { return ...; }, deadline_ms)` runs the call, and once more on another
   handle when it failed with a code that `retry_is_safe` allows, `NOT_AUTHORISED` or `NOT_READY` only (R7). Build the
   request outside the lambda, so a retry reuses its idempotency values. `TRANSPORT_ERROR` is never retried: it does not
@@ -362,6 +362,12 @@ The C++ choices:
   handle while it has the deadline left and refuses with `NOT_READY` otherwise. `route_async(deadline_ms, cb)` calls
   `cb` there with a handle that has it, or with the renewal's or open's failure, also when that renewal blocked on
   another thread that uses the same lease. The hook runs on the module thread.
+  - The first `route()` there always answers `NOT_READY` and opens the route in the background: start with
+    `route_async`.
+  - Give a deadline there. Without one the lease asks only that some time is left, and a call that outlives the
+    handle's session ends with `TRANSPORT_ERROR`, which is never retried.
+  - A deadline longer than the route's validity can never be met: `route(deadline_ms)` refuses it every time, and
+    `route_async` answers `NOT_READY` after each renewal. (Off the module thread, every use with it renews.)
 - `lease.close()` releases the lease's handles and, off a confined module's thread, closes its route at the Runtime;
   it never opens again. `RouteSet::close()` closes its leases too, first: a thread waiting for a lease's renewal then
   returns `NOT_READY`. A `route_async` callback still waiting then is not called.

@@ -3094,10 +3094,12 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 const bool usable = usable_locked(refused);
                 if (usable && !due_locked(t, deadline)) return current;
                 if (waited) {
-                    // The renewal waited for was this use's: at most one per use (R4).
-                    if (usable && fits_locked(t, deadline)) return current;
+                    // The renewal waited for was this use's: at most one per use (R4). Like the use that ran it, this
+                    // one gets the new handle whatever it has left, since no better handle exists [IMPL; Fable F5];
+                    // after a failure, the current handle while it has the deadline left.
+                    if (usable && (!last_failure.has_value() || fits_locked(t, deadline))) return current;
                     if (last_failure.has_value()) return unexpected(*last_failure);
-                    return unexpected(Failure(ErrorCode::NotReady, "no handle of the lease has the deadline left"));
+                    return unexpected(Failure(ErrorCode::NotReady, "the lease has no usable handle"));
                 }
                 s = live_set();
                 a = ask_locked();
