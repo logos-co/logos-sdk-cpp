@@ -58,7 +58,11 @@ This guide explains how to author, build, test, and package Logos native modules
      request.access.subscribe_events = Meter::access({Meter::event_root_changed_event});
      auto opened = routes.open_route(std::move(request));
      ```
-     A list left out permits every declaration of its kind, and an empty list permits none.
+     A list left out permits every declaration of its kind, and an empty list permits none. Both event
+     lists govern delivery to the consumer: an event arrives only when `publish_events` and
+     `subscribe_events` both permit it, so an empty `publish_events` lets no event through, whatever
+     `subscribe_events` says (RUNTIME l.2923, l.2925, l.2937). Leave `publish_events` out unless the route
+     is to receive fewer events.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 
