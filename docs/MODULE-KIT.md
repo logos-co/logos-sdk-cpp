@@ -46,6 +46,19 @@ This guide explains how to author, build, test, and package Logos native modules
      auto opened = routes.open_route(::logos::client::MeterModuleClient::route_request());
      ```
      Do not hand-type a root or build the schema response yourself.
+     It also carries the declaration root of each method and event such a route exposes, its interfaces'
+     included: `method_root_<method>` and `event_root_<event>`, named as the client's calls and
+     `subscribe_<event>` are. `access({...})` builds one list of a route's `access` from them, sorted and
+     without duplicates as the Runtime requires (`::logos::sdk::access_list`). A route that may call only
+     `read` and receive only `changed_event`:
+     ```cpp
+     using Meter = ::logos::client::MeterModuleClient;
+     auto request = Meter::route_request();
+     request.access.methods = Meter::access({Meter::method_root_read});
+     request.access.subscribe_events = Meter::access({Meter::event_root_changed_event});
+     auto opened = routes.open_route(std::move(request));
+     ```
+     A list left out permits every declaration of its kind, and an empty list permits none.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 

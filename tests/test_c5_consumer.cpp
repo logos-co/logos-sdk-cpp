@@ -3872,4 +3872,42 @@ TEST(c5_fresh_request_key_is_128_random_bits) {
     CHECK_EQ(logos::sdk::RouteSet::request_key_text(z), std::string("sdk-req-ab000000000000000000000000000001"));
 }
 
+TEST(c5_access_list_is_ascending_without_duplicates) {
+    // [SPEC RUNTIME l.2932-2933] Strictly ascending by each element's deterministic-CBOR encoding, no
+    // duplicates: the Runtime refuses any other list and never sorts one.
+    using Root = std::array<std::uint8_t, 32>;
+    Root a{}, b{}, c{};
+    a[0] = 0x01;
+    b[0] = 0x02;
+    c[0] = 0x01;
+    c[31] = 0xff;
+    const std::vector<Root> list = logos::sdk::access_list({b, c, a, b, c, a});
+    CHECK_EQ(list.size(), 3u);
+    CHECK(list.size() == 3u && list[0] == a && list[1] == c && list[2] == b);
+    std::vector<std::vector<std::uint8_t>> encoded;
+    for (const Root& r : list) {
+        std::vector<std::uint8_t> e;
+        logos::sdk::cbor::Writer w(e);
+        w.bytes(r);
+        encoded.push_back(std::move(e));
+    }
+    for (std::size_t i = 1; i < encoded.size(); ++i) CHECK(encoded[i - 1] < encoded[i]);
+    // An empty list is present: it permits no declaration of its kind (l.2937).
+    CHECK(logos::sdk::access_list({}).empty());
+
+    // The request carries the list as built: `a`, `c`, `b` in that order under "methods".
+    logos::sdk::RouteRequest req;
+    req.request_key = "k";
+    req.access.methods = list;
+    req.access.subscribe_events = logos::sdk::access_list({});
+    const std::vector<std::uint8_t> bytes = logos::sdk::detail::encode_establish_route_request(req);
+    auto at = [&](const Root& r) {
+        std::vector<std::uint8_t> needle{0x58, 0x20};
+        needle.insert(needle.end(), r.begin(), r.end());
+        return std::search(bytes.begin(), bytes.end(), needle.begin(), needle.end()) - bytes.begin();
+    };
+    const auto end = static_cast<std::ptrdiff_t>(bytes.size());
+    CHECK(at(a) < at(c) && at(c) < at(b) && at(b) < end);
+}
+
 }  // namespace

@@ -270,9 +270,81 @@ let
     cat $out/responses.txt
     [ $fail = 0 ] || exit 1
   '';
+
+  # [SPEC RUNTIME l.2926-2930] The declaration root of each method and event a route to a description's
+  # primary contract exposes, as logos-sdk-common's `declarationRoot` makes it over the documents accepted
+  # again from the sources the description carries: the reference for the `method_root_*` and
+  # `event_root_*` constants `<stem>_client.hpp` carries (`tests/nim/c5_declaration_roots.nim`, compiled
+  # inside `lcn-common`'s derivation as the schema verdicts are).
+  declarationRootRef = lcnCommon.overrideAttrs (old: {
+    pname = "c5-declaration-roots";
+    postUnpack = (old.postUnpack or "") + ''
+      cp ${../tests/nim/c5_declaration_roots.nim} $sourceRoot/c5_declaration_roots.nim
+    '';
+    buildPhase = ''
+      runHook preBuild
+      nim c -d:release --outdir:build/bin c5_declaration_roots.nim
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm755 build/bin/c5_declaration_roots $out/bin/c5-declaration-roots
+    '';
+    meta = (old.meta or { }) // {
+      mainProgram = "c5-declaration-roots";
+    };
+  });
+  # Every description: a program built on the rendered client header prints each root constant under the
+  # method or event its comment names, and the lines equal the reference's (none missing, none extra).
+  accessRoots = pkgs.runCommandCC "c5-access-roots" { nativeBuildInputs = [ cppGen ]; } ''
+    mkdir -p $out
+    fail=0
+    for d in ${descriptions}/*.lcnbd; do
+      f=$(basename $d .lcnbd)
+      ${declarationRootRef}/bin/c5-declaration-roots $d > lines.txt
+      LC_ALL=C sort lines.txt > want.txt
+      if [ "$(cat want.txt)" = - ]; then
+        echo "$f: no primary contract" >> $out/roots.txt
+        continue
+      fi
+      rm -rf c
+      mkdir c
+      logos-cpp-gen client $d --out:c
+      h=$(cd c && ls *_client.hpp)
+      cls=$(sed -n 's/^class \([A-Za-z0-9_]*\) {$/\1/p' c/$h)
+      {
+        printf '#include "%s"\n#include <cstdio>\n' "$h"
+        # [[maybe_unused]]: a contract may expose no method and no event (demo, quiet_module, recursive).
+        printf '[[maybe_unused]] static void put(const char* kind, const char* name,\n'
+        printf '                                 const std::array<std::uint8_t, 32>& root) {\n'
+        printf '    std::printf("%%s %%s ", kind, name);\n    for (auto x : root) std::printf("%%02x", x);\n'
+        printf '    std::printf("\\n");\n}\nint main() {\n'
+        awk -v cls="$cls" '
+          /^    \/\/ (method|event) `[^`]+`$/ { kind = $2; name = $3; gsub(/`/, "", name); next }
+          kind != "" {
+            if (!match($0, /(method|event)_root_[A-Za-z0-9_]+ = /)) { print "a root comment without its constant" > "/dev/stderr"; exit 1 }
+            printf "    put(\"%s\", \"%s\", logos::client::%s::%s);\n", kind, name, cls, substr($0, RSTART, RLENGTH - 3)
+            kind = ""
+          }
+        ' c/$h
+        printf '    return logos::client::%s::access({}).empty() ? 0 : 1;\n}\n' "$cls"
+      } > c/main.cpp
+      c++ ${toolflags} -pthread -I${src}/include -I${headers}/include -I${described}/include \
+        -I${readerHeaders}/include -I${rendered} -I${renderedExtra} -Ic -o c/main c/main.cpp
+      ./c/main > lines.txt
+      LC_ALL=C sort lines.txt > got.txt
+      if ! diff want.txt got.txt >&2; then
+        echo "$f: $h carries other method or event roots than common's declarationRoot" >&2; fail=1; continue
+      fi
+      echo "$f: $(wc -l < want.txt) roots" >> $out/roots.txt
+    done
+    cat $out/roots.txt
+    [ $fail = 0 ] || exit 1
+  '';
 in
 {
   inherit
+    declarationRootRef
+    accessRoots
     schemaResponseRef
     schemaResponses
     descriptions

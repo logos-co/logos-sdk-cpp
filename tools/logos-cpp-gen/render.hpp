@@ -1223,6 +1223,48 @@ private:
     }
 
     // Typed consumer client header (`<stem>_client.hpp`, stepSDK-plan.md §3.5, §4.3; C5).
+    // An event's name in the client (`subscribe_<suffix>`, `event_root_<suffix>`): its local name when no
+    // other surface event has the same one, else its whole identifier.
+    std::string event_cpp_suffix(const SurfaceEmit& ev) const {
+        auto local_part = [](const std::string& id) {
+            const std::size_t dot = id.rfind('.');
+            return dot == std::string::npos ? id : id.substr(dot + 1);
+        };
+        std::size_t same = 0;
+        for (const SurfaceEmit& x : d_.surface_events) same += local_part(x.id) == local_part(ev.id) ? 1 : 0;
+        return method_cpp_name(same == 1 ? local_part(ev.id) : ev.id);
+    }
+
+    // [SPEC RUNTIME l.2926-2930] The declaration root of each method and event a route selecting the primary
+    // contract exposes, its interfaces' included (the description's surface; core's `selectContract`): the
+    // schema subtree root the description carries for the declaration, which a route's `access` names. Each
+    // follows a comment naming its method or event, and `access` builds one list from them.
+    std::string client_access_roots() const {
+        auto subtree = [&](std::uint32_t di, const std::string& name, const char* kind) -> const Bytes& {
+            const Declaration& decl = doc(di).declarations[decl_index_.at({di, name})];
+            if (decl.kind != kind) throw RenderError(name + " is not a " + kind + " declaration");
+            if (decl.subtree.size() != 32) throw RenderError(name + ": a subtree root is 32 bytes");
+            return decl.subtree;
+        };
+        std::string b =
+            "    // [SPEC RUNTIME l.2926-2930] The declaration root of each method and event a route to this contract\n"
+            "    // exposes, as the description carries them: what a route's `access` lists name.\n";
+        for (const SurfaceCall& m : d_.surface_methods)
+            b += "    // method `" + m.bare + "`\n    static constexpr std::array<std::uint8_t, 32> method_root_" +
+                 method_cpp_name(m.bare) + " = " + bytes_init(subtree(m.doc, m.name, "method")) + ";\n";
+        for (const SurfaceEmit& ev : d_.surface_events)
+            b += "    // event `" + ev.id + "`\n    static constexpr std::array<std::uint8_t, 32> event_root_" +
+                 event_cpp_suffix(ev) + " = " + bytes_init(subtree(ev.doc, ev.id, "event")) + ";\n";
+        b += "\n    // [SPEC RUNTIME l.2932-2933] One `access` list (`methods`, `publish_events` or `subscribe_events`)\n"
+             "    // from those roots, in the order a route request requires and without duplicates, e.g.\n"
+             "    // `r.access.methods = access({method_root_a, method_root_b});`. Leaving a list out permits every\n"
+             "    // declaration of its kind; an empty list permits none.\n"
+             "    static std::vector<std::array<std::uint8_t, 32>> access(\n"
+             "        std::initializer_list<std::array<std::uint8_t, 32>> roots) {\n"
+             "        return ::logos::sdk::access_list(roots);\n    }\n\n";
+        return b;
+    }
+
     std::string client_header(const std::string& types_header) const {
         const std::string stem = d_.c.stem;
         const std::string guard = "LOGOS_CPP_GEN_" + stem + "_CLIENT_HPP";
@@ -1234,7 +1276,8 @@ private:
                         "#ifndef " + guard + "\n#define " + guard + "\n\n";
         b += "#include \"" + types_header + "\"\n";
         b += "#include <logos/sdk/consumer.hpp>\n\n";
-        b += "#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <optional>\n#include <utility>\n\n";
+        b += "#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <initializer_list>\n#include <optional>\n"
+             "#include <utility>\n#include <vector>\n\n";
         b += "namespace logos {\nnamespace client LOGOS_SDK_HIDDEN {\n\n";
         b += "class " + cls + " {\npublic:\n";
         // [SPEC INTERFACE §5.1] What a route that selects the primary contract carries, so that a consumer
@@ -1257,6 +1300,7 @@ private:
                  "        r.contract_root = contract_root;\n"
                  "        r.schema_cbor.assign(schema_response.begin(), schema_response.end());\n"
                  "        return r;\n    }\n\n";
+            b += client_access_roots();
         }
         b += "    " + cls + "() noexcept = default;\n";
         b += "    explicit " + cls + "(::logos::sdk::Route route) noexcept : route_(std::move(route)) {}\n\n";
@@ -1293,18 +1337,10 @@ private:
         }
 
         // Event subscriptions: short local name when unique, else full underscored id.
-        std::map<std::string, std::size_t> local_counts;
-        auto local_part = [](const std::string& id) {
-            const std::size_t dot = id.rfind('.');
-            return dot == std::string::npos ? id : id.substr(dot + 1);
-        };
-        for (const SurfaceEmit& ev : d_.surface_events) ++local_counts[local_part(ev.id)];
         for (const SurfaceEmit& ev : d_.surface_events) {
             const std::uint32_t ev_idx = decl_index_.at({ev.doc, ev.id});
             const std::string ev_t = type_expr(ev.doc, *doc(ev.doc).declarations[ev_idx].body);
-            const std::string loc = local_part(ev.id);
-            const std::string raw_suffix = local_counts[loc] == 1 ? loc : ev.id;
-            const std::string sub_fn = "subscribe_" + method_cpp_name(raw_suffix);
+            const std::string sub_fn = "subscribe_" + event_cpp_suffix(ev);
             b += "    template <class OnEvent>\n";
             b += "    ::logos::sdk::Result<::logos::sdk::Subscription> " + sub_fn +
                  "(OnEvent&& on_event, ::logos::sdk::EndCallback on_end = {}, "

@@ -43,6 +43,7 @@
 #include "utf8.hpp"
 #include "wipe.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -52,6 +53,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -364,11 +366,26 @@ enum class RouteState : std::uint8_t {
     Establishing = 4,
 };
 
+// [SPEC RUNTIME l.2922-2937] A route's method and event scope: each list holds declaration roots of the
+// selected contract (a generated client's `method_root_*` and `event_root_*`); an absent list permits every
+// declaration of its kind, an empty one none. Build each present list with `access_list`.
 struct RouteAccess {
     std::optional<std::vector<std::array<std::uint8_t, 32>>> methods;
     std::optional<std::vector<std::array<std::uint8_t, 32>>> publish_events;
     std::optional<std::vector<std::array<std::uint8_t, 32>>> subscribe_events;
 };
+
+// [SPEC RUNTIME l.2932-2933] One `route_access` list from declaration roots, strictly ascending in the
+// bytewise order of each element's deterministic-CBOR encoding and without duplicates: the Runtime refuses
+// any other list with INVALID_PARAMS and never sorts one. Every root encodes as the same two-byte head
+// (a 32-byte bstr) and then its bytes, so the encodings order as the roots do.
+inline std::vector<std::array<std::uint8_t, 32>> access_list(
+    std::initializer_list<std::array<std::uint8_t, 32>> roots) {
+    std::vector<std::array<std::uint8_t, 32>> out(roots.begin(), roots.end());
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
 
 struct RouteProviderAddress {
     std::string provider;
