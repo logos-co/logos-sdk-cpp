@@ -385,6 +385,10 @@ The C++ choices:
 - `lease.close()` releases the lease's handles and, off a confined module's thread, closes its route at the Runtime;
   it never opens again. `RouteSet::close()` closes its leases too, first: a thread waiting for a lease's renewal then
   returns `NOT_READY`. A `route_async` callback still waiting then is not called.
+- Known follow-up (Fable's close of the lease review, 2026-12-10): if an allocation fails while a renewal's end
+  answers the waiting `route_async` callbacks (`LeaseShared::settle`), the callbacks it has already taken from the
+  waiting list can be lost, never called. This happens only when memory runs out. Logos-sdk-common's `ROUTE-LEASE.md`
+  lists the follow-ups for the shared rows and the stand-in.
 
 ## 8. Packaging & CMake / Nix Integration
 
