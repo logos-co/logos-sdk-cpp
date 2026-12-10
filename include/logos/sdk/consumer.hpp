@@ -2688,9 +2688,11 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         bool reopened = false;
     };
 
-    // What one replacement asks the Runtime: a renewal of `route_id`, or an open.
+    // What one replacement asks the Runtime: a renewal of `route_id`, or an open. `handle_ended`: the current handle's
+    // end was reported when it was asked.
     struct Ask {
         bool reopen = false;
+        bool handle_ended = false;
         std::string route_id;
         std::string key;
     };
@@ -2712,7 +2714,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     std::string route_id;
     std::optional<std::uint64_t> expires_at;
     std::int64_t validity = 0;            // R1: `expires_at` minus the clock when the lease learned it
-    bool route_ended = false;             // a renewal was refused with NOT_AUTHORISED (R4)
+    bool route_ended = false;             // a renewal said the route ended (R4, `route_gone`)
     std::optional<Failure> last_failure;  // of the last renewal or open
     std::deque<Route> retired;            // R5
     std::deque<LeaseReplacement> hooks;   // R6, in the order of the replacements
@@ -2749,18 +2751,31 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         const std::int64_t left = left_locked(t);
         return left > 0 && (!deadline.has_value() || left >= static_cast<std::int64_t>(*deadline));
     }
-    // A call may still use the current handle: its route is not known to have ended, and it is not `refused`.
+    // A call may still use the current handle: its end was not reported, its route is not known to have ended, and it is
+    // not `refused`.
     bool usable_locked(std::uint64_t refused) const noexcept {
         return current && !route_ended && current.route_id() != refused && !current.end_reason().has_value();
     }
-    // [ROUTE-LEASE R4] The next replacement opens a new route: there is none, or it ended.
-    bool reopen_locked() const noexcept { return !current || route_ended || current.end_reason().has_value(); }
+    // [ROUTE-LEASE R4] The next replacement opens a new route: there is none, or a renewal said it ended. A handle's
+    // end alone does not: the next replacement renews first (`route_gone`).
+    bool reopen_locked() const noexcept { return !current || route_ended; }
+
+    // [ROUTE-LEASE R4] A refused renewal says the route ended: `NOT_AUTHORISED` [SPEC RUNTIME l.3094, l.3342-3344], or
+    // `NOT_READY` once the handle's end was reported (a closed or failed route is not renewed either, l.3094, and its
+    // refusal is classified by cause, l.3343, l.1261-1262). A handle's end alone does not say it: `observe_end` reports
+    // the loss of the handle's invocation path [SPEC INTERFACE l.1443], `TRANSPORT_ERROR` when no cause is known
+    // (l.1456), and connection loss alone need not make the route terminal [SPEC RUNTIME l.3335]. A renewal then makes
+    // a replacement session for the same route (l.3338).
+    static bool route_gone(ErrorCode refusal, bool handle_ended) noexcept {
+        return refusal == ErrorCode::NotAuthorised || (handle_ended && refusal == ErrorCode::NotReady);
+    }
 
     // [ROUTE-LEASE R4; G339] The first open has the request's key (a fresh one when it has none), every later open and
     // every renewal a fresh one [SPEC RUNTIME l.3072-3082].
     Ask ask_locked() {
         Ask a;
         a.reopen = reopen_locked();
+        a.handle_ended = current && current.end_reason().has_value();
         a.route_id = route_id;
         if (a.reopen && !first_key_used && !request.request_key.empty()) {
             a.key = request.request_key;
@@ -2802,13 +2817,13 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         return Made{std::move(*route), rid, rec->expires_at, false};
     }
 
-    // One replacement with blocking Runtime Control calls: a renewal, then an open when it was refused with
-    // NOT_AUTHORISED [SPEC RUNTIME l.3094, l.3342-3344], which `ended` reports (R4).
+    // One replacement with blocking Runtime Control calls: a renewal, then an open when its refusal says the route
+    // ended (`route_gone`), which `ended` reports (R4).
     Result<Made> replace_blocking(const std::shared_ptr<State>& s, const Ask& a, bool& ended) const {
         if (!a.reopen) {
             auto raw = RouteSet::call_rc_raw_in(s, "renew_route", encode_renew_route_request(a.route_id, a.key));
             if (raw) return made_from_renewal(s, a.route_id, parse_renew_response(*raw));
-            if (raw.error().code != ErrorCode::NotAuthorised) return unexpected(std::move(raw).error());
+            if (!route_gone(raw.error().code, a.handle_ended)) return unexpected(std::move(raw).error());
             ended = true;
         }
         auto raw = RouteSet::call_rc_raw_in(s, "establish_route",
@@ -3020,8 +3035,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             return;
         }
         std::weak_ptr<LeaseShared> weak = weak_from_this();
-        CompletionCallback cb([weak, reopen = a.reopen, rid = a.route_id](Result<std::vector<std::uint8_t>> raw) {
-            if (auto self = weak.lock()) self->on_async_answer(reopen, rid, std::move(raw));
+        CompletionCallback cb([weak, reopen = a.reopen, handle_ended = a.handle_ended,
+                               rid = a.route_id](Result<std::vector<std::uint8_t>> raw) {
+            if (auto self = weak.lock()) self->on_async_answer(reopen, handle_ended, rid, std::move(raw));
         });
         const std::vector<std::uint8_t> bytes =
             a.reopen ? establish_bytes(a.key) : encode_renew_route_request(a.route_id, a.key);
@@ -3043,7 +3059,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         pending.emplace(std::move(call));
     }
 
-    void on_async_answer(bool reopen, const std::string& rid, Result<std::vector<std::uint8_t>> raw) {
+    void on_async_answer(bool reopen, bool handle_ended, const std::string& rid, Result<std::vector<std::uint8_t>> raw) {
         std::optional<PreparedCall> done;
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -3068,7 +3084,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             finish_async(made_from_renewal(s, rid, parse_renew_response(*raw)));
             return;
         }
-        if (raw.error().code != ErrorCode::NotAuthorised) {
+        if (!route_gone(raw.error().code, handle_ended)) {
             finish_async(unexpected(std::move(raw).error()));
             return;
         }
@@ -3235,9 +3251,10 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
 
 }  // namespace detail
 
-// [ROUTE-LEASE] One route kept usable for as long as a consumer needs it: renewed ahead of its expiry onto a new handle
-// (R2), re-opened after its end (R4), the replaced handles kept until their own end (R5), and a hook that carries
-// subscriptions to each new handle (R6). Copies share one lease. Made by `RouteSet::lease`; closed with its route set.
+// [ROUTE-LEASE] One route kept usable for as long as a consumer needs it: renewed ahead of its expiry, or after its
+// handle's end, onto a new handle (R2), re-opened after the route's end (R4), the replaced handles kept until their own
+// end (R5), and a hook that carries subscriptions to each new handle (R6). Copies share one lease. Made by
+// `RouteSet::lease`; closed with its route set.
 //
 // Off a confined module's thread a use may block on the renewal or the open. On it (R8) they run as prepared Runtime
 // Control calls: `route` hands out the current handle while it has the deadline left, and refuses with `NOT_READY`
@@ -3247,8 +3264,9 @@ public:
     RouteLease() noexcept = default;
     explicit operator bool() const noexcept { return shared_ != nullptr; }
 
-    // The handle for a call that needs `deadline_ms` (none: any time left). It renews first when due (R2), and opens a
-    // new route when the last one ended (R4). A failed renewal keeps the current handle while it has the deadline left.
+    // The handle for a call that needs `deadline_ms` (none: any time left). It renews first when due (R2) or when the
+    // handle's end was reported, and opens a new route when the renewal says the route ended (R4). A failed renewal
+    // keeps the current handle while it has the deadline left.
     Result<Route> route(std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
         return shared_->acquire(deadline_ms, 0);

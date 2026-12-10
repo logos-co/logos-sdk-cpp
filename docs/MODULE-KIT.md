@@ -337,8 +337,10 @@ The C++ choices:
   `LeaseOptions::clock` is the wall clock, Unix milliseconds, read at each use (R3); empty, the system's.
   `LeaseOptions::on_replaced` is the replacement hook (R6).
 - `lease.route(deadline_ms)` gives the handle for a call. It renews first when less than
-  `max(validity / 10, kLeaseRenewFloorMs)` is left, or less than the deadline (R2), and opens a new route, with a
-  fresh request key, once the last one ended (R4). A failed renewal keeps the handle while it has the deadline left.
+  `max(validity / 10, kLeaseRenewFloorMs)` is left, or less than the deadline (R2), or when the handle's end was
+  reported: a handle's end is not its route's, and a renewal makes a new handle for the same route (R4). It opens a
+  new route, with a fresh request key, once a renewal was refused with `NOT_AUTHORISED`, or with `NOT_READY` after
+  the handle's end (R4). A failed renewal keeps the handle while it has the deadline left.
   Renewals and opens run one at a time; a second thread waits for the running one rather than take a handle that may
   end first.
 - Calls: `lease.call([&](const Route& r) { return ...; }, deadline_ms)` runs the call, and once more on another

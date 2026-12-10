@@ -195,7 +195,8 @@ struct MockRc {
     std::mutex mu;
     std::vector<std::string> keys;                 // of each establish_route
     std::map<std::string, std::uint64_t> expiry;   // route id -> expires_at
-    std::map<std::string, bool> ended;             // closed at the Runtime
+    std::map<std::string, bool> closed;            // closed at the Runtime
+    std::map<std::string, bool> revoked;           // revoked at the Runtime
     std::deque<MockHandle> handles;                // every materialization, in order
     std::deque<MockCall> prepared;                 // the prepared Runtime Control calls
     int next_route = 1;
@@ -233,9 +234,11 @@ struct MockRc {
             renews.fetch_add(1);
             const std::string id = text_field(params, "route");
             if (renew_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(renew_code.load()), {}};
-            // [SPEC RUNTIME l.3094] An expired or closed route is not renewed.
+            // [SPEC RUNTIME l.3094, l.3343] A closed, revoked or expired route is not renewed, refused by cause
+            // (l.1261-1262): closure is a readiness failure, revocation and expiry are authorization failures.
             const auto e = expiry.find(id);
-            if (ended[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
+            if (revoked[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
+            if (closed[id]) return {LOGOS_ERR_NOT_READY, {}};
             std::optional<std::uint64_t> exp;
             if (validity > 0) {
                 exp = now() + validity;
@@ -248,7 +251,7 @@ struct MockRc {
         }
         if (method == "close_route") {
             closes.fetch_add(1);
-            ended[text_field(params, "route")] = true;
+            closed[text_field(params, "route")] = true;
             w.map(1);
             w.text("state");
             w.text("closed");
@@ -289,6 +292,15 @@ struct MockRc {
     std::string key(std::size_t i) {
         std::lock_guard<std::mutex> lock(mu);
         return i < keys.size() ? keys[i] : std::string("(none)");
+    }
+    // The route's end at the Runtime, before its handles hear of it.
+    void revoke(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mu);
+        revoked[id] = true;
+    }
+    void close(const std::string& id) {
+        std::lock_guard<std::mutex> lock(mu);
+        closed[id] = true;
     }
 
     static const logos_runtime_control_vtable_t* vtable() {
@@ -527,16 +539,76 @@ TEST(lease_reopens_after_the_handle_ended) {
     RouteLease lease = f.lease("caller-key");
     auto h1 = lease.route();
     CHECK(h1.has_value());
+    f.rc.revoke("route-1");
     f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);  // the route's end, reported
     auto h2 = lease.route();
     CHECK(h2.has_value() && h2->route_id() != h1->route_id());
-    CHECK_EQ(f.rc.renews.load(), 0);  // ended: no renewal first
+    // The handle's end alone does not say the route ended: one renewal, refused, then the open.
+    CHECK_EQ(f.rc.renews.load(), 1);
     CHECK_EQ(f.rc.establishes.load(), 2);
     CHECK_EQ(lease.runtime_route_id(), std::string("route-2"));
     // [SPEC RUNTIME l.3074-3082] Not the first key: that one would replay the ended route.
     CHECK(f.rc.key(1) != f.rc.key(0));
     CHECK(f.rc.key(1).rfind("sdk-req-", 0) == 0);
     CHECK_EQ(f.replacements(), 1u);
+    CHECK(f.replacements() == 1u && f.replaced[0].reopened);
+    // Once a renewal said the route ended, a use opens without one; with a fresh key too.
+    f.rc.revoke("route-2");
+    f.rc.handle(1).end(LOGOS_ERR_NOT_AUTHORISED);
+    f.rc.establish_code = LOGOS_ERR_NOT_AUTHORISED;
+    auto refused = lease.route();
+    CHECK(!refused.has_value() && refused.error().code == ErrorCode::NotAuthorised);
+    CHECK_EQ(f.rc.renews.load(), 2);
+    f.rc.establish_code = LOGOS_OK;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 2);
+    CHECK_EQ(f.rc.establishes.load(), 4);
+    CHECK(f.rc.key(3) != f.rc.key(0));
+}
+
+// [SPEC INTERFACE l.1443, l.1456; RUNTIME l.3335, l.3338] A handle that ended with TRANSPORT_ERROR lost its invocation
+// path, not its route: the renewal makes a replacement handle for the same route.
+TEST(lease_renews_after_a_handle_ended_with_transport_error) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    f.rc.handle(0).end(LOGOS_ERR_TRANSPORT);
+    auto h2 = lease.route();
+    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-1"));
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + kValidity));
+    CHECK_EQ(f.replacements(), 1u);
+    CHECK(f.replacements() == 1u && !f.replaced[0].reopened);
+    // A refusal that does not say the route ended keeps the lease on it: the next use renews again.
+    f.rc.handle(1).end(LOGOS_ERR_TRANSPORT);
+    f.rc.renew_code = LOGOS_ERR_TRANSPORT;
+    auto refused = lease.route();
+    CHECK(!refused.has_value() && refused.error().code == ErrorCode::Transport);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    f.rc.renew_code = LOGOS_OK;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 3);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-1"));
+}
+
+// [SPEC RUNTIME l.3094, l.1261-1262] A route closed outside the lease: its handle ends with NOT_READY, and so is its
+// renewal refused. That NOT_READY after the handle's end says the route ended: the lease opens a new one. (Before the
+// end, a NOT_READY renewal keeps the handle: `lease_failed_renewal_keeps_the_handle`.)
+TEST(lease_reopens_when_a_renewal_after_the_end_is_not_ready) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    f.rc.close("route-1");
+    f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    auto h2 = lease.route();
+    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 2);
+    CHECK_EQ(lease.runtime_route_id(), std::string("route-2"));
     CHECK(f.replacements() == 1u && f.replaced[0].reopened);
 }
 
@@ -555,6 +627,7 @@ TEST(lease_reopens_when_a_late_renewal_is_refused) {
     CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + kValidity + 1 + kValidity));
     CHECK(f.replaced.size() == 1u && f.replaced[0].reopened);
     // A refused open is the use's failure; the next use tries again.
+    f.rc.revoke("route-2");
     f.rc.handle(1).end(LOGOS_ERR_NOT_AUTHORISED);
     f.rc.establish_code = LOGOS_ERR_NOT_AUTHORISED;
     auto refused = lease.route();
@@ -798,6 +871,47 @@ TEST(lease_on_a_confined_thread_renews_in_the_background) {
     CHECK_EQ(c.rc.closes.load(), 0);
 }
 
+// [ROUTE-LEASE R4, R8] The same in the background: after a TRANSPORT_ERROR end a renewal, which keeps the route; after a
+// NOT_READY end a renewal refused with NOT_READY, then the open.
+TEST(lease_on_a_confined_thread_renews_after_a_handle_end) {
+    Confined c;
+    std::atomic<int> hooks{0};
+    std::atomic<int> reopens{0};
+    LeaseOptions o;
+    o.clock = [&] { return c.now.load(); };
+    o.on_replaced = [&](const LeaseReplacement& r) {
+        hooks.fetch_add(1);
+        if (r.reopened) reopens.fetch_add(1);
+    };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    CHECK(lease->route().has_value());  // the first open, from a thread that may block
+    c.rc.handle(0).end(LOGOS_ERR_TRANSPORT);
+    std::optional<Result<Route>> during;
+    c.on_module_thread([&] { during = lease->route(); });
+    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
+    CHECK_EQ(c.rc.prepared_count(), 1u);
+    std::thread([&] { c.rc.complete(0); }).join();  // renew_route: OK
+    CHECK(eventually([&] { return hooks.load() == 1; }));
+    CHECK_EQ(reopens.load(), 0);
+    CHECK_EQ(c.rc.establishes.load(), 1);
+    CHECK_EQ(lease->runtime_route_id(), std::string("route-1"));
+    // Closed outside the lease.
+    c.rc.close("route-1");
+    c.rc.handle(1).end(LOGOS_ERR_NOT_READY);
+    c.on_module_thread([&] { during = lease->route(); });
+    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
+    CHECK_EQ(c.rc.prepared_count(), 2u);
+    std::thread([&] { c.rc.complete(1); }).join();  // renew_route: NOT_READY
+    CHECK(eventually([&] { return c.rc.prepared_count() == 3u; }));
+    std::thread([&] { c.rc.complete(2); }).join();  // establish_route
+    CHECK(eventually([&] { return hooks.load() == 2; }));
+    CHECK_EQ(reopens.load(), 1);
+    CHECK_EQ(c.rc.renews.load(), 2);
+    CHECK_EQ(lease->runtime_route_id(), std::string("route-2"));
+    c.on_module_thread([&] { lease->close(); });
+}
+
 // --- R9, and the lease's end ---------------------------------------------------------------------------
 
 TEST(lease_typed_client_follows_the_lease) {
@@ -809,15 +923,17 @@ TEST(lease_typed_client_follows_the_lease) {
     CHECK((client.call_typed<Detail, Detail>("m", Detail{}).has_value()));
     CHECK_EQ(f.rc.establishes.load(), 1);
     // Past the route's end the client's next call re-opens.
+    f.rc.revoke("route-1");
     f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
     CHECK((client.call_typed<Detail, Detail>("m", Detail{}).has_value()));
     CHECK_EQ(f.rc.establishes.load(), 2);
+    CHECK_EQ(f.rc.renews.load(), 1);
     // A refused preparation is retried on another handle, which gets the callback.
     f.rc.handle(1).code = LOGOS_ERR_NOT_AUTHORISED;
     int done = 0;
     auto prep = client.prepare_typed<Detail, Detail>("m", Detail{}, std::nullopt, [&](Result<Detail>) { ++done; });
     CHECK(prep.has_value());
-    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.renews.load(), 2);
     CHECK_EQ(f.rc.handle(2).prepared.size(), 1u);
     prep->release();
 }
