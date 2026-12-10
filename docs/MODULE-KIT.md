@@ -360,10 +360,11 @@ The C++ choices:
 - On a confined module's thread nothing blocks (R8): the renewal or open is a prepared Runtime Control call, and the
   new handle is made on the module thread when its answer comes. Until then `route(deadline_ms)` gives the current
   handle while it has the deadline left and refuses with `NOT_READY` otherwise. `route_async(deadline_ms, cb)` calls
-  `cb` there with a handle that has it, or with the renewal's or open's failure. The hook runs on the module thread.
+  `cb` there with a handle that has it, or with the renewal's or open's failure, also when that renewal blocked on
+  another thread that uses the same lease. The hook runs on the module thread.
 - `lease.close()` releases the lease's handles and, off a confined module's thread, closes its route at the Runtime;
-  it never opens again. `RouteSet::close()` closes its leases too. A `route_async` callback still waiting then is not
-  called.
+  it never opens again. `RouteSet::close()` closes its leases too, first: a thread waiting for a lease's renewal then
+  returns `NOT_READY`. A `route_async` callback still waiting then is not called.
 
 ## 8. Packaging & CMake / Nix Integration
 

@@ -192,6 +192,8 @@ struct MockRc {
     std::atomic<int> renews{0};
     std::atomic<int> closes{0};
 
+    std::function<void(std::string_view)> before_blocking;  // runs before a blocking call is answered
+
     std::mutex mu;
     std::vector<std::string> keys;                 // of each establish_route
     std::map<std::string, std::uint64_t> expiry;   // route id -> expires_at
@@ -309,7 +311,9 @@ struct MockRc {
             sizeof(logos_runtime_control_vtable_t),
             [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
                std::uint8_t** out, std::size_t* out_n) {
-                auto [code, bytes] = static_cast<MockRc*>(b->state)->answer(m, {p, n});
+                auto* self = static_cast<MockRc*>(b->state);
+                if (self->before_blocking) self->before_blocking(m);
+                auto [code, bytes] = self->answer(m, {p, n});
                 if (code != LOGOS_OK) return answer_code(code);
                 *out_n = bytes.size();
                 *out = new std::uint8_t[bytes.size()];
@@ -910,6 +914,79 @@ TEST(lease_on_a_confined_thread_renews_after_a_handle_end) {
     CHECK_EQ(c.rc.renews.load(), 2);
     CHECK_EQ(lease->runtime_route_id(), std::string("route-2"));
     c.on_module_thread([&] { lease->close(); });
+}
+
+// [ROUTE-LEASE R8] One lease used from its module's thread and from another: a callback that waits for a renewal that
+// blocks on the other thread is answered when it ends, on the module's thread.
+TEST(lease_answers_a_waiting_callback_after_a_blocking_renewal) {
+    Confined c;
+    LeaseOptions o;
+    o.clock = [&] { return c.now.load(); };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    CHECK(lease->route().has_value());  // the first open, from a thread that may block
+    c.now = kT0 + kValidity - 2000;     // due, with 2 s left
+    std::atomic<bool> in_renewal{false};
+    std::atomic<bool> go{false};
+    c.rc.before_blocking = [&](std::string_view m) {
+        if (m != "renew_route") return;
+        in_renewal = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    std::optional<Result<Route>> renewed;
+    std::thread other([&] { renewed = lease->route(); });
+    CHECK(eventually([&] { return in_renewal.load(); }));
+    std::atomic<int> answered{0};
+    std::atomic<bool> on_thread{false};
+    Result<Route> got = unexpected(Failure(ErrorCode::Module));
+    c.on_module_thread([&] {
+        lease->route_async(3000, [&](Result<Route> r) {
+            got = std::move(r);
+            on_thread = c.is_module_thread();
+            answered.fetch_add(1);
+        });
+    });
+    CHECK_EQ(answered.load(), 0);         // the current handle does not have 3 s left: it waits
+    CHECK_EQ(c.rc.prepared_count(), 0u);  // for the running renewal, not a second one
+    go = true;
+    other.join();
+    CHECK(renewed.has_value() && renewed->has_value());
+    CHECK(eventually([&] { return answered.load() == 1; }));
+    CHECK(got.has_value() && renewed.has_value() && renewed->has_value() &&
+          got->route_id() == (*renewed)->route_id());
+    CHECK(on_thread.load());
+    CHECK_EQ(c.rc.renews.load(), 1);
+    c.on_module_thread([&] { lease->close(); });
+}
+
+// A thread that waits for a lease's background renewal returns when the route set closes: the close releases the
+// renewal's prepared call, whose completion then never comes.
+TEST(lease_wait_ends_when_its_route_set_closes) {
+    Confined c;
+    LeaseOptions o;
+    o.clock = [&] { return c.now.load(); };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    CHECK(lease->route().has_value());
+    c.now = kT0 + kValidity - 2000;
+    std::optional<Result<Route>> started;
+    c.on_module_thread([&] { started = lease->route(3000); });  // the renewal, in the background
+    CHECK(started.has_value() && !started->has_value());
+    CHECK_EQ(c.rc.prepared_count(), 1u);  // never completed
+    std::atomic<bool> done{false};
+    std::optional<Result<Route>> waited;
+    std::thread other([&] {
+        waited = lease->route();  // due: waits for the running renewal
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!done.load());
+    c.routes->close();
+    const bool returned = eventually([&] { return done.load(); });
+    CHECK(returned);
+    if (!returned) lease->close();  // the way out where the close did not reach the lease
+    other.join();
+    CHECK(waited.has_value() && !waited->has_value() && waited->error().code == ErrorCode::NotReady);
 }
 
 // --- R9, and the lease's end ---------------------------------------------------------------------------
