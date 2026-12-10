@@ -1,0 +1,177 @@
+// tests/modules/watch_confined_impl.cpp: the route lease on a confined module thread (`watch_module` rendered
+// `--confined --async-api`), for `lcn-conform consumer --lease-confined` (logos-sdk-common docs/ROUTE-LEASE.md R8).
+//
+// Its probe runs on the module thread, where a blocking Runtime Control call is refused, so the lease renews and
+// re-opens there through prepared calls. It implements the lease operations that row uses, each at the time `value`
+// (Unix ms, the stage's clock):
+// - 40 opens the lease and waits, without blocking, for `route_async`'s handle (value: its expires_at, note: its
+//   route id);
+// - 41 reads `channel` through a `MeterModuleClient` made from the lease, as a coroutine call (value: the reading,
+//   note: the route id after it);
+// - 44 answers `replaced=N reopens=N attempts=N` (value: the lease's expires_at);
+// - 47 asks the lease's plain form once for a handle with `slot` ms left (0: no deadline): code 0 and its route id,
+//   or the refusal.
+// Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
+#include "watch_module.hpp"
+#include "meter_module_client.hpp"
+#include <logos/sdk/consumer.hpp>
+
+#include <atomic>
+#include <coroutine>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace {
+
+using namespace logos::sdk;
+using logos::client::MeterModuleClient;
+using logos::module::WatchModuleBase;
+
+std::uint32_t code_of(const Failure& f) noexcept { return static_cast<std::uint32_t>(static_cast<int>(f.code)); }
+
+::watch::Probe_response make_answer(std::uint32_t code, std::uint64_t value, std::string_view note) {
+    ::watch::Probe_response resp;
+    resp.code = code;
+    resp.value = value;
+    resp.note.assign(note.data(), note.size() > 512u ? 512u : note.size());  // route ids are ASCII
+    return resp;
+}
+
+// `co_await RouteAwait{lease, deadline}`: the lease's asynchronous form (R8), whose callback runs on the module
+// thread. A callback made at once does not suspend the coroutine.
+class RouteAwait {
+public:
+    RouteAwait(RouteLease lease, std::optional<std::uint64_t> deadline)
+        : lease_(std::move(lease)), deadline_(deadline), state_(std::make_shared<State>()) {}
+
+    bool await_ready() const noexcept { return false; }
+    bool await_suspend(std::coroutine_handle<> h) {
+        auto st = state_;
+        st->handle = h;
+        lease_.route_async(deadline_, [st](Result<Route> r) {
+            bool resume = false;
+            {
+                std::lock_guard<std::mutex> lock(st->mu);
+                st->out.emplace(std::move(r));
+                resume = st->suspended;
+            }
+            if (resume) st->handle.resume();
+        });
+        std::lock_guard<std::mutex> lock(st->mu);
+        if (st->out.has_value()) return false;
+        st->suspended = true;
+        return true;
+    }
+    Result<Route> await_resume() {
+        std::lock_guard<std::mutex> lock(state_->mu);
+        return std::move(*state_->out);
+    }
+
+private:
+    struct State {
+        std::mutex mu;
+        std::optional<Result<Route>> out;
+        std::coroutine_handle<> handle{};
+        bool suspended = false;
+    };
+    RouteLease lease_;
+    std::optional<std::uint64_t> deadline_;
+    std::shared_ptr<State> state_;
+};
+
+struct LeaseProbe {
+    std::atomic<std::uint64_t> now{0};
+    std::atomic<std::uint64_t> replaced{0};
+    std::atomic<std::uint64_t> reopens{0};
+    std::atomic<std::uint64_t> attempts{0};
+};
+
+class WatchConfinedModule final : public WatchModuleBase {
+public:
+    explicit WatchConfinedModule(RouteSet set) : set_(std::move(set)), probe_(std::make_shared<LeaseProbe>()) {}
+
+    void destroy() noexcept override {
+        if (lease_.has_value()) lease_->close();
+        lease_.reset();
+        set_.close();
+    }
+
+    Task<Result<::watch::Probe_response>> probe(Invocation inv, ::watch::Probe_request req) override {
+        (void)inv;
+        if (req.value > 0 && req.op != 44u) probe_->now.store(req.value, std::memory_order_seq_cst);
+        if (req.op == 40u) co_return co_await open_lease();
+        if (!lease_.has_value()) co_return unexpected(Failure(ErrorCode::InvalidParams, "no lease"));
+        const RouteLease lease = *lease_;
+        switch (req.op) {
+            case 41u: {
+                probe_->attempts.store(1, std::memory_order_seq_cst);
+                ::meter::Read_request mr;
+                mr.channel = req.channel;
+                MeterModuleClient client(lease);
+                const std::optional<std::uint64_t> deadline =
+                    req.slot > 0 ? std::optional<std::uint64_t>(req.slot) : std::nullopt;
+                auto resp = co_await client.read_async(mr, deadline);
+                if (!resp) co_return make_answer(code_of(resp.error()), 0u, lease.runtime_route_id());
+                co_return make_answer(0u, resp->reading.value, lease.runtime_route_id());
+            }
+            case 44u: {
+                const std::string note = "replaced=" + std::to_string(probe_->replaced.load()) +
+                                         " reopens=" + std::to_string(probe_->reopens.load()) +
+                                         " attempts=" + std::to_string(probe_->attempts.load());
+                co_return make_answer(0u, lease.expires_at().value_or(0u), note);
+            }
+            case 47u: {
+                const std::optional<std::uint64_t> deadline =
+                    req.slot > 0 ? std::optional<std::uint64_t>(req.slot) : std::nullopt;
+                auto r = lease.route(deadline);
+                if (!r) co_return make_answer(code_of(r.error()), 0u, "");
+                co_return make_answer(0u, lease.expires_at().value_or(0u), lease.runtime_route_id());
+            }
+            default:
+                co_return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));
+        }
+    }
+
+private:
+    Task<Result<::watch::Probe_response>> open_lease() {
+        LeaseOptions options;
+        auto probe = probe_;
+        options.clock = [probe] { return probe->now.load(std::memory_order_seq_cst); };
+        options.on_replaced = [probe](const LeaseReplacement& r) {
+            probe->replaced.fetch_add(1, std::memory_order_seq_cst);
+            if (r.reopened) probe->reopens.fetch_add(1, std::memory_order_seq_cst);
+        };
+        auto lease = set_.lease(MeterModuleClient::route_request(), std::move(options));
+        if (!lease) co_return make_answer(code_of(lease.error()), 0u, lease.error().message.value_or(""));
+        lease_ = *lease;
+        auto first = co_await RouteAwait(*lease, std::nullopt);
+        if (!first) co_return make_answer(code_of(first.error()), 0u, first.error().message.value_or(""));
+        co_return make_answer(0u, lease->expires_at().value_or(0u), lease->runtime_route_id());
+    }
+
+    RouteSet set_;
+    std::shared_ptr<LeaseProbe> probe_;
+    std::optional<RouteLease> lease_;  // the module thread's alone
+};
+
+}  // namespace
+
+namespace logos {
+namespace module LOGOS_SDK_HIDDEN {
+
+::logos::sdk::Result<std::unique_ptr<WatchModuleBase>> create_watch_module(const ::logos::sdk::ModuleInit& init) {
+    auto set = ::logos::sdk::RouteSet::create(init.services);
+    if (!set) {
+        return ::logos::sdk::unexpected(
+            ::logos::sdk::Failure(::logos::sdk::ErrorCode::Module, "Runtime Control binding unavailable"));
+    }
+    return std::unique_ptr<WatchModuleBase>(new WatchConfinedModule(std::move(set)));
+}
+
+}  // namespace module
+}  // namespace logos

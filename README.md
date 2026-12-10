@@ -79,7 +79,7 @@ The conformance checks build test modules (`tests/modules/`) and run `lcn-confor
 |---|---|
 | `c3-*` (`nix/c3.nix`) | eight shared-mode providers: `check`, `vectors`, and `coload` of libraries from gcc and clang |
 | `c4-*` (`nix/c4.nix`) | the probe and the sensor in confined mode with the deferred API: `check` and `coload` |
-| `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders and the delivery bound |
+| `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders, the delivery bound and the route lease (`--lease`); the same contract rendered confined, for the lease on a confined module thread (`--lease-confined`) |
 | `c6-*` (`nix/c6.nix`) | the template built with CMake, `logos-module-check` on every test module, and on Linux a gcc and a clang module in a process that has preloaded the shared C++ runtime |
 | `template-android-*` (`nix/mobile.nix`, x86_64 Linux) | the template built by `mkLogosCppModule` with an Android `target` (CMake and logos-sdk-common's NDK, `android-ndk`) for `x86_64` and `arm64-v8a`, API 33, with exceptions on and off, and once asking the NDK for its shared C++ runtime; logos-sdk-common's `mobile-audit` on each library |
 
