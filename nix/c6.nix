@@ -128,7 +128,17 @@ let
               tail -n 20 b.log || true
             fi
           elif [ "$3" = refused ]; then
-            echo "ok   refused"
+            # Refused for its version, not for another reason: CMake names the version asked
+            # for and the package it considered, with that package's version. It wraps its
+            # message, so the log is read as one line.
+            tr -s ' \n' '  ' < b.log > b.flat
+            if grep -qF "compatible with requested version \"$1\"" b.flat \
+                && grep -qF "LogosSdkConfig.cmake, version: ${sdkVersion}" b.flat; then
+              echo "ok   refused for its version: the package is ${sdkVersion}"
+            else
+              echo "FAIL configure failed, but not for the version"
+              grep -v '^--' b.log | head -n 20 || true
+            fi
           else
             echo "FAIL configure"
             grep -v '^--' b.log | head -n 20 || true
