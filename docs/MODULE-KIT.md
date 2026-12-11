@@ -304,10 +304,13 @@ SDK's threads are joined. `destroy()` is not called.
   destroy, also when another thread's came first, or one that a callback handed off. The exceptions:
   - In a callback or an operation of what it ends, it does not wait, and what it ends there goes later, on the service
     thread.
-  - In some places it does not wait for a release on another thread, because that one may be waiting for it [IMPL]: in
-    any completion, event handler or end callback, on the service thread, which resumes a shared instance's coroutines,
-    and in an operation that re-entered your module. The last one is a method or handler of your module that runs
-    nested in your module's own synchronous call, on the same thread. Its author cannot see that it does.
+  - In some places a second end does not wait for the one that another thread began, because that one may be waiting
+    for it [IMPL]: a second `unsubscribe()` or drop of a subscription, a second release of a route or of a call, and a
+    second close of the route set. Those places are any completion, event handler or end callback, the service thread,
+    which resumes a shared instance's coroutines, and an operation that re-entered your module. The last one is a
+    method or handler of your module that runs nested in your module's own synchronous call, on the same thread. Its
+    author cannot see that it does. A route's first release there still waits for every handler of the route, also one
+    whose subscription another thread's `unsubscribe()` began to end.
   - Nor does it where a release drops a handler: the destructor of what the handler captured runs inside that release.
 - What you end first you wait for in those places too. So end nothing in a callback that has a handler or completion
   waiting for that callback: in a call's completion, not the subscription whose handler drops that call.
