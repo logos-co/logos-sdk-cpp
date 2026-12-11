@@ -1690,7 +1690,9 @@ public:
     // at a time: another one while it runs, also on another thread, answers NOT_READY and changes nothing.
     // [SPEC INTERFACE l.1416-1419] OK comes after the handler that runs has returned, whoever else ends the
     // subscription meanwhile. So does a later OK of the empty object, after the handler ended its own subscription.
-    // Only a thread that is in a handler or end callback of this route waits for none.
+    // A thread that is in a handler or end callback of this route waits for none. [IMPL] In shared mode neither does
+    // one that may be waited for (`detail::may_be_waited_for`) for an end that another thread began (F18, MODULE-KIT
+    // §7); in confined mode it waits as the first one does.
     //
     // Inside an end callback or an operation of its own route the unsubscription is made later, on the
     // service thread (IF l.1468), and reports OK here. If it fails there, the handler hears nothing more all the same,

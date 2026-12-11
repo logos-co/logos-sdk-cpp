@@ -988,6 +988,14 @@ bool eventually(const std::function<bool()>& done) {
     return done();
 }
 
+// The end of a deadlock guard. `std::abort` says nothing and loses the buffered standard output, the failed checks
+// before it included: so those go out first, and one line on standard error names where it stopped.
+[[noreturn]] void deadlock(const char* where) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "     deadlock in %s\n", where);
+    std::abort();
+}
+
 // An instance, confined unless it is said, and a route of its own.
 struct ConfinedConsumer {
     logos_runtime_control_binding_t rc{};  // no vtable
@@ -2834,7 +2842,7 @@ TEST(c5_handler_does_not_wait_for_its_closer) {
                 i.close_by(kind);
                 over.store(true);
             });
-            if (!eventually([&] { return over.load() && ended.load() != -1; })) std::abort();  // a deadlock
+            if (!eventually([&] { return over.load() && ended.load() != -1; })) deadlock(__func__);
             closer.join();
             CHECK_EQ(ended.load(), 1);
             i.c.close();
@@ -3089,7 +3097,7 @@ void run_to_end(ConfinedConsumer& c, bool there, const std::function<void()>& fn
         fn();
         done.store(true);
     });
-    if (!eventually([&] { return done.load(); })) std::abort();  // a deadlock
+    if (!eventually([&] { return done.load(); })) deadlock(__func__);
     t.join();
 }
 
@@ -3411,7 +3419,7 @@ TEST(c5_nested_callback_does_not_wait_for_a_closer_of_the_outer_one) {
             i.route->release();
             over.store(true);
         });
-        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        if (!eventually([&] { return over.load() && out.load(); })) deadlock(__func__);
         closer.join();
         i.c.close();
         CHECK_EQ(i.c.rstate.release_count.load(), 1);
@@ -3458,7 +3466,7 @@ TEST(c5_closer_in_what_a_callback_held_does_not_wait) {
             i.close_by(first - 1);
             over.store(true);
         });
-        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        if (!eventually([&] { return over.load() && out.load(); })) deadlock(__func__);
         one.join();
         two.join();
         i.c.close();
@@ -3502,7 +3510,7 @@ TEST(c5_completion_does_not_wait_for_a_release_that_drops_its_call) {
             i.route->release();
             over.store(true);
         });
-        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        if (!eventually([&] { return over.load() && out.load(); })) deadlock(__func__);
         first.join();
         runtime.join();
         i.c.close();
@@ -3548,7 +3556,7 @@ TEST(c5_completion_does_not_wait_for_a_handler_that_drops_its_call) {
             i.route->release();
             over.store(true);
         });
-        if (!eventually([&] { return over.load() && out.load(); })) std::abort();  // a deadlock
+        if (!eventually([&] { return over.load() && out.load(); })) deadlock(__func__);
         first.join();
         runtime.join();
         i.c.close();
@@ -3601,11 +3609,61 @@ TEST(c5_completion_that_reaches_the_worker_first_does_not_join_it) {
         i.route->set_on_end([&](ErrorCode) { answered.store(sub->unsubscribe().has_value() ? 1 : 0); });
         i.c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
         CHECK_EQ(answered.load(), 1);
-        if (!eventually([&] { return out.load(); })) std::abort();  // a deadlock
+        if (!eventually([&] { return out.load(); })) deadlock(__func__);
         runtime.join();
         i.c.close();
         CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
         CHECK_EQ(other.calls.front()->release_count.load(), 1);
+    }
+}
+
+// The same, with the worker's loop over before the completion reaches it: the binding has ended the subscription, and
+// no handler runs. That loop posted no join, for there was no entry yet. The completion leaves the worker to an entry
+// and posts its join: the release set is back to its size once the release is over, not one entry more until destroy.
+TEST(c5_completion_that_reaches_an_ended_worker_posts_its_join) {
+    for (const bool drops : {false, true}) {
+        MockRouteState other;
+        InstanceWithRoute i(/*confined=*/false);
+        i.rc.route = &other;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
+        CHECK(i.route.has_value() && second.has_value());
+        std::optional<Subscription> sub;
+        std::atomic<bool> held{false};
+        std::atomic<int> answered{-1};
+        std::atomic<bool> out{false};
+        auto prep = second->prepare_raw("m", kEmptyMap, std::nullopt, [&](Result<std::vector<std::uint8_t>>) {
+            if (!eventually([&] { return held.load() && answered.load() != -1; })) return;
+            if (drops) {
+                sub.reset();
+            } else {
+                (void)sub->unsubscribe();
+            }
+            out.store(true);
+        });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        std::atomic<bool> ended{false};
+        auto made =
+            i.route->subscribe_raw("e", [](std::vector<std::uint8_t>) {}, [&](ErrorCode) { ended.store(true); });
+        CHECK(made.has_value());
+        sub = std::move(*made);
+        i.c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);
+        CHECK(eventually([&] { return ended.load(); }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));  // and the worker's loop is over
+        const std::size_t before = i.c.core->release_set->size();     // the subscription's entry among them
+        i.c.rstate.on_unsubscribe = [&](logos_subscription_id_t) {
+            held.store(true);
+            (void)eventually([&] { return out.load(); });
+        };
+        i.route->set_on_end([&](ErrorCode) { answered.store(sub->unsubscribe().has_value() ? 1 : 0); });
+        std::thread runtime([&] { other.calls.front()->fire_complete(LOGOS_OK, kEmptyMap); });
+        i.c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+        CHECK_EQ(answered.load(), 1);
+        if (!eventually([&] { return out.load(); })) deadlock(__func__);
+        runtime.join();
+        CHECK(eventually([&] { return i.c.core->release_set->size() == before - 1; }));
+        i.c.close();
+        CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
     }
 }
 
