@@ -3557,6 +3557,58 @@ TEST(c5_completion_does_not_wait_for_a_handler_that_drops_its_call) {
     }
 }
 
+// The same, with the race held: the completion comes second to end the handler's subscription, but reaches its worker
+// before the release that came first. That release is the deferred one of an unsubscription in an end callback of the
+// route (IF l.1468), and it waits at the binding until the completion is over. Joining the worker, the completion would
+// wait for the handler, which waits for it.
+TEST(c5_completion_that_reaches_the_worker_first_does_not_join_it) {
+    for (const bool drops : {false, true}) {
+        MockRouteState other;
+        InstanceWithRoute i(/*confined=*/false);
+        i.rc.route = &other;
+        auto second = i.routes.materialize("r2", std::array<std::uint8_t, 32>{}, kAnySchema);
+        CHECK(i.route.has_value() && second.has_value());
+        std::optional<Subscription> sub;
+        std::atomic<bool> in{false};
+        std::atomic<bool> held{false};  // the release that came first has the subscription, and waits at the binding
+        std::atomic<int> answered{-1};  // the deferred unsubscription's OK: `sub` is empty
+        std::atomic<bool> out{false};
+        auto prep = second->prepare_raw("m", kEmptyMap, std::nullopt, [&](Result<std::vector<std::uint8_t>>) {
+            in.store(true);
+            // The release runs as soon as it is handed off, before `unsubscribe` has emptied the object and returned.
+            if (!eventually([&] { return held.load() && answered.load() != -1; })) return;
+            if (drops) {
+                sub.reset();
+            } else {
+                (void)sub->unsubscribe();  // the empty object's: the deferred one answered OK
+            }
+            out.store(true);
+        });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        auto made = i.route->subscribe_raw("e", [&](std::vector<std::uint8_t>) { prep->release(); });
+        CHECK(made.has_value());
+        sub = std::move(*made);
+        const logos_subscription_id_t sid = sub->id();
+        std::thread runtime([&] { other.calls.front()->fire_complete(LOGOS_OK, kEmptyMap); });
+        CHECK(eventually([&] { return in.load(); }));
+        i.c.rstate.push_event(sid, kEmptyMap);
+        CHECK(eventually([&] { return other.calls.front()->release_count.load() == 1; }));  // the handler waits in it
+        i.c.rstate.on_unsubscribe = [&](logos_subscription_id_t) {
+            held.store(true);
+            (void)eventually([&] { return out.load(); });
+        };
+        i.route->set_on_end([&](ErrorCode) { answered.store(sub->unsubscribe().has_value() ? 1 : 0); });
+        i.c.rstate.fire_route_end(LOGOS_ERR_TRANSPORT);
+        CHECK_EQ(answered.load(), 1);
+        if (!eventually([&] { return out.load(); })) std::abort();  // a deadlock
+        runtime.join();
+        i.c.close();
+        CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+        CHECK_EQ(other.calls.front()->release_count.load(), 1);
+    }
+}
+
 // Where a thread may be waited for, in something that the release it would wait for has no part in.
 enum class Elsewhere {
     completion, rc_completion, handler, end_callback, subscription_end,

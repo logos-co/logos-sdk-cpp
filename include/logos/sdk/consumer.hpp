@@ -1275,6 +1275,9 @@ inline Result<void> SubShared::unsubscribe() noexcept {
 // [SPEC INTERFACE l.1416-1419, l.1434] No handler begins any more and the one that runs has returned, also for whoever
 // comes second, if that one `second_waits`: a route's release always does, for it waits for the handlers itself. Not
 // for a frame of this thread's own: nobody in the subscription's handler, nor its worker, waits here.
+// [IMPL] Nor one that comes second and does not `second_waits`, when it reaches the worker before the release that came
+// first: it leaves the worker to be joined later, as a frame of its own does, and that release waits for the end of
+// the worker's loop. Joining it there waited for the handler, which may be waiting for this very thread (F18).
 // Confined: `callbacks->close()` is all of that.
 inline void SubShared::stop(bool second_waits) noexcept {
     const bool in_handler = is_in_sub_handler(this);
@@ -1293,15 +1296,16 @@ inline void SubShared::stop(bool second_waits) noexcept {
     const bool own = in_handler || worker_tid == std::this_thread::get_id();
     std::thread taken = std::move(worker);
     if (!taken.joinable()) {
-        // Another thread joins it, or it has ended its own subscription and its join may be queued behind this very
-        // thread (the service thread) or left to destroy's sweep: then the end of its loop is enough.
+        // Another thread joins it, or it has ended its own subscription, or one that does not wait reached it first,
+        // and its join may be queued behind this very thread (the service thread) or left to destroy's sweep: then the
+        // end of its loop is enough.
         if (!own && second_waits) {
             worker_cv.wait(lock, [this] { return worker_joined || (join_entry_id != 0 && loop_over); });
         }
         return;
     }
     lock.unlock();
-    if (own) {
+    if (own || !second_waits) {
         keep_worker_for_join(std::move(taken));
         return;
     }
@@ -1317,8 +1321,8 @@ inline void SubShared::unsubscribe_and_stop(bool second_waits) noexcept {
     stop(second_waits);
 }
 
-// A worker whose subscription ended itself: joined on the service thread once its loop is over, or by
-// destroy's sweep (IF l.1956-1958).
+// A worker whose subscription ended itself, or that a thread that does not wait left: joined on the service thread
+// once its loop is over, or by destroy's sweep (IF l.1956-1958).
 struct WorkerJoinEntry final : ReleaseEntry {
     std::thread worker;
     explicit WorkerJoinEntry(std::thread t) noexcept : worker(std::move(t)) {}
@@ -1337,9 +1341,17 @@ struct WorkerJoinEntry final : ReleaseEntry {
 
 inline void SubShared::keep_worker_for_join(std::thread t) noexcept {
     auto entry = std::make_shared<WorkerJoinEntry>(std::move(t));
-    std::lock_guard<std::mutex> lock(worker_mu);
-    join_entry_id = release_set->insert(std::move(entry), kReleasePhaseSubscription);
-    worker_cv.notify_all();
+    std::uint64_t over = 0;
+    {
+        std::lock_guard<std::mutex> lock(worker_mu);
+        join_entry_id = release_set->insert(std::move(entry), kReleasePhaseSubscription);
+        // A loop that ended before the entry was there posted no join: only a thread that does not wait meets that one.
+        if (loop_over) over = join_entry_id;
+        worker_cv.notify_all();
+    }
+    if (over == 0 || handoff_exec == nullptr) return;
+    // Refused (teardown): the entry stays in the release set for destroy step 4.
+    (void)handoff_exec->post(Closure([set = release_set, over] { set->release_one(over); }));
 }
 
 inline void SubShared::delivery_loop() noexcept {
