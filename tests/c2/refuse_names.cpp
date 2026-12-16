@@ -9,8 +9,10 @@
 //       "x\ny" in turn: a free-text field still reads, any other field is refused, naming that field
 //   refuse_names --cases DESCRIPTION.lcnbd...
 //       named bad values (an include line, a path, a comment line, `describe.args`, a C declaration),
-//       each refused for its field, and names the rule allows, each read; every case applies to at
-//       least one of the descriptions
+//       each refused for its field, and names the rule allows, each read; then references `describe`
+//       could not have written (two types that name each other, a type that names itself, a
+//       reference to a method and to a type no document declares), each refused for its declaration
+//       or document (G153); every case applies to at least one of the descriptions
 #include "logos-cpp-gen/read.hpp"
 #include "logos-cpp-gen/render.hpp"
 
@@ -198,6 +200,62 @@ int sweep(const char* file) {
     return fail;
 }
 
+// [SPEC COMMITMENT §3.1] [G153] The first document's type declarations `a` and `b` (the first two)
+// changed to references: each case's bodies, and the start of the refusal it must give. The count of
+// each case applied goes to `applied`.
+int reference_cases(const char* file, const cbor::Value& root, std::vector<int>& applied) {
+    const cbor::Value* docs = root.find("documents");
+    if (docs == nullptr || docs->items().empty()) return 0;
+    const std::vector<cbor::Value>& decls = docs->items()[0].find("declarations")->items();
+    std::vector<std::size_t> types;
+    std::string method;
+    for (std::size_t i = 0; i < decls.size(); ++i) {
+        const std::string_view kind = decls[i].find("kind")->text_view();
+        if (kind == "type") types.push_back(i);
+        if (kind == "method" && method.empty()) method = decls[i].find("name")->text_view();
+    }
+    if (types.size() < 2) return 0;
+    const std::size_t a = types[0], b = types[1];
+    const std::string an(decls[a].find("name")->text_view()), bn(decls[b].find("name")->text_view());
+    const std::string doc = "description.documents[0]";
+    struct RefCase {
+        std::string a_to, b_to;  // the new bodies' targets; empty: unchanged
+        std::string refusal;
+    };
+    std::vector<RefCase> all = {
+        {bn, an, doc + ".declarations[" + std::to_string(a) + "]: the types " + an + ", " + bn + " form a cycle"},
+        {an, "", doc + ".declarations[" + std::to_string(a) + "]: the types " + an + " form a cycle"},
+        {method, "", doc + ": a reference to " + lcg::names::shown(method) + ", which is not a type"},
+        {"x.nowhere", "", doc + ": a reference to \"x.nowhere\", which " + doc + " does not declare"},
+    };
+    if (method.empty()) all[2].a_to.clear();
+    applied.resize(all.size());
+    int fail = 0;
+    auto ref = [](const std::string& target) {
+        std::vector<cbor::Entry> es;
+        es.push_back(cbor::Entry{cbor::Value::text("node"), cbor::Value::text("local-reference")});
+        es.push_back(cbor::Entry{cbor::Value::text("target"), cbor::Value::text(target)});
+        return cbor::Value::map(std::move(es));
+    };
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].a_to.empty()) continue;
+        cbor::Value w = root;
+        std::vector<cbor::Value>& ds = w.find_mut("documents")->items()[0].find_mut("declarations")->items();
+        *ds[a].find_mut("body") = ref(all[i].a_to);
+        if (!all[i].b_to.empty()) *ds[b].find_mut("body") = ref(all[i].b_to);
+        ++applied[i];
+        const std::string e = outcome(cbor::encode(w));
+        if (!e.starts_with(all[i].refusal)) {
+            std::cerr << file << ": " << an << " = " << all[i].a_to
+                      << (all[i].b_to.empty() ? "" : ", " + bn + " = " + all[i].b_to) << ": "
+                      << (e.empty() ? "reads" : "refused as `" + e + "`") << ", not as `" << all[i].refusal
+                      << "`\n";
+            fail = 1;
+        }
+    }
+    return fail;
+}
+
 struct Case {
     std::string path, value;
     bool refused;           // refused, naming `path` (or `where`), or read
@@ -238,11 +296,12 @@ int cases(int argc, char** argv) {
         // Free text: written only escaped.
         {"documents[0].source", "x\n\"y\" */ \\", false},
     };
-    std::vector<int> applied(all.size(), 0);
+    std::vector<int> applied(all.size(), 0), references;
     int fail = 0;
     for (int a = 2; a < argc; ++a) {
         const std::vector<std::uint8_t> bytes = read_file(argv[a]);
         const cbor::Value root = *cbor::decode(bytes);
+        fail |= reference_cases(argv[a], root, references);
         const cbor::Value* system = root.find("system");
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Case& c = all[i];
@@ -271,6 +330,11 @@ int cases(int argc, char** argv) {
                       << " applies to none of the descriptions\n";
             fail = 1;
         }
+    for (std::size_t i = 0; i < 4; ++i)
+        if (i >= references.size() || references[i] == 0) {
+            std::cerr << "reference case " << i << " applies to none of the descriptions\n";
+            fail = 1;
+        }
     // The description's file name goes into comment lines.
     if (argc > 2) {
         const lcg::Description d = lcg::read(read_file(argv[2]));
@@ -283,7 +347,9 @@ int cases(int argc, char** argv) {
             }
         }
     }
-    if (fail == 0) std::cout << all.size() << " cases over " << argc - 2 << " descriptions, each applied\n";
+    if (fail == 0)
+        std::cout << all.size() << " cases and 4 reference cases over " << argc - 2
+                  << " descriptions, each applied\n";
     return fail;
 }
 

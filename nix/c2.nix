@@ -344,9 +344,48 @@ let
     cat $out/roots.txt
     [ $fail = 0 ] || exit 1
   '';
+
+  # [SPEC COMMITMENT §3.1] [G153] A description whose types `coverage.level` and `coverage.sign` name
+  # each other, with every root it feeds computed again (`tests/nim/c2_alias_cycle.nim`, compiled
+  # inside `lcn-common`'s derivation as the schema verdicts are): the renderer refuses it, naming the
+  # cycle, rather than following the references for ever.
+  aliasCycleGen = lcnCommon.overrideAttrs (old: {
+    pname = "c2-alias-cycle-gen";
+    postUnpack = (old.postUnpack or "") + ''
+      cp ${../tests/nim/c2_alias_cycle.nim} $sourceRoot/c2_alias_cycle.nim
+    '';
+    buildPhase = ''
+      runHook preBuild
+      nim c -d:release --outdir:build/bin c2_alias_cycle.nim
+      runHook postBuild
+    '';
+    installPhase = ''
+      install -Dm755 build/bin/c2_alias_cycle $out/bin/c2-alias-cycle
+    '';
+    meta = (old.meta or { }) // {
+      mainProgram = "c2-alias-cycle";
+    };
+  });
+  aliasCycle = pkgs.runCommand "c2-alias-cycle" { nativeBuildInputs = [ cppGen ]; } ''
+    ${aliasCycleGen}/bin/c2-alias-cycle ${descriptions}/coverage_module.lcnbd alias_cycle.lcnbd
+    mkdir out
+    status=0
+    timeout 60 logos-cpp-gen render alias_cycle.lcnbd --out:out 2> err.txt || status=$?
+    cat err.txt
+    want='description.documents[0].declarations[1]: the types coverage.level, coverage.sign form a cycle'
+    if [ $status != 1 ] || ! grep -qF "$want" err.txt; then
+      echo "the alias cycle: exit status $status, not 1 with the cycle named" >&2
+      exit 1
+    fi
+    [ -z "$(ls out)" ] || { echo "the alias cycle: files written" >&2; exit 1; }
+    mkdir -p $out
+    cp alias_cycle.lcnbd err.txt $out/
+  '';
 in
 {
   inherit
+    aliasCycle
+    aliasCycleGen
     declarationRootRef
     accessRoots
     schemaResponseRef

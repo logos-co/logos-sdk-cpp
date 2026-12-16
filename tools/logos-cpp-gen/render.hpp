@@ -1470,21 +1470,23 @@ private:
         std::string common_target;
     };
 
+    // The node a chain of references ends at. [SPEC COMMITMENT §3.1] [G153] The reader refuses a cycle
+    // of references and a reference to anything but a type (read.hpp `check_references`); the limit
+    // stops the walk all the same: a chain of more steps than there are declarations comes back to one.
     ResolvedNode resolve_node(std::uint32_t di, std::uint32_t ni) const {
         std::uint32_t d = di, n = ni;
-        for (;;) {
+        for (std::size_t steps = 0;; ++steps) {
             const Node& cur = doc(d).nodes[n];
-            if (cur.kind == NodeKind::LocalRef) {
-                const std::uint32_t idx = decl_index_.at({d, cur.target});
-                n = *doc(d).declarations[idx].body;
-            } else if (cur.kind == NodeKind::ImportedRef) {
-                if (cur.common) return ResolvedNode{0, 0, true, cur.target};
-                d = cur.document;
-                const std::uint32_t idx = decl_index_.at({d, cur.target});
-                n = *doc(d).declarations[idx].body;
-            } else {
+            if (cur.kind != NodeKind::LocalRef && cur.kind != NodeKind::ImportedRef)
                 return ResolvedNode{d, n, false, {}};
-            }
+            if (cur.kind == NodeKind::ImportedRef && cur.common) return ResolvedNode{0, 0, true, cur.target};
+            if (steps == decl_index_.size())
+                throw RenderError("the references from " + doc(di).name_space + " to " + cur.target +
+                                  " form a cycle [G153]");
+            if (cur.kind == NodeKind::ImportedRef) d = cur.document;
+            const Declaration& decl = doc(d).declarations[decl_index_.at({d, cur.target})];
+            if (!decl.body) throw RenderError("the reference to " + cur.target + " names no type");
+            n = *decl.body;
         }
     }
 
