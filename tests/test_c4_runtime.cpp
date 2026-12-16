@@ -212,6 +212,35 @@ TEST(c4_confined_publisher_bounds_and_drain) {
     CHECK(pub2.last_publish_refusal_code() == static_cast<std::uint32_t>(LOGOS_ERR_NOT_AUTHORISED));
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+// [SPEC INTERFACE §1.4.1, G276] (A429-SC-09) An event that the queue has no memory for is refused as a module error,
+// and its bytes are wiped. Each push is made to fail at its first `new`, until one allocates.
+TEST(c4_publish_item_without_memory_is_wiped) {
+    PubHarness h;
+    ConfinedPublisher pub;
+    CHECK(pub.start(&PubHarness::op, &h));
+    h.hold.store(true, std::memory_order_release);
+    CHECK(pub.enqueue("ev", std::vector<std::uint8_t>{0xa0}).has_value());
+    while (!h.holding.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const std::string secret = secret_scan::long_secret();
+    bool threw = false;
+    secret_scan::start();
+    for (int i = 0; i < 64 && !threw; ++i) {  // up to the queue's bound, past one block of either library's deque
+        std::vector<std::uint8_t> data(secret.begin(), secret.end());
+        std::string id("ev");
+        secret_scan::fail_new(1);
+        auto r = pub.enqueue(std::move(id), std::move(data));
+        threw = secret_scan::fail_new(0) == 0;
+        CHECK(r.has_value() != threw);
+        if (threw && !r) CHECK(r.error().code == ErrorCode::Module);
+    }
+    CHECK_EQ(secret_scan::stop(), 0);
+    CHECK(threw);
+    h.hold.store(false, std::memory_order_release);
+    pub.drain_and_close();
+}
+#endif
+
 // --- Task<T> & TaskTracker (Fable C1/S9) ---------------------------------------------------------
 
 TEST(c4_task_posted_resume_and_destroy_suspended) {

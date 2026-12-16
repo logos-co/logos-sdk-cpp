@@ -618,7 +618,10 @@ public:
             wipe(data);
             return unexpected(Failure(ErrorCode::NotReady, "this instance has no publish callback"));
         }
-        if (data.empty()) return unexpected(module_error("an event payload is one CBOR map"));
+        if (data.empty()) {
+            wipe(data);  // its capacity, as every refusal here
+            return unexpected(module_error("an event payload is one CBOR map"));
+        }
         {
             std::lock_guard<std::mutex> lock(m_);
             if (!started_ || closed_) {
@@ -631,14 +634,17 @@ public:
                 return unexpected(Failure(ErrorCode::NotReady, "publish queue is full"));
             }
             const std::size_t n = data.size();
+            Item item{std::move(event_id), std::move(data), std::move(cell)};
 #if LOGOS_SDK_EXCEPTIONS
             try {
-                q_.push_back(Item{std::move(event_id), std::move(data), std::move(cell)});
+                q_.push_back(std::move(item));
             } catch (...) {
+                // [G276] (A429-SC-09) The push leaves the item as it was (strong guarantee); its bytes go wiped.
+                wipe(item.data);
                 return unexpected(Failure(ErrorCode::Module, "out of memory for publish item"));
             }
 #else
-            q_.push_back(Item{std::move(event_id), std::move(data), std::move(cell)});
+            q_.push_back(std::move(item));
 #endif
             ++queued_events_;
             queued_bytes_ += n;
