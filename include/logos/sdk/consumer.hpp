@@ -917,7 +917,8 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::size_t delivery_bound = kMaxSubscriptionDeliveries;
     std::atomic<logos_subscription_id_t> sub_id{0};
     std::atomic<bool> subscribed{false};     // `sub_id` is the subscription's, whatever its value (IF l.1395)
-    std::atomic<bool> unsubscribed{false};   // the binding answered OK; set under the handle's lock
+    std::atomic<bool> unsubscribed{false};   // the binding answered OK, under the handle's lock, or ended it
+    std::atomic<bool> ended_at_binding{false};  // the binding reported its end (IF l.1478); before `unsubscribed`
     std::atomic<bool> unsubscribing{false};  // the author's `unsubscribe` runs
     std::atomic<bool> end_fired{false};
 
@@ -942,6 +943,15 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
     logos_subscription_id_t id() const noexcept { return sub_id.load(std::memory_order_acquire); }
+
+    // [SPEC INTERFACE l.1478, l.1482] (A429-SC-06) The binding ended it: `unsubscribe` would answer OK, so
+    // nobody asks, and the route forgets the identifier under `subs_mu`. A later release or unsubscription never
+    // names it again, so it cannot end a newer subscription that the binding gives the same identifier. Not under
+    // the handle's lock: the binding may report the end during another operation on the handle.
+    void ended_at_binding_now() noexcept {
+        ended_at_binding.store(true, std::memory_order_release);
+        unsubscribed.store(true, std::memory_order_release);
+    }
 
     void fire_end_once(ErrorCode reason) noexcept {
         if (end_fired.exchange(true, std::memory_order_acq_rel)) return;
@@ -1230,6 +1240,8 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
             auto it = self->subs_by_id.find(sub_id);
             if (it != self->subs_by_id.end()) {
                 sub = it->second;
+                sub->ended_at_binding_now();
+                self->subs_by_id.erase(it);
             } else {
                 self->pending_sub_ends.emplace(sub_id, ec);
             }
@@ -1375,13 +1387,14 @@ inline void SubShared::delivery_loop() noexcept {
 
 // [G339] An end that the SDK makes: the subscription is over whatever the binding answers, and `on_end` says so, but
 // not when the author's unsubscription or a release ended it first. Waits for a `subscribe` that has not given the
-// identifier yet, and for an unsubscription in progress.
+// identifier yet, and for an unsubscription in progress. (A429-SC-06) When the binding ended it, nobody asks the
+// binding, and `on_end` still says so, once: before, the binding's OK did that.
 inline void SubShared::end_by_sdk() noexcept {
     const auto r = route_weak.lock();
     if (!r || end_fired.load(std::memory_order_acquire)) return;
     bool asked = false;
     (void)r->unsubscribe(*this, asked);
-    if (asked) fire_end_once(ErrorCode::Module);
+    if (asked || ended_at_binding.load(std::memory_order_acquire)) fire_end_once(ErrorCode::Module);
 }
 
 // [G339, IMPL] The helper's last step of what the binding promises (IF l.1472): a typed event that does not decode
@@ -2138,11 +2151,13 @@ public:
                                                      std::make_shared<detail::SubReleaseEntry>(sub),
                                                      kReleasePhaseSubscription);
                 std::lock_guard<std::mutex> lock(shared_->subs_mu);
-                shared_->subs_by_id.emplace(sid, sub);
                 auto pit = shared_->pending_sub_ends.find(sid);
                 if (pit != shared_->pending_sub_ends.end()) {
                     early_end = pit->second;
                     shared_->pending_sub_ends.erase(pit);
+                    sub->ended_at_binding_now();  // (A429-SC-06) as in the end trampoline
+                } else {
+                    shared_->subs_by_id.emplace(sid, sub);
                 }
             } else {
                 std::lock_guard<std::mutex> lock(shared_->subs_mu);

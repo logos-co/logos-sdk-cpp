@@ -244,11 +244,13 @@ struct MockRouteState {
         end_callback_tid.store(std::thread::id{});
     }
 
+    // [SPEC INTERFACE l.1478] The binding ends the subscription: it admits no more of its events.
     void fire_sub_end(logos_subscription_id_t sid, logos_error_code_t code) {
         logos_subscription_end_handler_t cb = nullptr;
         void* ud = nullptr;
         {
             std::lock_guard<std::mutex> lock(mu);
+            subs.erase(sid);
             cb = sub_end_cb;
             ud = sub_end_ud;
         }
@@ -1258,6 +1260,107 @@ TEST(c5_end_during_subscribe_ends_the_new_subscription) {
     svc.close();
 }
 
+// --- A429-SC-06: a subscription the binding ended keeps no identifier -------------------------------
+
+// [SPEC INTERFACE l.1478, l.1482] A subscription that the binding ended, also during `subscribe`, is over at the
+// route: neither its unsubscription nor the route's release names its identifier to the binding again. So when the
+// binding gives that identifier to a newer subscription, the newer one keeps its events.
+TEST(c5_binding_ended_subscription_names_its_identifier_no_more) {
+    for (const bool during_subscribe : {false, true}) {
+        LazyServiceThread svc;
+        auto set = std::make_shared<ReleaseSet>();
+        MockRouteState rstate;
+        auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+        CHECK(route.has_value());
+        if (!route) continue;
+        // The binding ends the subscription and gives its identifier to the next one.
+        const auto end_at_binding = [&](logos_subscription_id_t sid) {
+            {
+                std::lock_guard<std::mutex> lock(rstate.mu);
+                rstate.next_sub = sid;
+            }
+            rstate.fire_sub_end(sid, LOGOS_ERR_NOT_AUTHORISED);
+        };
+        if (during_subscribe) rstate.on_subscribed = end_at_binding;
+        std::atomic<int> ended{-1};
+        auto old_sub = route->subscribe_raw(
+            "e", [](std::vector<std::uint8_t>) {}, [&](ErrorCode ec) { ended.store(static_cast<int>(ec)); });
+        CHECK(old_sub.has_value());
+        if (!old_sub) continue;
+        const logos_subscription_id_t id = old_sub->id();
+        if (during_subscribe) {
+            rstate.on_subscribed = nullptr;
+        } else {
+            end_at_binding(id);
+        }
+        CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
+        std::atomic<int> heard{0};
+        std::atomic<int> new_ended{0};
+        auto new_sub = route->subscribe_raw(
+            "e", [&](std::vector<std::uint8_t>) { heard.fetch_add(1); }, [&](ErrorCode) { new_ended.fetch_add(1); });
+        CHECK(new_sub.has_value());
+        if (!new_sub) continue;
+        CHECK_EQ(new_sub->id(), id);
+        CHECK(old_sub->unsubscribe().has_value());  // OK without asking, as the binding would answer
+        CHECK_EQ(rstate.unsub_count.load(), 0);
+        const std::uint8_t ev[1] = {0xa0};
+        rstate.push_event(id, ev);
+        CHECK(eventually([&] { return heard.load() == 1; }));
+        CHECK(new_sub->unsubscribe().has_value());
+        route->release();
+        set->sweep_all();
+        svc.close();
+        CHECK_EQ(rstate.unsub_count.load(), 1);  // the newer one's own
+        CHECK_EQ(new_ended.load(), 0);
+    }
+}
+
+// When the SDK ends a subscription that the binding ended already, here for its delivery bound, it asks the binding
+// nothing, and `on_end` still runs once.
+TEST(c5_sdk_end_after_the_binding_end_still_reports_once) {
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    MockRouteState rstate;
+    auto route = Route::from_raw(make_mock_route(rstate), set, &svc, &svc);
+    CHECK(route.has_value());
+    if (!route) return;
+    std::atomic<bool> in_handler{false};
+    std::atomic<bool> go{false};
+    std::atomic<int> heard{0};
+    std::atomic<int> ends{0};
+    std::atomic<int> code{-1};
+    auto sub = route->subscribe_raw_bounded(
+        "e", 1,
+        [&](std::vector<std::uint8_t>) {
+            in_handler.store(true);
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            heard.fetch_add(1);
+        },
+        [&](ErrorCode ec) {
+            code.store(static_cast<int>(ec));
+            ends.fetch_add(1);
+        });
+    CHECK(sub.has_value());
+    if (!sub) return;
+    const logos_subscription_id_t id = sub->id();
+    const std::uint8_t ev[1] = {0xa0};
+    rstate.push_event(id, ev);  // the handler holds this one
+    CHECK(eventually([&] { return in_handler.load(); }));
+    rstate.push_event(id, ev);  // queued
+    rstate.push_event(id, ev);  // past the bound
+    rstate.fire_sub_end(id, LOGOS_ERR_NOT_AUTHORISED);
+    go.store(true);
+    CHECK(eventually([&] { return ends.load() == 1; }));
+    CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));  // the bound came first
+    CHECK_EQ(heard.load(), 2);
+    (void)sub->unsubscribe();
+    route->release();
+    set->sweep_all();
+    svc.close();
+    CHECK_EQ(ends.load(), 1);
+    CHECK_EQ(rstate.unsub_count.load(), 0);
+}
+
 // --- What a handler may end (IF l.1937-1940) --------------------------------------------------------
 
 // A handler ends its own subscription only. Another one's `unsubscribe` is refused and leaves it as it
@@ -1459,7 +1562,7 @@ TEST(c5_subscription_identifier_may_be_zero) {
         CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::Transport); }));
         ended.store(-1);
         CHECK(ends->unsubscribe().has_value());
-        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);  // (A429-SC-06) the binding ended it: nobody asks
 
         // Is ended by its own handler.
         c.rstate.next_sub = 0;
@@ -1475,7 +1578,7 @@ TEST(c5_subscription_identifier_may_be_zero) {
         c.rstate.push_event(0, ev);
         go.store(true);
         CHECK(eventually([&] { return ended_itself.load() == 1; }));
-        CHECK_EQ(c.rstate.unsub_count.load(), 3);
+        CHECK_EQ(c.rstate.unsub_count.load(), 2);
 
         // Is unsubscribed past its bound.
         c.rstate.next_sub = 0;
@@ -1490,7 +1593,7 @@ TEST(c5_subscription_identifier_may_be_zero) {
         for (int i = 0; i < 3; ++i) c.rstate.push_event(0, ev);
         go.store(true);
         CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::Module); }));
-        CHECK_EQ(c.rstate.unsub_count.load(), 4);
+        CHECK_EQ(c.rstate.unsub_count.load(), 3);
         (void)bounded->unsubscribe();
         route->release();
         c.close();
@@ -2417,7 +2520,7 @@ TEST(c5_end_after_a_failed_unsubscription_is_reported) {
         c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);
         CHECK(eventually([&] { return ended.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
         CHECK(sub->unsubscribe().has_value());
-        CHECK_EQ(c.rstate.unsub_count.load(), 2);
+        CHECK_EQ(c.rstate.unsub_count.load(), 1);  // (A429-SC-06) the binding ended it: nobody asks
         route->release();
         c.close();
     }
@@ -3617,8 +3720,8 @@ TEST(c5_completion_that_reaches_the_worker_first_does_not_join_it) {
     }
 }
 
-// The same, with the worker's loop over before the completion reaches it: the binding has ended the subscription, and
-// no handler runs. That loop posted no join, for there was no entry yet. The completion leaves the worker to an entry
+// The same, with the worker's loop over before the completion reaches it: the SDK has ended the subscription, and no
+// handler runs. That loop posted no join, for there was no entry yet. The completion leaves the worker to an entry
 // and posts its join: the release set is back to its size once the release is over, not one entry more until destroy.
 TEST(c5_completion_that_reaches_an_ended_worker_posts_its_join) {
     for (const bool drops : {false, true}) {
@@ -3643,11 +3746,15 @@ TEST(c5_completion_that_reaches_an_ended_worker_posts_its_join) {
         CHECK(prep.has_value());
         CHECK(prep->submit().has_value());
         std::atomic<bool> ended{false};
-        auto made =
-            i.route->subscribe_raw("e", [](std::vector<std::uint8_t>) {}, [&](ErrorCode) { ended.store(true); });
+        // An event that does not decode ends it, and the binding refuses that unsubscription, so the one below asks
+        // it again. (A binding's end would leave nothing to ask, A429-SC-06.)
+        auto made = i.route->subscribe_raw(
+            "e", [](std::vector<std::uint8_t>) { return detail::EventDecoded::no; },
+            [&](ErrorCode) { ended.store(true); });
         CHECK(made.has_value());
         sub = std::move(*made);
-        i.c.rstate.fire_sub_end(sub->id(), LOGOS_ERR_NOT_AUTHORISED);
+        i.c.rstate.failing_unsubs.store(1);
+        i.c.rstate.push_event(sub->id(), kEmptyMap);
         CHECK(eventually([&] { return ended.load(); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(20));  // and the worker's loop is over
         const std::size_t before = i.c.core->release_set->size();     // the subscription's entry among them
@@ -3663,7 +3770,7 @@ TEST(c5_completion_that_reaches_an_ended_worker_posts_its_join) {
         runtime.join();
         CHECK(eventually([&] { return i.c.core->release_set->size() == before - 1; }));
         i.c.close();
-        CHECK_EQ(i.c.rstate.unsub_count.load(), 1);
+        CHECK_EQ(i.c.rstate.unsub_count.load(), 2);
     }
 }
 
