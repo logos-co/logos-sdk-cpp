@@ -259,6 +259,33 @@ TEST(c4_task_posted_resume_and_destroy_suspended) {
     CHECK(drops.load() == 1);
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+// (A429-SC-09) A root that runs out of memory while it is set up is not left behind: whichever `new` fails, the task it
+// was given is destroyed once, or it is posted.
+TEST(c4_spawn_root_out_of_memory_destroys_the_task) {
+    const std::string method(64, 'm');  // past the small-string buffer, so its copy allocates
+    bool spawned = false;
+    int n = 1;
+    for (; n < 50 && !spawned; ++n) {
+        LazyServiceThread svc;
+        TaskTracker tracker;
+        CHECK(svc.ensure_started());
+        CompletionCell<int> never_done(svc);
+        std::atomic<int> drops{0};
+        Task<void> task = suspend_holding_raii(never_done, DropCounter(&drops));
+        secret_scan::fail_new(n);
+        spawned = spawn_root(std::move(task), tracker, svc, nullptr, nullptr, nullptr, method);
+        secret_scan::fail_new(0);
+        if (!spawned) CHECK_EQ(drops.load(), 1);
+        svc.close();
+        tracker.destroy_all();
+        CHECK_EQ(drops.load(), 1);
+    }
+    CHECK(spawned);
+    CHECK(n > 2);  // the frame's `new` and the name's failed first
+}
+#endif
+
 // --- Blocking Lanes (Fable R4/R5/P9) -------------------------------------------------------------
 
 struct SimpleJob final : LaneJobBase {

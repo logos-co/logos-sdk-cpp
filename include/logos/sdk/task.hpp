@@ -328,7 +328,12 @@ inline bool spawn_root(Task<void> task, TaskTracker& tracker, Executor& executor
         root.h.promise().panic_ctx = panic_ctx;
         root.h.promise().method.assign(method);
     });
-    if (!created || !root.h) return false;
+    if (!created || !root.h) {
+        // (A429-SC-09) The frame may be made already, holding the task: the method name's copy is the one `new`
+        // after it. Destroyed at its initial suspension, it destroys the task.
+        if (root.h) root.h.destroy();
+        return false;
+    }
     if (!tracker.register_handle(root.h)) {
         root.h.destroy();
         return false;
