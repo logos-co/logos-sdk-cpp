@@ -7,6 +7,7 @@
 #include "hex.hpp"
 #include "secret_scan.hpp"
 
+#include <cstdio>
 #include <new>
 #include <span>
 #include <string>
@@ -234,6 +235,32 @@ TEST(a_nested_tree_is_erased_and_dropped_without_memory) {
     }
 }
 #endif
+
+// [SPEC INTERFACE §1.4.1, G276] (A429-SC-09) The encoder's own growth leaves no copy of what it has written: for an
+// array of texts, which reach the output through the text's path, and for a map, whose entries are encoded apart and
+// then appended. Each secret text is followed by a longer one, so the output grows while it holds the secret.
+TEST(encode_growth_leaves_no_copy) {
+    const std::string secret = secret_scan::long_secret();
+    const std::string longer(4096, 'x');
+    std::vector<Value> texts;
+    std::vector<cbor::Entry> entries;
+    for (std::uint64_t i = 0; i < 4; ++i) {
+        texts.push_back(Value::text(secret));
+        texts.push_back(Value::text(longer));
+        entries.push_back(cbor::Entry{Value::uint(i), Value::text(secret)});
+    }
+    const Value values[] = {Value::array(std::move(texts)), Value::map(std::move(entries))};
+    for (const Value& v : values) {
+        std::vector<std::uint8_t> out;
+        secret_scan::start();
+        cbor::encode(v, out);
+        const int left = secret_scan::stop();
+        if (left != 0) std::printf("     %s: %d freed blocks held the text\n", v.is(Kind::Map) ? "map" : "array", left);
+        CHECK_EQ(left, 0);
+        CHECK(out.size() > 4 * secret.size());
+        logos::sdk::wipe(out);
+    }
+}
 
 TEST(writer_heads) {
     std::vector<std::uint8_t> out;

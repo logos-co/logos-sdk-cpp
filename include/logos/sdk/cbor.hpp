@@ -689,6 +689,11 @@ public:
     }
     void array(std::uint64_t n) { head(4, n); }
     void map(std::uint64_t n) { head(5, n); }
+    // Bytes that are encoded already, such as a text's after its head, or a map entry's key and value.
+    void encoded(std::span<const std::uint8_t> b) {
+        room(b.size());
+        out_.insert(out_.end(), b.begin(), b.end());
+    }
 
 private:
     // [SPEC INTERFACE §1.4.1, G276] Grows the output itself and zeroes the block it leaves: the bytes
@@ -727,8 +732,10 @@ inline void encode(const Value& v, std::vector<std::uint8_t>& out) {
         case Kind::Bool: w.boolean(v.as_bool()); break;
         case Kind::Bytes: w.bytes(v.data()); break;
         case Kind::Text:
+            // [G276] (A429-SC-09) Through the writer's growth, as every other item: the text may be a marked
+            // payload's, kept as it came even when it is not UTF-8.
             w.head(3, v.data().size());
-            out.insert(out.end(), v.data().begin(), v.data().end());
+            w.encoded(v.data());
             break;
         case Kind::Array:
             w.array(v.items().size());
@@ -748,8 +755,8 @@ inline void encode(const Value& v, std::vector<std::uint8_t>& out) {
             });
             w.map(enc.size());
             for (detail::EncodedEntry& e : enc) {
-                out.insert(out.end(), e.key.begin(), e.key.end());
-                out.insert(out.end(), e.value.begin(), e.value.end());
+                w.encoded(e.key);  // (A429-SC-09) as the text above
+                w.encoded(e.value);
                 // [G276] The temporaries may hold payload bytes.
                 wipe(e.key);
                 wipe(e.value);
