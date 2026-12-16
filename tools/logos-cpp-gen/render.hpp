@@ -2378,6 +2378,12 @@ private:
             else if (p.role == "response-member")
                 resp_members.push_back(&p);
         }
+        // [IMPL] The parameters the call is written from are there (Fable's sec-a-cpp review §6a).
+        if (p_mod == nullptr || p_owner == nullptr)
+            throw RenderError("C method " + m.name + ": no module or response-owner parameter");
+        for (const std::vector<const Param*>* ps : {&req_members, &resp_members})
+            for (const Param* p : *ps)
+                if (!p->member) throw RenderError("C method " + m.name + ": parameter " + p->name + " names no member");
 
         // Half structs & converters if map-valued
         const std::string req_struct = "ReqArgs_" + call_name;

@@ -13,8 +13,8 @@
 //       other pins (common root, C mapping revision) changed, each refused; then declarations
 //       `describe` could not have written (`declaration_cases`: reference cycles, references to a
 //       method or to nothing, a name declared twice, declarations out of order, a plan's arm out of
-//       range), each refused for its declaration or document; every case applies to at least one of
-//       the descriptions
+//       range, a call's request naming its response), each refused for its declaration, document or
+//       field; every case applies to at least one of the descriptions
 #include "logos-cpp-gen/read.hpp"
 #include "logos-cpp-gen/render.hpp"
 
@@ -219,7 +219,8 @@ cbor::Value* plan_leaf(cbor::Value& plan) {
 //   method, and a type no document declares;
 // - [SPEC COMMITMENT §9.1] `a` declared twice, the second naming the first (Fable's sec-a-cpp review
 //   §1), and two declarations out of order;
-// - [IMPL] a plan's arm beyond the choice's arms (review §2).
+// - [IMPL] a plan's arm beyond the choice's arms (review §2), and a surface call whose request names
+//   the method's response (review §6a).
 int declaration_cases(const char* file, const cbor::Value& root, std::vector<int>& applied) {
     const cbor::Value* docs = root.find("documents");
     if (docs == nullptr || docs->items().empty()) return 0;
@@ -242,6 +243,8 @@ int declaration_cases(const char* file, const cbor::Value& root, std::vector<int
     const std::string an(decls[a].find("name")->text_view()), bn(decls[b].find("name")->text_view());
     const std::string doc = "description.documents[0]";
     const std::string at_a = doc + ".declarations[" + std::to_string(a) + "]";
+    const cbor::Value* methods = root.find("surface")->find("methods");
+    const bool call = methods != nullptr && !methods->items().empty();
     auto ref = [](const std::string& target) {
         std::vector<cbor::Entry> es;
         es.push_back(cbor::Entry{cbor::Value::text("node"), cbor::Value::text("local-reference")});
@@ -271,7 +274,7 @@ int declaration_cases(const char* file, const cbor::Value& root, std::vector<int
          at_a + ": the types " + an + " form a cycle"},
         {an + " = " + method, !method.empty(),
          [&](cbor::Value& w) { *declarations(w)[a].find_mut("body") = ref(method); },
-         doc + ": a reference to " + lcg::names::shown(method) + ", which is not a type"},
+         doc + ": a reference to " + lcg::names::shown(method) + ", which is a method, not a type"},
         {an + " = x.nowhere", true, [&](cbor::Value& w) { *declarations(w)[a].find_mut("body") = ref("x.nowhere"); },
          doc + ": a reference to \"x.nowhere\", which " + doc + " does not declare"},
         {an + " declared again, naming itself", true,
@@ -293,6 +296,12 @@ int declaration_cases(const char* file, const cbor::Value& root, std::vector<int
          },
          std::string(doc0.find("namespace")->text_view()) + ":" + choice + ".plan: a plan's arm " +
              std::to_string(arms) + ", and the choice has " + std::to_string(arms) + " arms"},
+        {"surface.methods[0].request naming the response", call,
+         [&](cbor::Value& w) {
+             cbor::Value& m = w.find_mut("surface")->find_mut("methods")->items()[0];
+             *m.find_mut("request") = *m.find("response");
+         },
+         "description.surface.methods[0].request: "},
     };
     applied.resize(all.size());
     int fail = 0;
@@ -344,6 +353,13 @@ int cases(int argc, char** argv) {
         {"documents[0].namespace", "a.B", true},
         {"documents[0].declarations[0].name", "a..b", true},
         {"documents[0].model_id", "logos.commitment-model.other", true},
+        // Names of declarations the description does not have (Fable's sec-a-cpp review §6a).
+        {"surface.methods[0].response", "x.nowhere", true},
+        {"surface.events[0].id", "x.nowhere", true},
+        {"c.defs[0].key", "x.nowhere", true},
+        {"c.halves[0].name", "x.nowhere", true},
+        {"c.methods[0].request", "x.nowhere", true},
+        {"configuration.root", "x.nowhere", true},
         // The context's pins: this renderer's own (common's fixture `pin.lcnbd` is the first).
         {"context.hash_suite", "logos.hash-profile.2026-08.choice-index", true},
         {"context.spec_revision", "0000000000000000000000000000000000000000", true},
@@ -413,6 +429,47 @@ int cases(int argc, char** argv) {
             }
         }
     }
+    // [IMPL] A typed call's C parameters (Fable's sec-a-cpp review §6a): one without the module or
+    // response-owner parameter, or with a member parameter that names no member, is refused by the
+    // renderer, not followed into an empty pointer or optional.
+    int typed = 0;
+    for (int a = 2; a < argc; ++a) {
+        const lcg::Description d = lcg::read(read_file(argv[a]));
+        if (!d.binding) continue;
+        for (std::size_t i = 0; i < d.c.methods.size(); ++i) {
+            const lcg::CMethod& m = d.c.methods[i];
+            bool exported = false;
+            for (const lcg::Symbol& sym : d.binding->exports) exported = exported || (m.call && sym.name == *m.call);
+            if (!exported) continue;
+            for (std::size_t k = 0; k < m.params.size(); ++k) {
+                const std::string& role = m.params[k].role;
+                const bool member = role == "request-member" || role == "response-member";
+                if (role != "module" && !member) continue;
+                lcg::Description w = d;
+                if (member)
+                    w.c.methods[i].params[k].member.reset();
+                else
+                    w.c.methods[i].params.erase(w.c.methods[i].params.begin() + static_cast<std::ptrdiff_t>(k));
+                const std::string want = member ? "names no member" : "no module or response-owner parameter";
+                std::string e;
+                try {
+                    (void)lcg::Renderer(w, "x.lcnbd").run();
+                } catch (const lcg::RenderError& x) {
+                    e = x.what();
+                }
+                if (e.find(want) == std::string::npos) {
+                    std::cerr << argv[a] << ": C method " << m.name << " without its " << role << " parameter: "
+                              << (e.empty() ? "rendered" : "refused as `" + e + "`") << "\n";
+                    fail = 1;
+                }
+                ++typed;
+            }
+        }
+    }
+    if (typed == 0) {
+        std::cerr << "no typed call to take a parameter from\n";
+        fail = 1;
+    }
     // The description's file name goes into comment lines.
     if (argc > 2) {
         const lcg::Description d = lcg::read(read_file(argv[2]));
@@ -426,7 +483,8 @@ int cases(int argc, char** argv) {
         }
     }
     if (fail == 0)
-        std::cout << all.size() << " cases and " << declared.size() << " declaration cases over " << argc - 2
+        std::cout << all.size() << " cases, " << declared.size() << " declaration cases and " << typed
+                  << " typed-call parameters over " << argc - 2
                   << " descriptions, each applied\n";
     return fail;
 }

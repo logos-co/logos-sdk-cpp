@@ -29,7 +29,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -778,17 +780,24 @@ inline void check(const ::logos::sdk::cbor::Value& root) {
 
 }  // namespace names
 
-// [SPEC COMMITMENT §9.1 l.1182] Each document's declarations are in strictly ascending order of name,
-// as construction writes them (common's `checkConstructed`): no name is declared twice, so this check
-// and the renderer's lookups find the same declaration (Fable's sec-a-cpp review §1).
-// [SPEC COMMITMENT §3.1] [G153] Every reference names a type of a document the description holds,
-// and following references from a type's body reaches a node that is not a reference, or the common
-// schema, without coming back to a type: `a = b`, `b = a` has no value ("reference expansion yields
-// no finite structural outcome"), through local and imported references alike. Construction writes
-// no other reference, and the renderer, which follows each reference to its end (`resolve_node`), would
-// never return from a cycle (Fable's sec-a-reader review §2.1, §2.3). The configuration document
-// follows the description's documents, as the renderer numbers it.
+// The declarations the description's names lead to, before anything is rendered. The renderer finds a
+// declaration by its document and name, and reads its body as one of the kind it expects; construction
+// writes no name of another kind (Fable's sec-a-reader review §2.1, §2.3; sec-a-cpp review §1, §6).
+// The configuration document follows the description's documents, as the renderer numbers it.
+//
+// - [SPEC COMMITMENT §9.1 l.1182] Each document's declarations are in strictly ascending order of name,
+//   as construction writes them (common's `checkConstructed`). So no name is declared twice, and every
+//   lookup finds the one declaration.
+// - [SPEC COMMITMENT §3.1] [G153] Every reference names a type of a document the description holds, and
+//   following references from a type's body reaches a node that is not a reference, or the common
+//   schema, without coming back to a type: `a = b`, `b = a` has no value ("reference expansion yields
+//   no finite structural outcome"), through local and imported references alike. The renderer follows
+//   each reference to its end (`resolve_node`) and would never return from a cycle. Each declaration is
+//   followed once: the walk remembers the declarations known to end.
+// - [IMPL] The surface's calls and events, the C layout's defs, halves and methods, and the
+//   configuration's root each name a declaration of the kind the renderer reads there.
 inline void check_references(const Description& d) {
+    using Decl = std::pair<std::size_t, std::size_t>;  // (document, declaration)
     const std::size_t count = d.documents.size() + (d.configuration ? 1 : 0);
     auto document = [&](std::size_t i) -> const Document& {
         return i < d.documents.size() ? d.documents[i] : d.configuration->document;
@@ -797,6 +806,7 @@ inline void check_references(const Description& d) {
         if (i < d.documents.size()) return "description.documents[" + std::to_string(i) + "]";
         return "description.configuration.document";
     };
+    auto declaration = [&](const Decl& x) -> const Declaration& { return document(x.first).declarations[x.second]; };
     std::map<std::pair<std::size_t, std::string>, std::size_t> index;
     for (std::size_t di = 0; di < count; ++di) {
         const std::vector<Declaration>& decls = document(di).declarations;
@@ -808,48 +818,96 @@ inline void check_references(const Description& d) {
             index.emplace(std::pair{di, decls[j].name}, j);
         }
     }
-    // The type a reference node of document `di` names, as (document, declaration).
-    auto target = [&](std::size_t di, const Node& n) -> std::pair<std::size_t, std::size_t> {
-        if (n.kind == NodeKind::ImportedRef && n.document >= d.documents.size())
-            throw ReadError(where(di) + ": a reference to " + names::shown(n.target) + " in document " +
-                            std::to_string(n.document) + ", which the description has not");
-        const std::size_t td = n.kind == NodeKind::ImportedRef ? n.document : di;
-        const auto it = index.find({td, n.target});
+    // The declaration `name` of document `di`, one of `kinds`. A refusal begins with `head`: the field
+    // that names it and ": ", or the document and ": a reference to ".
+    auto named = [&](const std::string& head, std::size_t di, const std::string& name,
+                     std::initializer_list<std::string_view> kinds) -> Decl {
+        if (di >= count)
+            throw ReadError(head + names::shown(name) + " in document " + std::to_string(di) +
+                            ", which the description has not");
+        const auto it = index.find({di, name});
         if (it == index.end())
-            throw ReadError(where(di) + ": a reference to " + names::shown(n.target) + ", which " + where(td) +
-                            " does not declare");
-        if (document(td).declarations[it->second].kind != "type" || !document(td).declarations[it->second].body)
-            throw ReadError(where(di) + ": a reference to " + names::shown(n.target) + ", which is not a type");
-        return {td, it->second};
+            throw ReadError(head + names::shown(name) + ", which " + where(di) + " does not declare");
+        const Declaration& x = document(di).declarations[it->second];
+        bool kind = false;
+        for (const std::string_view k : kinds) kind = kind || x.kind == k;
+        if (!kind || !x.body) {
+            std::string want;
+            for (const std::string_view k : kinds) want += std::string(want.empty() ? "" : " or ") + std::string(k);
+            throw ReadError(head + names::shown(name) + ", which is a " + x.kind + ", not a " + want);
+        }
+        return {di, it->second};
     };
+    // References: each names a type.
     auto followed = [](const Node& n) {
         return n.kind == NodeKind::LocalRef || (n.kind == NodeKind::ImportedRef && !n.common);
+    };
+    auto target = [&](std::size_t di, const Node& n) -> Decl {
+        const std::string head = where(di) + ": a reference to ";
+        if (n.kind != NodeKind::ImportedRef) return named(head, di, n.target, {"type"});
+        // An imported type is in one of the description's documents, never the configuration.
+        if (n.document >= d.documents.size())
+            throw ReadError(head + names::shown(n.target) + " in document " + std::to_string(n.document) +
+                            ", which the description has not");
+        return named(head, n.document, n.target, {"type"});
     };
     for (std::size_t di = 0; di < count; ++di)
         for (const Node& n : document(di).nodes)
             if (followed(n)) (void)target(di, n);
+    // No cycle. `ends`: the declarations whose chain of references is known to end.
+    std::set<Decl> ends;
     for (std::size_t di = 0; di < count; ++di) {
         const std::vector<Declaration>& decls = document(di).declarations;
         for (std::size_t j = 0; j < decls.size(); ++j) {
-            if (!decls[j].body) continue;
-            std::vector<std::pair<std::size_t, std::size_t>> seen{{di, j}};
-            std::size_t cd = di;
+            if (!decls[j].body || ends.count({di, j}) != 0) continue;
+            std::vector<Decl> seen{{di, j}};
+            std::map<Decl, std::size_t> at{{{di, j}, 0}};
             const Node* n = &document(di).nodes[*decls[j].body];
+            std::size_t cd = di;
             while (followed(*n)) {
-                const auto t = target(cd, *n);
-                if (std::find(seen.begin(), seen.end(), t) != seen.end()) {
+                const Decl t = target(cd, *n);
+                if (ends.count(t) != 0) break;
+                if (const auto again = at.find(t); again != at.end()) {
                     std::string cycle;
-                    for (const auto& [sd, sj] : seen)
-                        cycle += (cycle.empty() ? "" : ", ") + document(sd).declarations[sj].name;
-                    throw ReadError(where(di) + ".declarations[" + std::to_string(j) + "]: the types " + cycle +
-                                    " form a cycle of references [G153]");
+                    for (std::size_t k = again->second; k < seen.size(); ++k)
+                        cycle += (cycle.empty() ? "" : ", ") + declaration(seen[k]).name;
+                    throw ReadError(where(t.first) + ".declarations[" + std::to_string(t.second) + "]: the types " +
+                                    cycle + " form a cycle of references [G153]");
                 }
+                at.emplace(t, seen.size());
                 seen.push_back(t);
                 cd = t.first;
-                n = &document(cd).nodes[*document(cd).declarations[t.second].body];
+                n = &document(cd).nodes[*declaration(t).body];
             }
+            ends.insert(seen.begin(), seen.end());
         }
     }
+    // The other names.
+    for (std::size_t i = 0; i < d.surface_methods.size(); ++i) {
+        const SurfaceCall& m = d.surface_methods[i];
+        const std::string at = "description.surface.methods[" + std::to_string(i) + "]";
+        (void)named(at + ".request: ", m.doc, m.request, {"method-request"});
+        (void)named(at + ".response: ", m.doc, m.response, {"method-response"});
+    }
+    for (std::size_t i = 0; i < d.surface_events.size(); ++i)
+        (void)named("description.surface.events[" + std::to_string(i) + "].id: ", d.surface_events[i].doc,
+                    d.surface_events[i].id, {"event"});
+    for (std::size_t i = 0; i < d.c.defs.size(); ++i) {
+        const CDef& x = d.c.defs[i];
+        (void)named("description.c.defs[" + std::to_string(i) + "].key: ", x.doc, x.key.substr(0, x.key.find('#')),
+                    {"type", "method-request", "method-response", "event"});
+    }
+    for (std::size_t i = 0; i < d.c.halves.size(); ++i)
+        (void)named("description.c.halves[" + std::to_string(i) + "].name: ", d.c.halves[i].doc, d.c.halves[i].name,
+                    {"method-request", "method-response"});
+    for (std::size_t i = 0; i < d.c.methods.size(); ++i) {
+        const CMethod& m = d.c.methods[i];
+        const std::string at = "description.c.methods[" + std::to_string(i) + "]";
+        (void)named(at + ".request: ", m.doc, m.request, {"method-request"});
+        (void)named(at + ".response: ", m.doc, m.response, {"method-response"});
+    }
+    if (d.configuration)
+        (void)named("description.configuration.root: ", d.documents.size(), d.configuration->root, {"type"});
 }
 
 // [G601] Reads `format` and `version` before anything else, and refuses any version but this
