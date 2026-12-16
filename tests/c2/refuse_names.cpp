@@ -8,8 +8,9 @@
 //       the description reads; then each text field it holds (the first of each, by path) is set to
 //       "x\ny" in turn: a free-text field still reads, any other field is refused, naming that field
 //   refuse_names --cases DESCRIPTION.lcnbd...
-//       named bad values (an include line, a path, a comment line, `describe.args`, a C declaration),
-//       each refused for its field, and names the rule allows, each read; then references `describe`
+//       named bad values (an include line, a path, a comment line, `describe.args`, a C declaration,
+//       another pin), each refused for its field, and names the rule allows, each read; the context's
+//       other pins (common root, C mapping revision) changed, each refused; then references `describe`
 //       could not have written (two types that name each other, a type that names itself, a
 //       reference to a method and to a type no document declares), each refused for its declaration
 //       or document (G153); every case applies to at least one of the descriptions
@@ -126,7 +127,7 @@ int complete() {
 
 // The fields `x\ny` may hold: free text, written only escaped, and texts the renderer writes nowhere.
 bool free_text(const std::string& field) {
-    for (const char* f : {"source", "value_text", "value", "spec_revision", "hash_profile", "hash_suite"})
+    for (const char* f : {"source", "value_text", "value"})
         if (field == f) return true;
     return false;
 }
@@ -168,8 +169,7 @@ int sweep(const char* file) {
         *at(w, path) = cbor::Value::text("x\ny");
         const std::string e = outcome(cbor::encode(w));
         const std::string field = "description." + path;
-        // `commitment_model` is written nowhere either; each document's `model_id` must equal it.
-        if (free_text(key) || (key == "commitment_model" && e.empty())) {
+        if (free_text(key)) {
             if (!e.empty()) {
                 std::cerr << file << ": " << field << " is free text, and `x\\ny` there is refused: " << e << "\n";
                 fail = 1;
@@ -289,6 +289,11 @@ int cases(int argc, char** argv) {
         {"documents[0].namespace", "a.B", true},
         {"documents[0].declarations[0].name", "a..b", true},
         {"documents[0].model_id", "logos.commitment-model.other", true},
+        // The context's pins: this renderer's own (common's fixture `pin.lcnbd` is the first).
+        {"context.hash_suite", "logos.hash-profile.2026-08.choice-index", true},
+        {"context.spec_revision", "0000000000000000000000000000000000000000", true},
+        {"context.hash_profile", "logos.hash-profile.2026-09", true},
+        {"context.commitment_model", "logos.commitment-model.2026-11", true},
         {"c.methods[0].params[0].ctype", "int; void f()", true},
         {"c.methods[0].params[0].ctype", "const const x", true},
         {"c.defs[0].type_name", "x y", true},
@@ -335,6 +340,24 @@ int cases(int argc, char** argv) {
             std::cerr << "reference case " << i << " applies to none of the descriptions\n";
             fail = 1;
         }
+    // The context's other pins, which are not texts.
+    if (argc > 2) {
+        const cbor::Value root = *cbor::decode(read_file(argv[2]));
+        for (const char* field : {"common_root", "c_mapping_revision"}) {
+            cbor::Value w = root;
+            cbor::Value* v = w.find_mut("context")->find_mut(field);
+            if (v->is(cbor::Kind::Bytes))
+                *v = cbor::Value::bytes(std::vector<std::uint8_t>(32, 0));
+            else
+                *v = cbor::Value::uint(v->arg() + 1);
+            const std::string e = outcome(cbor::encode(w));
+            if (refused_at(e) != std::string("description.context.") + field) {
+                std::cerr << argv[2] << ": another " << field << ": "
+                          << (e.empty() ? "reads" : "refused as `" + e + "`") << "\n";
+                fail = 1;
+            }
+        }
+    }
     // The description's file name goes into comment lines.
     if (argc > 2) {
         const lcg::Description d = lcg::read(read_file(argv[2]));

@@ -19,6 +19,9 @@
 #include "model.hpp"
 
 #include "gen/lcn_NS_description.hpp"
+// `kSdkCommonDescription`: the pinned logos-sdk-common's `logos_common.lcnbd`, as bytes. The build
+// writes this file (nix/c2.nix `cppGen`); it is not committed.
+#include "sdk_common_description.inc"
 
 #include <logos/sdk/cbor.hpp>
 #include <logos/sdk/codec.hpp>
@@ -56,6 +59,16 @@ std::string spelled(const E& e) {
 }
 
 inline Bytes bytes(const std::array<std::uint8_t, 32>& a) { return Bytes(a.begin(), a.end()); }
+
+inline std::string hex_of(const Bytes& b) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    for (const std::uint8_t x : b) {
+        out += digits[x >> 4];
+        out += digits[x & 15];
+    }
+    return out;
+}
 
 // Where a schema check failed: the path the codec reports, from the description's root.
 inline std::string path_text(const std::vector<cbor::Value>& path) {
@@ -394,6 +407,7 @@ enum class Rule : std::uint8_t {
     Label,         // a C identifier, or decimal digits
     Headers,       // exactly `<stem>_types.h`, `logos_types.h`; the common schema's `logos_types.h` alone
     ModelId,       // the context's `commitment_model`
+    Pin,           // this renderer's own pin of the same name (`sdk_pins`)
     Free,          // free text: written only through the escaping writer (`quoted`) or as bytes
     Unwritten,     // this renderer writes it nowhere; one that starts to must escape or re-derive it
 };
@@ -445,11 +459,10 @@ inline constexpr Entry kRules[] = {
     {"c_param.name", Rule::CIdent},
     {"c_param.ctype", Rule::CType},
     {"configuration.root", Rule::Qualified},
-    // [IMPL] Not in Fable's table: the commitment context's texts, which this renderer writes nowhere.
-    {"context.spec_revision", Rule::Unwritten},
-    {"context.commitment_model", Rule::Unwritten},
-    {"context.hash_profile", Rule::Unwritten},
-    {"context.hash_suite", Rule::Unwritten},
+    {"context.spec_revision", Rule::Pin},
+    {"context.commitment_model", Rule::Pin},
+    {"context.hash_profile", Rule::Pin},
+    {"context.hash_suite", Rule::Pin},
     {"context.c_context_markers", Rule::CIdent},
     {"document.namespace", Rule::Qualified128},
     {"document.c_namespace", Rule::CIdent},
@@ -577,6 +590,44 @@ inline std::string shown(std::string_view s) {
     return out + (s.size() > 80 ? "\"..." : "\"");
 }
 
+// [IMPL] This renderer's pins: the context of the common schema's description the SDK is built with
+// (the pinned logos-sdk-common's `logos_common.lcnbd`, compiled in), as the Rust SDK's reader takes its
+// own from the common description it ships (`read.rs` `pins`). A description described under other
+// pins is refused, naming the field (Fable's sec-a-reader review §2.3). Read once, without the checks
+// that compare with it.
+struct Pins {
+    std::string spec_revision, commitment_model, hash_profile, hash_suite;
+    Bytes common_root;
+    std::uint64_t c_mapping_revision = 0;
+};
+
+inline const Pins& sdk_pins() {
+    static const Pins pins = [] {
+        const std::span<const std::uint8_t> bytes(kSdkCommonDescription);
+        auto r = ::logos::sdk::decode<::lcn::description::Description>(bytes);
+        if (!r) throw ReadError("the SDK's common description: not as the format's schema has it");
+        const auto& c = r->context;
+        return Pins{c.spec_revision, c.commitment_model, c.hash_profile, c.hash_suite, reader::bytes(c.common_root),
+                    c.c_mapping_revision};
+    }();
+    return pins;
+}
+
+// The pin of a context text field.
+inline const std::string& pin_of(std::string_view field) {
+    const Pins& p = sdk_pins();
+    if (field == "spec_revision") return p.spec_revision;
+    if (field == "commitment_model") return p.commitment_model;
+    if (field == "hash_profile") return p.hash_profile;
+    return p.hash_suite;
+}
+
+// A context text `s` at `path` against its pin.
+inline void check_pin(const std::string& path, std::string_view field, std::string_view s) {
+    if (s != pin_of(field))
+        throw ReadError(path + ": " + shown(s) + " is not this renderer's pin " + shown(pin_of(field)) + " [G1072]");
+}
+
 // [G1072] Every text of `root`, a description that passed the format's schema, against its rule. The
 // walk follows the format's own schema tables, as the validator does, so it reaches every text field
 // the description holds, and a field with no rule is refused too. It keeps its frames on the heap.
@@ -590,6 +641,12 @@ inline void check(const ::logos::sdk::cbor::Value& root) {
     const cbor::Value* context = root.find("context");
     const cbor::Value* model = context != nullptr ? context->find("commitment_model") : nullptr;
     const std::string_view commitment_model = model != nullptr ? model->text_view() : std::string_view{};
+    // The context's pins first, as each document's `model_id` is held to the context's model.
+    for (const std::string_view f : {"spec_revision", "commitment_model", "hash_profile", "hash_suite"}) {
+        const cbor::Value* t = context != nullptr ? context->find(f) : nullptr;
+        if (t != nullptr && t->is(cbor::Kind::Text))
+            check_pin("description.context." + std::string(f), f, t->text_view());
+    }
 
     struct Item {
         std::uint32_t node;
@@ -678,6 +735,9 @@ inline void check(const ::logos::sdk::cbor::Value& root) {
                 break;
             case Rule::ModelId:
                 if (s != commitment_model) want = "the context's commitment_model";
+                break;
+            case Rule::Pin:
+                check_pin(it.path, it.field, s);
                 break;
             case Rule::Headers:  // the whole list, after the walk
             case Rule::Free:
@@ -797,6 +857,14 @@ inline Description read(std::span<const std::uint8_t> bytes) {
     if (!r) throw ReadError(reader::path_text(r.error().path) + ": not as the format's schema has it");
     names::check(*v);
     const ::lcn::description::Description& x = *r;
+    // [IMPL] The context's other pins, as the Rust SDK's reader and common's compare them.
+    const names::Pins& pins = names::sdk_pins();
+    if (reader::bytes(x.context.common_root) != pins.common_root)
+        throw ReadError("description.context.common_root: not this renderer's pin, the common schema root " +
+                        reader::hex_of(pins.common_root));
+    if (x.context.c_mapping_revision != pins.c_mapping_revision)
+        throw ReadError("description.context.c_mapping_revision: " + std::to_string(x.context.c_mapping_revision) +
+                        " is not this renderer's pin " + std::to_string(pins.c_mapping_revision));
     Description d;
     d.format = kFormatName;
     d.version = kFormatVersion;

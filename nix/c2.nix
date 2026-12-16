@@ -93,12 +93,23 @@ let
     name = "logos-cpp-gen";
     inherit src;
     dontConfigure = true;
+    # [IMPL] The renderer's pins (read.hpp `sdk_pins`): the context of the pinned logos-sdk-common's
+    # common schema description, compiled in as bytes.
     buildPhase = ''
-      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -o logos-cpp-gen \
+      mkdir pins
+      {
+        echo "// The pinned logos-sdk-common's logos_common.lcnbd, written by nix/c2.nix."
+        echo "namespace lcg {"
+        echo "inline constexpr unsigned char kSdkCommonDescription[] = {"
+        od -An -v -tx1 ${descriptions}/logos_common.lcnbd | sed 's/[0-9a-f][0-9a-f]/0x&,/g'
+        echo "};"
+        echo "}  // namespace lcg"
+      } > pins/sdk_common_description.inc
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Ipins -o logos-cpp-gen \
         tools/logos-cpp-gen/main.cpp
-      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Itools -o refuse_version \
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Ipins -Itools -o refuse_version \
         tests/c2/refuse_version.cpp
-      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Itools -o refuse_names \
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Ipins -Itools -o refuse_names \
         tests/c2/refuse_names.cpp
     '';
     doCheck = true;
