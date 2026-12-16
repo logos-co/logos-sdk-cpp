@@ -225,6 +225,24 @@ let
     } 2>&1 | tee $out/report.txt
   '';
 
+  # [IMPL] (A429-SC-09) A library name that is not a file name's is refused when the module is evaluated, before any
+  # of the build's shell is written.
+  c6LibNameRefused =
+    let
+      tried = builtins.tryEval
+        (mkLogosCppModule {
+          pname = "logos-cpp-refused-lib-name";
+          src = ../template;
+          moduleName = "greeter_module";
+          libName = "greeter_module$(true)";
+          exportsFile = "${templateGenerated}/greeter_module.map";
+        }).drvPath;
+    in
+    assert lib.assertMsg (!tried.success) "mkLogosCppModule took a library name with shell in it";
+    pkgs.runCommand "c6-lib-name-refused" { } ''
+      echo "ok   mkLogosCppModule refuses a library name with shell in it" | tee $out
+    '';
+
   # Helper library linked dynamically against libstdc++.so.6 (Fable P5).
   sharedCppPreload = pkgs.gcc15Stdenv.mkDerivation {
     name = "c6-shared-cpp-preload";
@@ -415,6 +433,7 @@ let
 
   linuxChecks = {
     c6-template-cmake = c6TemplateCmake;
+    c6-lib-name-refused = c6LibNameRefused;
     c6-module-check = c6ModuleCheck;
     c6-p5-dual-coload = c6P5DualCoload;
     c6-package-consumer = c6PackageConsumer;
@@ -422,6 +441,7 @@ let
 
   darwinChecks = {
     c6-template-cmake = c6TemplateCmake;
+    c6-lib-name-refused = c6LibNameRefused;
     c6-module-check = c6ModuleCheck;
     c6-package-consumer = c6PackageConsumer;
   };

@@ -39,13 +39,17 @@ assert pkgs.lib.assertMsg (placement == "direct" || placement == "process")
   "mkLogosCppModule: placement must be \"direct\" or \"process\", got ${placement}";
 assert pkgs.lib.assertMsg (!sharedRuntime || placement == "process")
   "mkLogosCppModule: sharedRuntime = true requires placement = \"process\" (stepSDK-plan §4.4 P2)";
+# [IMPL] (A429-SC-09) The library's name is written into the build's shell, within quotes and without, here and for a
+# phone: so it is a file name's, and no value of the module's flake becomes shell. Every other value is quoted.
+assert pkgs.lib.assertMsg (builtins.match "[A-Za-z0-9_][A-Za-z0-9_.+-]*" libName != null)
+  "mkLogosCppModule: libName holds only [A-Za-z0-9_.+-] and does not begin with one of .+-";
 let
   inherit (pkgs) lib;
   dylib = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
-  asyncFlag = lib.optionalString (asyncApiSymbol != null) "--async-api-symbol ${asyncApiSymbol}";
+  asyncFlag = lib.optionalString (asyncApiSymbol != null) "--async-api-symbol ${lib.escapeShellArg asyncApiSymbol}";
   sharedFlag = lib.optionalString sharedRuntime "--shared-runtime";
-  floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${glibcFloor}";
+  floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${lib.escapeShellArg glibcFloor}";
 
   modulePkg = stdenv.mkDerivation {
     inherit pname version src preConfigure;
@@ -74,7 +78,7 @@ let
       done
       test -n "$libfile" || { echo "FAIL: missing built library lib${libName}${dylib}" >&2; ls -la; exit 1; }
       ${logosSdkCpp}/bin/logos-module-check "$libfile" \
-        --exports ${exportsFile} \
+        --exports ${lib.escapeShellArg "${exportsFile}"} \
         --lang cpp \
         --placement ${placement} \
         ${asyncFlag} ${sharedFlag} ${floorFlag}
@@ -101,8 +105,8 @@ let
         pkgs.runCommand "${pname}-conform" { } ''
           ${lcnConform}/bin/lcn-conform check \
             "${modulePkg}/lib/lib${libName}${dylib}" \
-            --module:${moduleName} \
-            --desc:${descFile} \
+            ${lib.escapeShellArg "--module:${moduleName}"} \
+            ${lib.escapeShellArg "--desc:${descFile}"} \
             | tee report.txt
           mkdir -p $out
           cp report.txt $out/

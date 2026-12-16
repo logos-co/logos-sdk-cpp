@@ -147,7 +147,7 @@ let
         ${lib.getExe mobileAudit} --platform android-${a.abi} \
           --platform-libs ${ndkLlvm}/sysroot/usr/lib/${target}/${minApi} \
           ${lib.escapeShellArgs (refuse ++ allowExport asyncApiSymbol)} \
-          --exports ${exportsFile} "$libfile" | tee audit.txt
+          --exports ${lib.escapeShellArg "${exportsFile}"} "$libfile" | tee audit.txt
         runHook postCheck
       '';
       installPhase = ''
@@ -210,7 +210,7 @@ let
         minIos=${minIos}
         libName=${libName}
         version=${lib.escapeShellArg version}
-        exportsFile=${exportsFile}
+        exportsFile=${lib.escapeShellArg "${exportsFile}"}
         sdkcpp=${logosSdkCpp}
         auditArgs=(${lib.escapeShellArgs (refuse ++ allowExport asyncApiSymbol)})
         cmakeArgs=(${lib.escapeShellArgs cmakeFlags})
