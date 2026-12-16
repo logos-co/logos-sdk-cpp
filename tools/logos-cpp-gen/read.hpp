@@ -28,6 +28,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -370,26 +371,365 @@ inline CLayout layout_of(const dsc::C_layout& c) {
 
 }  // namespace reader
 
+// [G1072] A description reader refuses a name that `describe` could not have written (A429-SC-01,
+// A429-SC-04). Format version 1 types every name as plain text, and its schema language has no
+// patterns, so a description that passes the format's schema may still carry any text where the
+// renderer writes C++: an include line, a namespace, a class or member name, a C declaration, a comment
+// line, a file name, or `describe.args`. Each text field of the format has one rule (Fable's table,
+// `LCN-COMMON.md`), checked here, before anything is rendered; a refusal names the field. No description
+// that `describe` writes is refused: format version 1 is unchanged, byte for byte.
+namespace names {
+
+enum class Rule : std::uint8_t {
+    Segment,       // [SPEC INTERFACE §1.3 l.268-269] one schema identifier: `[a-z](_?[a-z0-9])*`
+    Qualified,     // [SPEC INTERFACE §1.3 l.270] such segments joined by `.`
+    Qualified128,  // the same, at most 128 bytes: a namespace, a bare method name, an event name (l.272, §1.4)
+    Module,        // [SPEC RUNTIME §1.3] `[a-z][a-z0-9_]*`, at most 64 bytes, no `_call_` or `_publish_`;
+                   // [SPEC INTERFACE §1.3] `logos_` only in a system description
+    CIdent,        // a C identifier: `[A-Za-z_][A-Za-z0-9_]*`
+    CType,         // `(const )?` a C identifier `(\*| const\*)*`
+    Key,           // a qualified name, then optionally `#` and `[A-Za-z0-9_]+`
+    Label,         // a C identifier, or decimal digits
+    Headers,       // exactly `<stem>_types.h`, `logos_types.h`; the common schema's `logos_types.h` alone
+    ModelId,       // the context's `commitment_model`
+    Free,          // free text: written only through the escaping writer (`quoted`) or as bytes
+    Unwritten,     // this renderer writes it nowhere; one that starts to must escape or re-derive it
+};
+
+// Every text field of the format, by its declaration (after `lcn.description.`) and field name. The
+// test `refuse_names --complete` walks the format's schema and holds this table to it, both ways.
+struct Entry {
+    std::string_view field;
+    Rule rule;
+};
+
+inline constexpr Entry kRules[] = {
+    {"binding.module", Rule::Module},
+    {"binding.module_c", Rule::CIdent},
+    {"binding.async_api", Rule::CIdent},
+    {"body_declaration.name", Rule::Qualified},
+    {"c_case.name", Rule::CIdent},
+    {"c_case.label", Rule::Label},
+    {"c_constraint.name", Rule::CIdent},
+    {"c_constraint.aliased", Rule::CType},
+    {"c_def.key", Rule::Key},
+    {"c_def.type_name", Rule::CIdent},
+    {"c_def.local_stem", Rule::CIdent},
+    {"c_def.aliased", Rule::CType},
+    {"c_def.needs", Rule::Key},
+    {"c_def.tag", Rule::CIdent},
+    {"c_def.kind_name", Rule::CIdent},
+    {"c_doc_macro.name", Rule::CIdent},
+    {"c_doc_macro.value", Rule::Unwritten},
+    {"c_half.name", Rule::Qualified},
+    {"c_half.local_stem", Rule::CIdent},
+    {"c_layout.stem", Rule::CIdent},
+    {"c_layout.headers", Rule::Headers},
+    {"c_macro.name", Rule::CIdent},
+    {"c_macro.value", Rule::Unwritten},
+    {"c_member.name", Rule::CIdent},
+    {"c_member.raw", Rule::CIdent},
+    {"c_member.ctype", Rule::CType},
+    {"c_member.element", Rule::CType},
+    {"c_member.target", Rule::Key},
+    {"c_member.list_target", Rule::Key},
+    {"c_method.component", Rule::CIdent},
+    {"c_method.name", Rule::Qualified},
+    {"c_method.bare", Rule::Qualified128},
+    {"c_method.request", Rule::Qualified},
+    {"c_method.response", Rule::Qualified},
+    {"c_method.fn_typedef", Rule::CIdent},
+    {"c_method.call", Rule::CIdent},
+    {"c_param.name", Rule::CIdent},
+    {"c_param.ctype", Rule::CType},
+    {"configuration.root", Rule::Qualified},
+    // [IMPL] Not in Fable's table: the commitment context's texts, which this renderer writes nowhere.
+    {"context.spec_revision", Rule::Unwritten},
+    {"context.commitment_model", Rule::Unwritten},
+    {"context.hash_profile", Rule::Unwritten},
+    {"context.hash_suite", Rule::Unwritten},
+    {"context.c_context_markers", Rule::CIdent},
+    {"document.namespace", Rule::Qualified128},
+    {"document.c_namespace", Rule::CIdent},
+    {"document.module_name", Rule::Module},
+    {"document.model_id", Rule::ModelId},
+    {"document.source", Rule::Free},
+    {"field.name", Rule::Segment},
+    {"method_declaration.name", Rule::Qualified},
+    {"method_declaration.request", Rule::Qualified},
+    {"method_declaration.response", Rule::Qualified},
+    {"node.target", Rule::Qualified},
+    {"plan.field", Rule::Segment},
+    {"plan_literal.value_text", Rule::Free},
+    {"segment.field", Rule::Segment},
+    {"surface_call.bare", Rule::Qualified128},
+    {"surface_call.name", Rule::Qualified},
+    {"surface_call.namespace", Rule::Qualified128},
+    {"surface_call.request", Rule::Qualified},
+    {"surface_call.response", Rule::Qualified},
+    {"surface_emit.id", Rule::Qualified128},
+    {"surface_emit.namespace", Rule::Qualified128},
+    {"symbol.name", Rule::CIdent},
+    {"text_literal.value_text", Rule::Free},
+};
+
+// The rule of field `field` of declaration `decl` (after `lcn.description.`), or null.
+inline const Rule* rule_of(std::string_view decl, std::string_view field) noexcept {
+    for (const Entry& e : kRules)
+        if (e.field.size() == decl.size() + 1 + field.size() && e.field.starts_with(decl) &&
+            e.field[decl.size()] == '.' && e.field.ends_with(field))
+            return &e.rule;
+    return nullptr;
+}
+
+inline bool lower(char c) noexcept { return c >= 'a' && c <= 'z'; }
+inline bool digit(char c) noexcept { return c >= '0' && c <= '9'; }
+inline bool word(char c) noexcept { return lower(c) || (c >= 'A' && c <= 'Z') || digit(c) || c == '_'; }
+
+inline bool segment(std::string_view s) noexcept {
+    if (s.empty() || !lower(s[0])) return false;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+        if (s[i] == '_') {
+            if (i + 1 == s.size() || s[i + 1] == '_') return false;
+        } else if (!lower(s[i]) && !digit(s[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool qualified(std::string_view s) noexcept {
+    for (std::size_t at = 0;;) {
+        const std::size_t dot = s.find('.', at);
+        if (!segment(s.substr(at, dot == std::string_view::npos ? std::string_view::npos : dot - at))) return false;
+        if (dot == std::string_view::npos) return true;
+        at = dot + 1;
+    }
+}
+
+inline bool c_ident(std::string_view s) noexcept {
+    if (s.empty() || digit(s[0])) return false;
+    for (char c : s)
+        if (!word(c)) return false;
+    return true;
+}
+
+inline bool c_type(std::string_view s) noexcept {
+    if (s.starts_with("const ")) s.remove_prefix(6);
+    std::size_t n = 0;
+    while (n < s.size() && word(s[n])) ++n;
+    if (!c_ident(s.substr(0, n))) return false;
+    for (s.remove_prefix(n); !s.empty();) {
+        if (s.starts_with("*")) {
+            s.remove_prefix(1);
+        } else if (s.starts_with(" const*")) {
+            s.remove_prefix(7);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool key(std::string_view s) noexcept {
+    const std::size_t hash = s.find('#');
+    if (hash == std::string_view::npos) return qualified(s);
+    const std::string_view tail = s.substr(hash + 1);
+    if (!qualified(s.substr(0, hash)) || tail.empty()) return false;
+    for (char c : tail)
+        if (!word(c)) return false;
+    return true;
+}
+
+inline bool label(std::string_view s) noexcept {
+    if (c_ident(s)) return true;
+    if (s.empty()) return false;
+    for (char c : s)
+        if (!digit(c)) return false;
+    return true;
+}
+
+inline bool module(std::string_view s, bool system) noexcept {
+    if (s.empty() || s.size() > 64 || !lower(s[0])) return false;
+    for (char c : s)
+        if (!lower(c) && !digit(c) && c != '_') return false;
+    if (s.find("_call_") != std::string_view::npos || s.find("_publish_") != std::string_view::npos) return false;
+    return system || !s.starts_with("logos_");
+}
+
+// A refused text as an error shows it: printable ASCII as itself, other bytes as `\xHH`, at most 80
+// bytes of it.
+inline std::string shown(std::string_view s) {
+    static constexpr char hexd[] = "0123456789abcdef";
+    std::string out = "\"";
+    for (std::size_t i = 0; i < s.size() && i < 80; ++i) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') {
+            out += static_cast<char>(c);
+        } else {
+            out += "\\x";
+            out += hexd[c >> 4];
+            out += hexd[c & 15];
+        }
+    }
+    return out + (s.size() > 80 ? "\"..." : "\"");
+}
+
+// [G1072] Every text of `root`, a description that passed the format's schema, against its rule. The
+// walk follows the format's own schema tables, as the validator does, so it reaches every text field
+// the description holds, and a field with no rule is refused too. It keeps its frames on the heap.
+inline void check(const ::logos::sdk::cbor::Value& root) {
+    namespace cbor = ::logos::sdk::cbor;
+    namespace sch = ::logos::sdk::schema;
+    const sch::Document& doc = ::logos::sdk::gen::doc_lcn_NS_description::document;
+    constexpr std::string_view prefix = "lcn.description.";
+    const cbor::Value* system = root.find("system");
+    const bool is_system = system != nullptr && system->is(cbor::Kind::Bool) && system->as_bool();
+    const cbor::Value* context = root.find("context");
+    const cbor::Value* model = context != nullptr ? context->find("commitment_model") : nullptr;
+    const std::string_view commitment_model = model != nullptr ? model->text_view() : std::string_view{};
+
+    struct Item {
+        std::uint32_t node;
+        const cbor::Value* v;
+        std::string path;
+        std::string_view decl, field;
+    };
+    std::vector<Item> stack;
+    const std::uint32_t top = sch::find_decl(doc, "lcn.description.description");
+    stack.push_back(Item{doc.decls[top].body, &root, "description", "description", {}});
+    while (!stack.empty()) {
+        Item it = std::move(stack.back());
+        stack.pop_back();
+        const sch::Node& n = doc.nodes[it.node];
+        switch (n.kind) {
+        case sch::NodeKind::LocalRef: {
+            const sch::Decl& to = doc.decls[n.child];
+            stack.push_back(Item{to.body, it.v, std::move(it.path), to.name.substr(prefix.size()), {}});
+            break;
+        }
+        case sch::NodeKind::Choice: {
+            const std::uint32_t arm = sch::select(doc, n.child, *it.v);
+            if (arm == sch::kNone) throw ReadError(it.path + ": not as the format's schema has it");
+            stack.push_back(Item{doc.indices[n.first + arm], it.v, std::move(it.path), it.decl, it.field});
+            break;
+        }
+        case sch::NodeKind::Map:
+            for (std::uint32_t i = n.count; i-- > 0;) {
+                const sch::Field& f = doc.fields[n.first + i];
+                if (const cbor::Value* x = it.v->find(f.name))
+                    stack.push_back(Item{f.node, x, it.path + "." + std::string(f.name), it.decl, f.name});
+            }
+            break;
+        case sch::NodeKind::List:
+            for (std::size_t i = it.v->items().size(); i-- > 0;)
+                stack.push_back(Item{n.child, &it.v->items()[i], it.path + "[" + std::to_string(i) + "]", it.decl,
+                                     it.field});
+            break;
+        case sch::NodeKind::Tuple:
+            for (std::uint32_t i = n.count; i-- > 0;)
+                stack.push_back(Item{doc.indices[n.first + i], &it.v->items()[i],
+                                     it.path + "[" + std::to_string(i) + "]", it.decl, it.field});
+            break;
+        case sch::NodeKind::Primitive: {
+            if (n.scalar != sch::Scalar::Tstr) break;
+            const Rule* rule = rule_of(it.decl, it.field);
+            if (rule == nullptr)
+                throw ReadError(it.path + ": lcn.description." + std::string(it.decl) + "." + std::string(it.field) +
+                                " has no rule in this reader [G1072]");
+            const std::string_view s = it.v->text_view();
+            const char* want = nullptr;
+            switch (*rule) {
+            case Rule::Segment:
+                if (!segment(s))
+                    want = "a schema identifier: a lowercase ASCII letter, then lowercase letters, digits and single "
+                           "underscores, ending in a letter or digit (INTERFACE §1.3)";
+                break;
+            case Rule::Qualified:
+                if (!qualified(s)) want = "a qualified schema name: schema identifiers joined by `.` (INTERFACE §1.3)";
+                break;
+            case Rule::Qualified128:
+                if (!qualified(s) || s.size() > 128)
+                    want = "a qualified schema name of at most 128 bytes: schema identifiers joined by `.` (INTERFACE "
+                           "§1.3, §1.4)";
+                break;
+            case Rule::Module:
+                if (!module(s, is_system))
+                    want = is_system ? "a module name: [a-z][a-z0-9_]*, at most 64 bytes, without `_call_` or "
+                                       "`_publish_` (RUNTIME §1.3)"
+                                     : "a module name: [a-z][a-z0-9_]*, at most 64 bytes, without `_call_` or "
+                                       "`_publish_` (RUNTIME §1.3), and not `logos_` outside a system description "
+                                       "(INTERFACE §1.3)";
+                break;
+            case Rule::CIdent:
+                if (!c_ident(s)) want = "a C identifier: [A-Za-z_][A-Za-z0-9_]*";
+                break;
+            case Rule::CType:
+                if (!c_type(s))
+                    want = "a C type: an optional `const `, a C identifier, then `*` or ` const*` any number of times";
+                break;
+            case Rule::Key:
+                if (!key(s)) want = "a C def's key: a qualified schema name, optionally `#` and [A-Za-z0-9_]+";
+                break;
+            case Rule::Label:
+                if (!label(s)) want = "a case label: a C identifier or decimal digits";
+                break;
+            case Rule::ModelId:
+                if (s != commitment_model) want = "the context's commitment_model";
+                break;
+            case Rule::Headers:  // the whole list, after the walk
+            case Rule::Free:
+            case Rule::Unwritten:
+                break;
+            }
+            if (want != nullptr) throw ReadError(it.path + ": " + shown(s) + " is not " + want + " [G1072]");
+            break;
+        }
+        case sch::NodeKind::Literal:
+        case sch::NodeKind::ImportedRef:
+            break;
+        }
+    }
+    // The C headers the description names, which the rendered header includes: the ones `describe` writes.
+    const cbor::Value* c = root.find("c");
+    const cbor::Value* documents = root.find("documents");
+    const std::string stem(c->find("stem")->text_view());
+    const cbor::Value* role = documents->items().size() == 1 ? documents->items()[0].find("role") : nullptr;
+    const bool common = root.find("binding") == nullptr && role != nullptr && role->text_view() == "common";
+    std::vector<std::string> want = {"logos_types.h"};
+    if (!common) want.insert(want.begin(), stem + "_types.h");
+    const std::vector<cbor::Value>& headers = c->find("headers")->items();
+    bool same = headers.size() == want.size();
+    for (std::size_t i = 0; same && i < want.size(); ++i) same = headers[i].text_view() == want[i];
+    if (!same) {
+        std::string list;
+        for (const std::string& h : want) list += (list.empty() ? "" : ", ") + h;
+        throw ReadError("description.c.headers: not exactly " + list + " [G1072]");
+    }
+}
+
+}  // namespace names
+
 // [G601] Reads `format` and `version` before anything else, and refuses any version but this
-// renderer's one, naming both; then the whole description, checked against the format's schema.
+// renderer's one, naming both; then the whole description, checked against the format's schema, and
+// [G1072] every text in it against its rule.
 inline Description read(std::span<const std::uint8_t> bytes) {
     namespace cbor = ::logos::sdk::cbor;
-    {
-        auto v = cbor::decode(bytes);
-        if (!v) throw ReadError(std::string("not one Logos deterministic-CBOR item: ") + v.error().what);
-        if (!v->is(cbor::Kind::Map)) throw ReadError("description: not a map");
-        const cbor::Value* format = v->find("format");
-        if (format == nullptr || !format->is(cbor::Kind::Text) || format->text_view() != kFormatName)
-            throw ReadError(std::string("description.format: not \"") + kFormatName + "\"");
-        const cbor::Value* version = v->find("version");
-        if (version == nullptr || !version->is(cbor::Kind::Uint))
-            throw ReadError("description.version: not an unsigned integer");
-        if (version->arg() != kFormatVersion)
-            throw ReadError("description.version: format version " + std::to_string(version->arg()) +
-                            ", and this renderer accepts version " + std::to_string(kFormatVersion) + " only");
-    }
+    auto v = cbor::decode(bytes);
+    if (!v) throw ReadError(std::string("not one Logos deterministic-CBOR item: ") + v.error().what);
+    if (!v->is(cbor::Kind::Map)) throw ReadError("description: not a map");
+    const cbor::Value* format = v->find("format");
+    if (format == nullptr || !format->is(cbor::Kind::Text) || format->text_view() != kFormatName)
+        throw ReadError(std::string("description.format: not \"") + kFormatName + "\"");
+    const cbor::Value* version = v->find("version");
+    if (version == nullptr || !version->is(cbor::Kind::Uint))
+        throw ReadError("description.version: not an unsigned integer");
+    if (version->arg() != kFormatVersion)
+        throw ReadError("description.version: format version " + std::to_string(version->arg()) +
+                        ", and this renderer accepts version " + std::to_string(kFormatVersion) + " only");
     auto r = ::logos::sdk::decode<::lcn::description::Description>(bytes);
     if (!r) throw ReadError(reader::path_text(r.error().path) + ": not as the format's schema has it");
+    names::check(*v);
     const ::lcn::description::Description& x = *r;
     Description d;
     d.format = kFormatName;

@@ -88,7 +88,7 @@ let
   # hidden as a module library does; gcc warns otherwise (-Wattributes).
   toolflags = "${cxxflags} -fvisibility=hidden";
 
-  # The renderer, and the refusal of every other format version.
+  # The renderer, the refusal of every other format version, and the reader's name rules (G1072).
   cppGen = pkgs.stdenv.mkDerivation {
     name = "logos-cpp-gen";
     inherit src;
@@ -98,10 +98,14 @@ let
         tools/logos-cpp-gen/main.cpp
       c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Itools -o refuse_version \
         tests/c2/refuse_version.cpp
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Itools -o refuse_names \
+        tests/c2/refuse_names.cpp
     '';
     doCheck = true;
     checkPhase = ''
-      for d in ${descriptions}/*.lcnbd; do ./refuse_version $d; done
+      ./refuse_names --complete
+      for d in ${descriptions}/*.lcnbd; do ./refuse_version $d; ./refuse_names $d; done
+      ./refuse_names --cases ${descriptions}/*.lcnbd
     '';
     installPhase = ''
       install -Dm755 logos-cpp-gen $out/bin/logos-cpp-gen

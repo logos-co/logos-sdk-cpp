@@ -65,6 +65,12 @@ This guide explains how to author, build, test, and package Logos native modules
      is to receive fewer events. A list left out asks for every declaration of its kind, which only a grant
      whose scope leaves that list out too covers: a grant that names the list refuses a request without it
      (core `authority/policy.nim` `listCovers`, l.597-606).
+3. A provider's `.lcnbd` is data, also when you render a client from it. Every command reads the description
+   first and refuses one that holds a name `lcn-common describe` could not have written, naming the field
+   (G1072): each name the C++ is written from is an identifier, a qualified schema name or a C type, so no
+   text of the description becomes code, a path or an extra `describe.args` argument. Free text (a
+   contract's source and its text literals) is only ever written escaped. The description's file name goes
+   into the first comment line of every file written, so it holds only `[A-Za-z0-9._+-]`.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 

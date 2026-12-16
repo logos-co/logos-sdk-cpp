@@ -146,8 +146,18 @@ struct Rendered {
 
 class Renderer {
 public:
+    // [IMPL] (A429-SC-01) The description's file name goes into the first comment line of every file
+    // written, so it holds only [A-Za-z0-9._+-]: a package may name its files as it likes.
     explicit Renderer(const Description& d, std::string source_name, RenderOptions opts = {})
-        : d_(d), source_(std::move(source_name)), opts_(opts) {}
+        : d_(d), source_(std::move(source_name)), opts_(opts) {
+        bool plain = !source_.empty();
+        for (char c : source_)
+            plain = plain && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                              c == '.' || c == '_' || c == '+' || c == '-');
+        if (!plain)
+            throw RenderError("the description's file name is written into the rendered files' comments, so it "
+                              "holds only [A-Za-z0-9._+-]");
+    }
 
     Rendered run() {
         index();
