@@ -655,6 +655,25 @@ std::string verdict(bool ok, const std::vector<Value>& path) {
     return ok ? std::string("ok") : "fail " + test::hex(cbor::encode(Value::array(path)));
 }
 
+// [DECISIONS G1074] Until logos-sdk-common pins G1074 (v0.1.13), the kit puts every unknown map key on the
+// path, and this validator only valid UTF-8 text without U+0000. So the one difference allowed: outside the
+// marked scope, the kit's path is this one's and one key more, which is not such a text; inside it, the
+// verdicts are equal. Remove this with the re-pin.
+bool kit_path_has_a_key_more(const std::string& mine, const std::string& theirs) {
+    const std::size_t a = mine.find('\t'), b = theirs.find('\t');
+    if (a == std::string::npos || b == std::string::npos || mine.substr(a) != theirs.substr(b)) return false;
+    if (!mine.starts_with("fail ") || !theirs.starts_with("fail ")) return false;
+    auto m = cbor::decode(test::unhex(mine.substr(5, a - 5)));
+    cbor::DecodeOptions o;
+    o.keep_invalid_utf8 = true;
+    auto t = cbor::decode(test::unhex(theirs.substr(5, b - 5)), o);
+    if (!m || !t || m->items().size() + 1 != t->items().size()) return false;
+    for (std::size_t i = 0; i < m->items().size(); ++i)
+        if (!(m->items()[i] == t->items()[i])) return false;
+    const Value& key = t->items().back();
+    return !(key.is(cbor::Kind::Text) && key.valid_utf8() && key.text_view().find('\0') == std::string::npos);
+}
+
 int check(const std::string& corpus_path, const std::string& kit_path) {
     Registry reg = registry();
     std::ifstream corpus(corpus_path, std::ios::binary), kit(kit_path, std::ios::binary);
@@ -662,7 +681,7 @@ int check(const std::string& corpus_path, const std::string& kit_path) {
         std::cerr << "schema_check: cannot read the corpus or the kit's verdicts\n";
         return 2;
     }
-    std::size_t n = 0, valid = 0, invalid = 0, refused = 0, round_trips = 0, mismatches = 0;
+    std::size_t n = 0, valid = 0, invalid = 0, refused = 0, round_trips = 0, mismatches = 0, key_more = 0;
     std::string line, theirs;
     auto report = [&](std::size_t at, const std::string& what) {
         if (++mismatches <= 30) std::cerr << "line " << at << ": " << what << "\n";
@@ -707,7 +726,9 @@ int check(const std::string& corpus_path, const std::string& kit_path) {
             c.marked_path = &marked_path;
             (c.ok ? valid : invalid) += 1;
         }
-        if (mine != theirs)
+        if (mine != theirs && kit_path_has_a_key_more(mine, theirs))
+            ++key_more;
+        else if (mine != theirs)
             report(n, std::string(descriptions()[desc].file) + " " + f[2] + " " + f[3].substr(0, 120) + ": kit `" + theirs +
                           "`, C++ `" + mine + "`");
         auto it = reg.coders.find(Key{desc, doc, decl});
@@ -733,7 +754,7 @@ int check(const std::string& corpus_path, const std::string& kit_path) {
     for (const std::string& e : reg.errors) std::cerr << e << "\n";
     std::cout << "schema_check: " << n << " values (" << valid << " valid, " << invalid << " invalid, " << refused
               << " not CBOR), " << reg.coders.size() << " coders, " << round_trips << " round trips, " << mismatches
-              << " mismatches\n";
+              << " mismatches, " << key_more << " kit paths with an unknown key G1074 leaves off\n";
     return mismatches == 0 && reg.errors.empty() ? 0 : 1;
 }
 

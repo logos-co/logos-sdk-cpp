@@ -1,11 +1,16 @@
 // A payload's decode step and the failure a rejection answers (INTERFACE §4.4, §4.5, §4.5.1), as the
 // kit's `decodePayload` and `toFailure`.
+#include <logos/sdk/gen/logos_common.hpp>
 #include <logos/sdk/payload.hpp>
+#include <logos/sdk/schema.hpp>
 
 #include "check.hpp"
 #include "hex.hpp"
 
+#include <cstdint>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sdk = logos::sdk;
@@ -91,4 +96,49 @@ TEST(schema_mismatches_name_their_path) {
     e.reason = InvalidParamsReason::ConfigurationSchemaMismatch;
     f = sdk::to_failure(e);
     CHECK(!f.detail.empty() && sdk::detail_problem(ErrorCode::InvalidParams, f.detail) == nullptr);
+}
+
+// [DECISIONS G1074] (A429-SC-03 item 1) An unknown map key enters the failure path only as valid UTF-8
+// text without U+0000; any other key stops the path at the map that holds it, as a marked payload's
+// does (G278). One unknown key of each kind, and the detail's bytes, which every SDK writes alike.
+TEST(an_unknown_key_enters_the_path_only_as_text) {
+    namespace cbor = sdk::cbor;
+    const sdk::schema::At at = sdk::schema::declaration(sdk::gen::doc_logos::document, "logos.invalid_params_detail");
+    CHECK(at.doc != nullptr);
+    const std::uint8_t not_utf8[2] = {0xc3, 0x28};
+    const std::uint8_t zero[1] = {0};
+    struct Key {
+        const char* what;
+        cbor::Value key;
+        std::string path;  // the detail's path, in hex
+    };
+    const Key keys[] = {
+        {"text", cbor::Value::text("zz"), "81627a7a"},
+        {"text with U+0000", cbor::Value::text(std::string_view("z\0", 2)), "80"},
+        {"text that is not UTF-8", cbor::Value::text_bytes(not_utf8, false), "80"},
+        {"an unsigned integer", cbor::Value::uint(7), "80"},
+        {"a negative integer", cbor::Value::nint(0), "80"},
+        {"a byte string", cbor::Value::bytes(std::span<const std::uint8_t>(zero)), "80"},
+        {"a boolean", cbor::Value::boolean(true), "80"},
+        {"an array", cbor::Value::array({cbor::Value::array({})}), "80"},
+        {"a map", cbor::Value::map({}), "80"},
+    };
+    const std::string reason = "66726561736f6e" "6f736368656d612d6d69736d61746368";  // "reason": "schema-mismatch"
+    for (const Key& k : keys) {
+        std::vector<cbor::Entry> es;
+        es.push_back(cbor::Entry{cbor::Value::text("path"), cbor::Value::array({})});
+        es.push_back(cbor::Entry{cbor::Value::text("reason"), cbor::Value::text("schema-mismatch")});
+        es.push_back(cbor::Entry{k.key, cbor::Value::uint(0)});
+        auto v = sdk::decode_payload(cbor::encode(cbor::Value::map(std::move(es))));
+        CHECK(v.has_value());
+        if (!v) continue;
+        for (const bool marked : {false, true}) {
+            std::vector<cbor::Value> path;
+            CHECK(!sdk::schema::validate(at, *v, path, marked));
+            const std::string want = "a26470617468" + (marked ? std::string("80") : k.path) + reason;
+            const std::string got = test::hex(sdk::invalid_params_detail(InvalidParamsReason::SchemaMismatch, path));
+            if (got != want) std::printf("     an unknown key that is %s%s\n", k.what, marked ? ", marked" : "");
+            CHECK_EQ(got, want);
+        }
+    }
 }

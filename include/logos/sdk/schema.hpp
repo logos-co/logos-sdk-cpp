@@ -18,8 +18,8 @@
 //   not grow with the payload depth (INTERFACE §4.5.1; the kit's I51);
 // - a map, list or tuple nested `kDefaultMaxDepth` containers deep fails.
 // On failure the path leads from the value's root to the first offending item: a text key for a map
-// entry, an index for an array element, and for an unknown key the key item itself, whatever its type,
-// as the kit's.
+// entry, an index for an array element, and for an unknown key the key itself when it is valid UTF-8
+// text without U+0000 (G1074). Any other unknown key stops the path at the map that holds it.
 #ifndef LOGOS_SDK_SCHEMA_HPP
 #define LOGOS_SDK_SCHEMA_HPP
 
@@ -329,8 +329,14 @@ inline Entered enter(std::vector<Frame>& stack, At at, const cbor::Value& v, std
                         known = doc->fields[n->first + i].name == e.key.text_view();
                 if (!known) {
                     // [DECISIONS G278] The unknown key comes from the payload: for a marked one the
-                    // path stops before it.
-                    if (!marked) path.push_back(e.key);
+                    // path stops before it. [DECISIONS G1074] (A429-SC-03 item 1) Otherwise it enters the
+                    // path only as valid UTF-8 text without U+0000: a path segment is a text or an
+                    // unsigned integer, which names an array index [SPEC INTERFACE l.3183, l.3304], so
+                    // any other key would make the detail invalid, an integer one would read as an index,
+                    // and copying a nested key would recurse once per level. Every SDK writes these bytes.
+                    if (!marked && e.key.is(cbor::Kind::Text) && e.key.valid_utf8() &&
+                        e.key.text_view().find('\0') == std::string_view::npos)
+                        path.push_back(e.key);
                     return Entered::Failed;
                 }
             }
