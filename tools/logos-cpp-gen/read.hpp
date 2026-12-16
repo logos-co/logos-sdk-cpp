@@ -125,11 +125,17 @@ class Pools {
 public:
     explicit Pools(Document& d) : d_(d) {}
 
-    std::uint32_t plan(const dsc::Plan& p) {
+    // The plan of a choice of `arms` arms. [IMPL] A leaf names one of them: the generated schema tables
+    // index the choice's arms with it at run time (`schema.hpp` `enter`), unchecked (Fable's sec-a-cpp
+    // review §2).
+    std::uint32_t plan(const dsc::Plan& p, std::size_t arms, const std::string& where) {
         const auto at = static_cast<std::uint32_t>(d_.plans.size());
         d_.plans.emplace_back();
         Plan out;
         if (const auto* leaf = std::get_if<dsc::Plan_AR_Leaf>(&p.arm)) {
+            if (leaf->arm >= arms)
+                throw ReadError(where + ": a plan's arm " + std::to_string(leaf->arm) + ", and the choice has " +
+                                std::to_string(arms) + " arms");
             out.leaf = true;
             out.arm = leaf->arm;
         } else {
@@ -160,7 +166,7 @@ public:
                 } else {
                     br.outcome.kind = Outcome::Kind::NotApplicable;
                 }
-                if (b.next) br.next = plan(*b.next);
+                if (b.next) br.next = plan(*b.next, arms, where);
                 out.branches.push_back(std::move(br));
             }
         }
@@ -203,7 +209,7 @@ public:
             out.kind = NodeKind::Choice;
             for (std::size_t i = 0; i < c->arms.size(); ++i)
                 out.items.push_back(node(c->arms[i], where + "/" + std::to_string(i)));
-            out.plan = plan(c->plan);
+            out.plan = plan(c->plan, out.items.size(), where + ".plan");
         } else if (const auto* r = std::get_if<dsc::Node_AR_Local_reference>(&n.arm)) {
             out.kind = NodeKind::LocalRef;
             out.target = r->target;
@@ -772,6 +778,9 @@ inline void check(const ::logos::sdk::cbor::Value& root) {
 
 }  // namespace names
 
+// [SPEC COMMITMENT §9.1 l.1182] Each document's declarations are in strictly ascending order of name,
+// as construction writes them (common's `checkConstructed`): no name is declared twice, so this check
+// and the renderer's lookups find the same declaration (Fable's sec-a-cpp review §1).
 // [SPEC COMMITMENT §3.1] [G153] Every reference names a type of a document the description holds,
 // and following references from a type's body reaches a node that is not a reference, or the common
 // schema, without coming back to a type: `a = b`, `b = a` has no value ("reference expansion yields
@@ -789,9 +798,16 @@ inline void check_references(const Description& d) {
         return "description.configuration.document";
     };
     std::map<std::pair<std::size_t, std::string>, std::size_t> index;
-    for (std::size_t di = 0; di < count; ++di)
-        for (std::size_t j = 0; j < document(di).declarations.size(); ++j)
-            index.emplace(std::pair{di, document(di).declarations[j].name}, j);
+    for (std::size_t di = 0; di < count; ++di) {
+        const std::vector<Declaration>& decls = document(di).declarations;
+        for (std::size_t j = 0; j < decls.size(); ++j) {
+            if (j > 0 && !(decls[j - 1].name < decls[j].name))
+                throw ReadError(where(di) + ".declarations[" + std::to_string(j) + "].name: " +
+                                names::shown(decls[j].name) + " does not come after " +
+                                names::shown(decls[j - 1].name) + ": declarations are in ascending order of name");
+            index.emplace(std::pair{di, decls[j].name}, j);
+        }
+    }
     // The type a reference node of document `di` names, as (document, declaration).
     auto target = [&](std::size_t di, const Node& n) -> std::pair<std::size_t, std::size_t> {
         if (n.kind == NodeKind::ImportedRef && n.document >= d.documents.size())

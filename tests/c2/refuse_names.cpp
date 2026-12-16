@@ -10,10 +10,11 @@
 //   refuse_names --cases DESCRIPTION.lcnbd...
 //       named bad values (an include line, a path, a comment line, `describe.args`, a C declaration,
 //       another pin), each refused for its field, and names the rule allows, each read; the context's
-//       other pins (common root, C mapping revision) changed, each refused; then references `describe`
-//       could not have written (two types that name each other, a type that names itself, a
-//       reference to a method and to a type no document declares), each refused for its declaration
-//       or document (G153); every case applies to at least one of the descriptions
+//       other pins (common root, C mapping revision) changed, each refused; then declarations
+//       `describe` could not have written (`declaration_cases`: reference cycles, references to a
+//       method or to nothing, a name declared twice, declarations out of order, a plan's arm out of
+//       range), each refused for its declaration or document; every case applies to at least one of
+//       the descriptions
 #include "logos-cpp-gen/read.hpp"
 #include "logos-cpp-gen/render.hpp"
 
@@ -21,6 +22,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <map>
@@ -200,56 +202,109 @@ int sweep(const char* file) {
     return fail;
 }
 
-// [SPEC COMMITMENT §3.1] [G153] The first document's type declarations `a` and `b` (the first two)
-// changed to references: each case's bodies, and the start of the refusal it must give. The count of
-// each case applied goes to `applied`.
-int reference_cases(const char* file, const cbor::Value& root, std::vector<int>& applied) {
+// A plan leaf of `plan` (a description's plan map), or null.
+cbor::Value* plan_leaf(cbor::Value& plan) {
+    if (const cbor::Value* kind = plan.find("plan"); kind != nullptr && kind->text_view() == "leaf") return &plan;
+    if (cbor::Value* branches = plan.find_mut("branches"); branches != nullptr)
+        for (cbor::Value& b : branches->items())
+            if (cbor::Value* next = b.find_mut("next"); next != nullptr)
+                if (cbor::Value* leaf = plan_leaf(*next); leaf != nullptr) return leaf;
+    return nullptr;
+}
+
+// Declarations `describe` could not have written, in the first document: its first two type
+// declarations `a` and `b` changed, each case's change, and the start of the refusal it must give. The
+// count of each case applied goes to `applied`.
+// - [SPEC COMMITMENT §3.1] [G153] references: `a` and `b` naming each other, `a` naming itself, a
+//   method, and a type no document declares;
+// - [SPEC COMMITMENT §9.1] `a` declared twice, the second naming the first (Fable's sec-a-cpp review
+//   §1), and two declarations out of order;
+// - [IMPL] a plan's arm beyond the choice's arms (review §2).
+int declaration_cases(const char* file, const cbor::Value& root, std::vector<int>& applied) {
     const cbor::Value* docs = root.find("documents");
     if (docs == nullptr || docs->items().empty()) return 0;
-    const std::vector<cbor::Value>& decls = docs->items()[0].find("declarations")->items();
+    const cbor::Value& doc0 = docs->items()[0];
+    const std::vector<cbor::Value>& decls = doc0.find("declarations")->items();
     std::vector<std::size_t> types;
     std::string method;
+    std::size_t chosen = decls.size();  // the first type whose body is a choice with a plan leaf
     for (std::size_t i = 0; i < decls.size(); ++i) {
         const std::string_view kind = decls[i].find("kind")->text_view();
         if (kind == "type") types.push_back(i);
         if (kind == "method" && method.empty()) method = decls[i].find("name")->text_view();
+        if (kind == "type" && chosen == decls.size()) {
+            cbor::Value body = *decls[i].find("body");
+            if (cbor::Value* plan = body.find_mut("plan"); plan != nullptr && plan_leaf(*plan) != nullptr) chosen = i;
+        }
     }
     if (types.size() < 2) return 0;
     const std::size_t a = types[0], b = types[1];
     const std::string an(decls[a].find("name")->text_view()), bn(decls[b].find("name")->text_view());
     const std::string doc = "description.documents[0]";
-    struct RefCase {
-        std::string a_to, b_to;  // the new bodies' targets; empty: unchanged
-        std::string refusal;
-    };
-    std::vector<RefCase> all = {
-        {bn, an, doc + ".declarations[" + std::to_string(a) + "]: the types " + an + ", " + bn + " form a cycle"},
-        {an, "", doc + ".declarations[" + std::to_string(a) + "]: the types " + an + " form a cycle"},
-        {method, "", doc + ": a reference to " + lcg::names::shown(method) + ", which is not a type"},
-        {"x.nowhere", "", doc + ": a reference to \"x.nowhere\", which " + doc + " does not declare"},
-    };
-    if (method.empty()) all[2].a_to.clear();
-    applied.resize(all.size());
-    int fail = 0;
+    const std::string at_a = doc + ".declarations[" + std::to_string(a) + "]";
     auto ref = [](const std::string& target) {
         std::vector<cbor::Entry> es;
         es.push_back(cbor::Entry{cbor::Value::text("node"), cbor::Value::text("local-reference")});
         es.push_back(cbor::Entry{cbor::Value::text("target"), cbor::Value::text(target)});
         return cbor::Value::map(std::move(es));
     };
+    auto declarations = [](cbor::Value& w) -> std::vector<cbor::Value>& {
+        return w.find_mut("documents")->items()[0].find_mut("declarations")->items();
+    };
+    struct DeclCase {
+        std::string what;
+        bool applies;
+        std::function<void(cbor::Value&)> change;
+        std::string refusal;
+    };
+    const std::string choice = chosen < decls.size() ? std::string(decls[chosen].find("name")->text_view()) : "";
+    std::size_t arms = 0;
+    if (!choice.empty()) arms = decls[chosen].find("body")->find("arms")->items().size();
+    const std::vector<DeclCase> all = {
+        {an + " = " + bn + ", " + bn + " = " + an, true,
+         [&](cbor::Value& w) {
+             *declarations(w)[a].find_mut("body") = ref(bn);
+             *declarations(w)[b].find_mut("body") = ref(an);
+         },
+         at_a + ": the types " + an + ", " + bn + " form a cycle"},
+        {an + " = " + an, true, [&](cbor::Value& w) { *declarations(w)[a].find_mut("body") = ref(an); },
+         at_a + ": the types " + an + " form a cycle"},
+        {an + " = " + method, !method.empty(),
+         [&](cbor::Value& w) { *declarations(w)[a].find_mut("body") = ref(method); },
+         doc + ": a reference to " + lcg::names::shown(method) + ", which is not a type"},
+        {an + " = x.nowhere", true, [&](cbor::Value& w) { *declarations(w)[a].find_mut("body") = ref("x.nowhere"); },
+         doc + ": a reference to \"x.nowhere\", which " + doc + " does not declare"},
+        {an + " declared again, naming itself", true,
+         [&](cbor::Value& w) {
+             std::vector<cbor::Value>& ds = declarations(w);
+             cbor::Value again = ds[a];
+             *again.find_mut("body") = ref(an);
+             ds.insert(ds.begin() + static_cast<std::ptrdiff_t>(a) + 1, std::move(again));
+         },
+         doc + ".declarations[" + std::to_string(a + 1) + "].name: " + lcg::names::shown(an) + " does not come after " +
+             lcg::names::shown(an)},
+        {"the first two declarations swapped", true,
+         [&](cbor::Value& w) { std::swap(declarations(w)[0], declarations(w)[1]); },
+         doc + ".declarations[1].name: "},
+        {choice + "'s plan naming arm " + std::to_string(arms), !choice.empty(),
+         [&](cbor::Value& w) {
+             cbor::Value* leaf = plan_leaf(*declarations(w)[chosen].find_mut("body")->find_mut("plan"));
+             *leaf->find_mut("arm") = cbor::Value::uint(arms);
+         },
+         std::string(doc0.find("namespace")->text_view()) + ":" + choice + ".plan: a plan's arm " +
+             std::to_string(arms) + ", and the choice has " + std::to_string(arms) + " arms"},
+    };
+    applied.resize(all.size());
+    int fail = 0;
     for (std::size_t i = 0; i < all.size(); ++i) {
-        if (all[i].a_to.empty()) continue;
+        if (!all[i].applies) continue;
         cbor::Value w = root;
-        std::vector<cbor::Value>& ds = w.find_mut("documents")->items()[0].find_mut("declarations")->items();
-        *ds[a].find_mut("body") = ref(all[i].a_to);
-        if (!all[i].b_to.empty()) *ds[b].find_mut("body") = ref(all[i].b_to);
+        all[i].change(w);
         ++applied[i];
         const std::string e = outcome(cbor::encode(w));
         if (!e.starts_with(all[i].refusal)) {
-            std::cerr << file << ": " << an << " = " << all[i].a_to
-                      << (all[i].b_to.empty() ? "" : ", " + bn + " = " + all[i].b_to) << ": "
-                      << (e.empty() ? "reads" : "refused as `" + e + "`") << ", not as `" << all[i].refusal
-                      << "`\n";
+            std::cerr << file << ": " << all[i].what << ": " << (e.empty() ? "reads" : "refused as `" + e + "`")
+                      << ", not as `" << all[i].refusal << "`\n";
             fail = 1;
         }
     }
@@ -301,12 +356,12 @@ int cases(int argc, char** argv) {
         // Free text: written only escaped.
         {"documents[0].source", "x\n\"y\" */ \\", false},
     };
-    std::vector<int> applied(all.size(), 0), references;
+    std::vector<int> applied(all.size(), 0), declared;
     int fail = 0;
     for (int a = 2; a < argc; ++a) {
         const std::vector<std::uint8_t> bytes = read_file(argv[a]);
         const cbor::Value root = *cbor::decode(bytes);
-        fail |= reference_cases(argv[a], root, references);
+        fail |= declaration_cases(argv[a], root, declared);
         const cbor::Value* system = root.find("system");
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Case& c = all[i];
@@ -335,9 +390,9 @@ int cases(int argc, char** argv) {
                       << " applies to none of the descriptions\n";
             fail = 1;
         }
-    for (std::size_t i = 0; i < 4; ++i)
-        if (i >= references.size() || references[i] == 0) {
-            std::cerr << "reference case " << i << " applies to none of the descriptions\n";
+    for (std::size_t i = 0; i < declared.size() || i == 0; ++i)
+        if (i >= declared.size() || declared[i] == 0) {
+            std::cerr << "declaration case " << i << " applies to none of the descriptions\n";
             fail = 1;
         }
     // The context's other pins, which are not texts.
@@ -371,7 +426,7 @@ int cases(int argc, char** argv) {
         }
     }
     if (fail == 0)
-        std::cout << all.size() << " cases and 4 reference cases over " << argc - 2
+        std::cout << all.size() << " cases and " << declared.size() << " declaration cases over " << argc - 2
                   << " descriptions, each applied\n";
     return fail;
 }
