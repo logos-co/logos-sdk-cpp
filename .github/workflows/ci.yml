@@ -5,6 +5,10 @@ on:
     branches: [main, master]
   pull_request:
 
+# (A429-SC-09) The jobs only read the repository: the token they get can write nothing.
+permissions:
+  contents: read
+
 jobs:
   nix-checks:
     # A normal run takes about 25 minutes; one that hangs is ended long before GitHub's 6 hours.
