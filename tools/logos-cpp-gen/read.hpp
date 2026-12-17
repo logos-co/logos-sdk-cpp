@@ -785,9 +785,9 @@ inline void check(const ::logos::sdk::cbor::Value& root) {
 // writes no name of another kind (Fable's sec-a-reader review §2.1, §2.3; sec-a-cpp review §1, §6).
 // The configuration document follows the description's documents, as the renderer numbers it.
 //
-// - [SPEC COMMITMENT §9.1 l.1182] Each document's declarations are in strictly ascending order of name,
-//   as construction writes them (common's `checkConstructed`). So no name is declared twice, and every
-//   lookup finds the one declaration.
+// - [SPEC COMMITMENT §9.1 l.960, §3 l.207] Each document's declarations are in strictly ascending
+//   order of name, bytewise, as construction writes them (common's `checkConstructed`). So no name is
+//   declared twice, and every lookup finds the one declaration.
 // - [SPEC COMMITMENT §3.1] [G153] Every reference names a type of a document the description holds, and
 //   following references from a type's body reaches a node that is not a reference, or the common
 //   schema, without coming back to a type: `a = b`, `b = a` has no value ("reference expansion yields
