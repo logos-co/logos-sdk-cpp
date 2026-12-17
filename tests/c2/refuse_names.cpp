@@ -14,8 +14,9 @@
 //       `describe` could not have written (`declaration_cases`: reference cycles, references to a
 //       method or to nothing, a name declared twice, declarations out of order, a plan's arm out of
 //       range, a call's request naming its response), each refused for its declaration, document or
-//       field; typed calls without their parameters, and a type that is a list of itself, each refused by
-//       the renderer; every case applies to at least one of the descriptions
+//       field; C layouts common's C mapping could not have written (`layout_cases`), each refused for
+//       its field; typed calls without their parameters, and a type that is a list of itself, each
+//       refused by the renderer; every case applies to at least one of the descriptions
 //   refuse_names --fixtures MANIFEST
 //       logos-sdk-common's bad-name fixtures (G1072): each description the manifest names (a line of
 //       file, rule and field, tab-separated, beside the files) is refused for its field, and the
@@ -333,8 +334,149 @@ struct Case {
     bool not_system = false;
 };
 
+// Drops `key` from map `v`.
+void drop(cbor::Value& v, std::string_view key) {
+    std::vector<cbor::Entry>& es = v.entries();
+    for (auto it = es.begin(); it != es.end(); ++it)
+        if (it->key.is(cbor::Kind::Text) && it->key.text_view() == key) {
+            es.erase(it);
+            return;
+        }
+}
+
+// [IMPL] C layouts common's C mapping could not have written (Fable's sec-a-cpp review, addendum), each
+// refused for its field (read.hpp `check_c_layout`): the count of each case applied goes to `applied`.
+// A case finds the first def, half member or parameter it applies to, or does not apply.
+int layout_cases(const char* file, const cbor::Value& root, std::vector<int>& applied) {
+    struct LayoutCase {
+        std::string what;
+        // Changes `w`, and gives the start of the refusal; or "" where it does not apply.
+        std::function<std::string(cbor::Value&)> change;
+    };
+    auto defs = [](cbor::Value& w) -> std::vector<cbor::Value>& { return w.find_mut("c")->find_mut("defs")->items(); };
+    auto text = [](const cbor::Value& v, std::string_view key) { return std::string(v.find(key)->text_view()); };
+    // The first member of a def, then of a half, with role `role`: its place and the member.
+    auto member = [&](cbor::Value& w, std::string_view role) -> std::pair<std::string, cbor::Value*> {
+        for (const char* group : {"defs", "halves"}) {
+            std::vector<cbor::Value>& xs = w.find_mut("c")->find_mut(group)->items();
+            for (std::size_t i = 0; i < xs.size(); ++i) {
+                cbor::Value* ms = xs[i].find_mut("members");
+                if (ms == nullptr) continue;
+                for (std::size_t j = 0; j < ms->items().size(); ++j)
+                    if (ms->items()[j].find("role")->text_view() == role)
+                        return {"description.c." + std::string(group) + "[" + std::to_string(i) + "].members[" +
+                                    std::to_string(j) + "]",
+                                &ms->items()[j]};
+            }
+        }
+        return {"", nullptr};
+    };
+    const std::vector<LayoutCase> all = {
+        {"a map's struct def made a choice def",
+         [&](cbor::Value& w) -> std::string {
+             std::vector<cbor::Value>& ds = defs(w);
+             for (std::size_t i = 0; i < ds.size(); ++i) {
+                 if (text(ds[i], "def") != "struct" || ds[i].find("members")->items().empty()) continue;
+                 if (ds[i].find("members")->items()[0].find("role")->text_view() != "value") continue;
+                 *ds[i].find_mut("def") = cbor::Value::text("choice");
+                 ds[i].entries().push_back(cbor::Entry{cbor::Value::text("kind_name"), cbor::Value::text("x_KIND")});
+                 ds[i].entries().push_back(cbor::Entry{cbor::Value::text("cases"), cbor::Value::array({})});
+                 return "description.c.defs[" + std::to_string(i) + "].def: \"choice\", and " +
+                        lcg::names::shown(text(ds[i], "key")) + " needs \"struct\"";
+             }
+             return "";
+         }},
+        {"a choice def's case naming an arm the choice has not",
+         [&](cbor::Value& w) -> std::string {
+             std::vector<cbor::Value>& ds = defs(w);
+             for (std::size_t i = 0; i < ds.size(); ++i) {
+                 if (text(ds[i], "def") != "choice") continue;
+                 std::vector<cbor::Value>& cs = ds[i].find_mut("cases")->items();
+                 const std::uint64_t arms = cs.size();
+                 *cs[0].find_mut("arm") = cbor::Value::uint(arms);
+                 return "description.c.defs[" + std::to_string(i) + "].cases[0].arm: " + std::to_string(arms) +
+                        ", and the choice has " + std::to_string(arms) + " arms";
+             }
+             return "";
+         }},
+        {"an array member without its size",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m] = member(w, "array");
+             if (m == nullptr) return "";
+             drop(*m, "array_size");
+             return at + ": \"array\" member without its size";
+         }},
+        {"an array member's size one more than its byte string's",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m] = member(w, "array");
+             if (m == nullptr) return "";
+             const std::uint64_t n = m->find("array_size")->arg() + 1;
+             *m->find_mut("array_size") = cbor::Value::uint(n);
+             return at + ": \"array\" member of " + std::to_string(n) + " bytes, for a node that is not";
+         }},
+        {"a list member without its element type",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m] = member(w, "list");
+             if (m == nullptr) return "";
+             drop(*m, "element");
+             return at + ": \"list\" member without its element type";
+         }},
+        {"a byte string's pointer without its length",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m] = member(w, "len");
+             if (m == nullptr) return "";
+             *m->find_mut("role") = cbor::Value::text("value");
+             const auto [bytes_at, b] = member(w, "bytes");
+             return bytes_at + ": \"bytes\" member without its len member";
+         }},
+        {"a member whose path leads nowhere",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m] = member(w, "value");
+             if (m == nullptr) return "";
+             std::vector<cbor::Entry> seg;
+             seg.push_back(cbor::Entry{cbor::Value::text("segment"), cbor::Value::text("field")});
+             seg.push_back(cbor::Entry{cbor::Value::text("field"), cbor::Value::text("nowhere")});
+             cbor::Value& path = *m->find_mut("path");
+             path.items().push_back(cbor::Value::map(std::move(seg)));
+             return at + ".path: leads to no node of its type";
+         }},
+        {"a typed call's array parameter one byte longer than its member",
+         [&](cbor::Value& w) -> std::string {
+             std::vector<cbor::Value>& ms = w.find_mut("c")->find_mut("methods")->items();
+             for (std::size_t i = 0; i < ms.size(); ++i) {
+                 std::vector<cbor::Value>& ps = ms[i].find_mut("params")->items();
+                 for (std::size_t k = 0; k < ps.size(); ++k) {
+                     cbor::Value* size = ps[k].find_mut("array_size");
+                     if (size == nullptr) continue;
+                     const std::uint64_t n = size->arg();
+                     *size = cbor::Value::uint(n + 1);
+                     return "description.c.methods[" + std::to_string(i) + "].params[" + std::to_string(k) +
+                            "].array_size: " + std::to_string(n + 1) + ", and its member's is " + std::to_string(n);
+                 }
+             }
+             return "";
+         }},
+    };
+    applied.resize(all.size());
+    int fail = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        cbor::Value w = root;
+        const std::string want = all[i].change(w);
+        if (want.empty()) continue;
+        ++applied[i];
+        const std::string e = outcome(cbor::encode(w));
+        if (!e.starts_with(want)) {
+            std::cerr << file << ": " << all[i].what << ": " << (e.empty() ? "reads" : "refused as `" + e + "`")
+                      << ", not as `" << want << "`\n";
+            fail = 1;
+        }
+    }
+    return fail;
+}
+
 // [IMPL] A type that is a list of itself, `a = [* a]` (Fable's sec-a-cpp review §6 b): the first
-// document's first list type made a list of itself, and named by an arm of its first choice of a type.
+// document's first list type made a list of itself, and named by the first scalar or reference arm of its
+// first choice of a type that has one.
 // The reader reads it, as the common schema allows it, and the renderer refuses it, naming the type.
 // 0: refused so; 1: not; -1: no such list and choice.
 int list_of_itself(const char* file, const cbor::Value& root) {
@@ -347,11 +489,14 @@ int list_of_itself(const char* file, const cbor::Value& root) {
         if (x.find("kind")->text_view() != "type" || body == nullptr) continue;
         if (list == nullptr && body->find("node")->text_view() == "list") list = &x;
         if (arm == nullptr && body->find("node")->text_view() == "choice")
-            for (cbor::Value& a : body->find_mut("arms")->items())
-                if (a.find("node")->text_view() != "literal") {
+            for (cbor::Value& a : body->find_mut("arms")->items()) {
+                // An arm with no C def of its own: a scalar or a reference.
+                const std::string_view k = a.find("node")->text_view();
+                if (k == "primitive" || k == "local-reference" || k == "imported-reference") {
                     arm = &a;
                     break;
                 }
+            }
     }
     if (list == nullptr || arm == nullptr) return -1;
     const std::string name(list->find("name")->text_view());
@@ -428,12 +573,13 @@ int cases(int argc, char** argv) {
         // Free text: written only escaped.
         {"documents[0].source", "x\n\"y\" */ \\", false},
     };
-    std::vector<int> applied(all.size(), 0), declared;
+    std::vector<int> applied(all.size(), 0), declared, laid;
     int fail = 0;
     for (int a = 2; a < argc; ++a) {
         const std::vector<std::uint8_t> bytes = read_file(argv[a]);
         const cbor::Value root = *cbor::decode(bytes);
         fail |= declaration_cases(argv[a], root, declared);
+        fail |= layout_cases(argv[a], root, laid);
         const cbor::Value* system = root.find("system");
         for (std::size_t i = 0; i < all.size(); ++i) {
             const Case& c = all[i];
@@ -465,6 +611,11 @@ int cases(int argc, char** argv) {
     for (std::size_t i = 0; i < declared.size() || i == 0; ++i)
         if (i >= declared.size() || declared[i] == 0) {
             std::cerr << "declaration case " << i << " applies to none of the descriptions\n";
+            fail = 1;
+        }
+    for (std::size_t i = 0; i < laid.size() || i == 0; ++i)
+        if (i >= laid.size() || laid[i] == 0) {
+            std::cerr << "C layout case " << i << " applies to none of the descriptions\n";
             fail = 1;
         }
     // The context's other pins, which are not texts.
@@ -549,8 +700,9 @@ int cases(int argc, char** argv) {
         }
     }
     if (fail == 0)
-        std::cout << all.size() << " cases, " << declared.size() << " declaration cases, " << typed
-                  << " typed-call parameters and " << lists << " lists of themselves over " << argc - 2
+        std::cout << all.size() << " cases, " << declared.size() << " declaration cases, " << laid.size()
+                  << " C layout cases, " << typed << " typed-call parameters and " << lists
+                  << " lists of themselves over " << argc - 2
                   << " descriptions, each applied\n";
     return fail;
 }

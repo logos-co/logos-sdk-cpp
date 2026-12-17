@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -910,6 +911,128 @@ inline void check_references(const Description& d) {
         (void)named("description.configuration.root: ", d.documents.size(), d.configuration->root, {"type"});
 }
 
+// [IMPL] The C layout against the schema, as common's C mapping (`cmap`) writes it: the renderer writes
+// a provider's C conversions, and a typed call's, from these fields as they are (Fable's sec-a-cpp
+// review, addendum). Runs after `check_references`, so every name here leads to a declaration of its
+// kind.
+// - Each C def stands for the node its key and path name, and its `def` is the one that node needs: a
+//   map, list, tuple or byte string is a struct; a choice is a choice (the common error code's, an
+//   enum), and each case names one of its arms; any other type is an alias.
+// - Each member of a def or a half stands for a node at its path, and has what its role needs: an
+//   array, a size equal to its fixed-size byte string's; a list, its element type and a count; a byte
+//   string's pointer, its length; each at the same path.
+// - A typed call's parameter for an array member has that member's size, and only such a parameter
+//   has one.
+inline void check_c_layout(const Description& d) {
+    auto document = [&](std::size_t i) -> const Document& {
+        return i < d.documents.size() ? d.documents[i] : d.configuration->document;
+    };
+    auto body = [&](std::size_t di, std::string_view name) -> std::uint32_t {
+        for (const Declaration& x : document(di).declarations)
+            if (x.name == name) return *x.body;
+        throw ReadError("no declaration " + names::shown(std::string(name)));  // check_references has refused it
+    };
+    // The node `path` leads to from node `ni` of document `di`, or none.
+    auto node_at = [&](std::size_t di, std::uint32_t ni,
+                       const std::vector<Segment>& path) -> std::optional<std::uint32_t> {
+        for (const Segment& seg : path) {
+            const Node& n = document(di).nodes[ni];
+            switch (seg.kind) {
+                case Segment::Kind::Field: {
+                    const auto f = std::find_if(n.fields.begin(), n.fields.end(),
+                                                [&](const Field& x) { return x.name == seg.field; });
+                    if (n.kind != NodeKind::Map || f == n.fields.end()) return std::nullopt;
+                    ni = f->node;
+                    break;
+                }
+                case Segment::Kind::ListElement:
+                    if (n.kind != NodeKind::List) return std::nullopt;
+                    ni = n.element;
+                    break;
+                case Segment::Kind::TuplePosition:
+                case Segment::Kind::ChoiceArm:
+                    if (n.kind != (seg.kind == Segment::Kind::TuplePosition ? NodeKind::Tuple : NodeKind::Choice) ||
+                        seg.index >= n.items.size())
+                        return std::nullopt;
+                    ni = n.items[seg.index];
+                    break;
+            }
+        }
+        return ni;
+    };
+    auto bstr = [](const Node& n) { return n.kind == NodeKind::Primitive && n.scalar == "bstr"; };
+    auto members = [&](const std::string& at, std::size_t di, std::uint32_t root, const std::vector<Member>& ms) {
+        for (std::size_t j = 0; j < ms.size(); ++j) {
+            const Member& m = ms[j];
+            const std::string here = at + ".members[" + std::to_string(j) + "]";
+            const std::optional<std::uint32_t> ni = node_at(di, root, m.path);
+            if (!ni) throw ReadError(here + ".path: leads to no node of its type");
+            const Node& n = document(di).nodes[*ni];
+            auto beside = [&](std::string_view role) {
+                return std::any_of(ms.begin(), ms.end(),
+                                   [&](const Member& x) { return x.path == m.path && x.role == role; });
+            };
+            auto refuse = [&](const std::string& why) {
+                throw ReadError(here + ": " + names::shown(m.role) + " " + why);
+            };
+            if (m.role == "array") {
+                if (!m.array_size) refuse("member without its size");
+                if (!bstr(n) || !n.sized || n.min != n.max || n.min != *m.array_size)
+                    refuse("member of " + std::to_string(*m.array_size) + " bytes, for a node that is not a byte " +
+                           "string of exactly that size");
+            } else if (m.role == "list" || m.role == "count") {
+                if (n.kind != NodeKind::List) refuse("member for a node that is not a list");
+                if (m.role == "list" && !m.element) refuse("member without its element type");
+                if (!beside(m.role == "list" ? "count" : "list"))
+                    refuse("member without its " + std::string(m.role == "list" ? "count" : "list") + " member");
+            } else if (m.role == "bytes" || m.role == "len") {
+                if (!bstr(n)) refuse("member for a node that is not a byte string");
+                if (!beside(m.role == "bytes" ? "len" : "bytes"))
+                    refuse("member without its " + std::string(m.role == "bytes" ? "len" : "bytes") + " member");
+            }
+        }
+    };
+    for (std::size_t i = 0; i < d.c.defs.size(); ++i) {
+        const CDef& x = d.c.defs[i];
+        const std::string at = "description.c.defs[" + std::to_string(i) + "]";
+        const std::optional<std::uint32_t> ni = node_at(x.doc, body(x.doc, x.key.substr(0, x.key.find('#'))), x.path);
+        if (!ni) throw ReadError(at + ".path: leads to no node of " + names::shown(x.key));
+        const Node& n = document(x.doc).nodes[*ni];
+        const bool aggregate = n.kind == NodeKind::Map || n.kind == NodeKind::List || n.kind == NodeKind::Tuple;
+        const std::string want = aggregate || bstr(n) ? "struct" : n.kind == NodeKind::Choice ? "choice" : "alias";
+        if (x.def != want && !(x.def == "enum" && want == "choice"))
+            throw ReadError(at + ".def: " + names::shown(x.def) + ", and " + names::shown(x.key) + " needs " +
+                            names::shown(want));
+        for (std::size_t k = 0; k < x.cases.size(); ++k)
+            if (x.cases[k].arm >= n.items.size())
+                throw ReadError(at + ".cases[" + std::to_string(k) + "].arm: " + std::to_string(x.cases[k].arm) +
+                                ", and the choice has " + std::to_string(n.items.size()) + " arms");
+        members(at, x.doc, *ni, x.members);
+    }
+    for (std::size_t i = 0; i < d.c.halves.size(); ++i) {
+        const Half& h = d.c.halves[i];
+        members("description.c.halves[" + std::to_string(i) + "]", h.doc, body(h.doc, h.name), h.members);
+    }
+    for (std::size_t i = 0; i < d.c.methods.size(); ++i) {
+        const CMethod& m = d.c.methods[i];
+        for (std::size_t k = 0; k < m.params.size(); ++k) {
+            const Param& p = m.params[k];
+            const std::string at = "description.c.methods[" + std::to_string(i) + "].params[" + std::to_string(k) + "]";
+            const bool request = p.role == "request-member";
+            const Member* member = nullptr;
+            if ((request || p.role == "response-member") && p.member)
+                for (const Half& h : d.c.halves)
+                    if (h.doc == m.doc && h.name == (request ? m.request : m.response) && *p.member < h.members.size())
+                        member = &h.members[*p.member];
+            const bool array = member != nullptr && member->role == "array";
+            if (array != p.array_size.has_value() || (array && *p.array_size != *member->array_size))
+                throw ReadError(at + ".array_size: " + (p.array_size ? std::to_string(*p.array_size) : "none") +
+                                ", and its member's is " +
+                                (array ? std::to_string(*member->array_size) : std::string("none")));
+        }
+    }
+}
+
 // [G601] Reads `format` and `version` before anything else, and refuses any version but this
 // renderer's one, naming both; then the whole description, checked against the format's schema, and
 // [G1072] every text in it against its rule.
@@ -976,6 +1099,7 @@ inline Description read(std::span<const std::uint8_t> bytes) {
         d.surface_events.push_back(SurfaceEmit{e.id, e.namespace_, reader::bytes(e.contract), e.doc});
     d.c = reader::layout_of(x.c);
     check_references(d);
+    check_c_layout(d);
     return d;
 }
 
