@@ -26,6 +26,7 @@
 
 #include <logos/sdk/cbor.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -35,6 +36,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace cbor = ::logos::sdk::cbor;
@@ -371,6 +373,40 @@ int layout_cases(const char* file, const cbor::Value& root, std::vector<int>& ap
         }
         return {"", nullptr};
     };
+    // The C types of the struct and choice defs.
+    auto aggregates = [&](cbor::Value& w) {
+        std::vector<std::string> ts;
+        for (const cbor::Value& x : defs(w))
+            if (text(x, "def") == "struct" || text(x, "def") == "choice") ts.push_back(text(x, "type_name"));
+        return ts;
+    };
+    // The first member of a def or a half with role `role`, whose `field` is (or is not) a struct or
+    // choice def's C type, and a struct or choice def's C type other than its; or none.
+    auto retyped = [&](cbor::Value& w, std::string_view role, std::string_view field,
+                       bool aggregate) -> std::tuple<std::string, cbor::Value*, std::string> {
+        const std::vector<std::string> ts = aggregates(w);
+        if (ts.size() < 2) return {"", nullptr, ""};
+        for (const char* group : {"defs", "halves"}) {
+            std::vector<cbor::Value>& xs = w.find_mut("c")->find_mut(group)->items();
+            for (std::size_t i = 0; i < xs.size(); ++i) {
+                cbor::Value* ms = xs[i].find_mut("members");
+                if (ms == nullptr) continue;
+                for (std::size_t j = 0; j < ms->items().size(); ++j) {
+                    cbor::Value& m = ms->items()[j];
+                    if (m.find("role")->text_view() != role || m.find(field) == nullptr) continue;
+                    const std::string ct = text(m, field);
+                    const bool is = std::find(ts.begin(), ts.end(), ct) != ts.end();
+                    // A scalar here is one of C's own types, not a fixed common struct.
+                    if (is != aggregate || (!aggregate && ct != "bool" && ct != "uint64_t" && ct != "int64_t"))
+                        continue;
+                    return {"description.c." + std::string(group) + "[" + std::to_string(i) + "].members[" +
+                                std::to_string(j) + "]",
+                            &m, ts[0] == ct ? ts[1] : ts[0]};
+                }
+            }
+        }
+        return {"", nullptr, ""};
+    };
     const std::vector<LayoutCase> all = {
         {"a map's struct def made a choice def",
          [&](cbor::Value& w) -> std::string {
@@ -456,6 +492,44 @@ int layout_cases(const char* file, const cbor::Value& root, std::vector<int>& ap
              }
              return "";
          }},
+        // Fable's repin-0113 review §3.1: the renderer picks a conversion by the C type alone.
+        {"a value member of a struct's type given another struct's",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m, other] = retyped(w, "value", "ctype", true);
+             if (m == nullptr) return "";
+             const std::string was = text(*m, "ctype");
+             *m->find_mut("ctype") = cbor::Value::text(other);
+             return at + ".ctype: " + lcg::names::shown(other) + ", and its type's is " + lcg::names::shown(was);
+         }},
+        {"a scalar member given a struct's type",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m, other] = retyped(w, "value", "ctype", false);
+             if (m == nullptr) return "";
+             *m->find_mut("ctype") = cbor::Value::text(other);
+             return at + ".ctype: " + lcg::names::shown(other) + ", and its type's is a scalar's";
+         }},
+        {"a list of a struct's type given another struct's as its element",
+         [&](cbor::Value& w) -> std::string {
+             const auto [at, m, other] = retyped(w, "list", "element", true);
+             if (m == nullptr) return "";
+             const std::string was = text(*m, "element");
+             *m->find_mut("element") = cbor::Value::text(other);
+             return at + ".element: " + lcg::names::shown(other) + ", and its type's is " +
+                    lcg::names::shown(was);
+         }},
+        // Fable's repin-0113 review §3.2: a typed call takes its nodes from the surface call.
+        {"a C method given the next one's request and response",
+         [&](cbor::Value& w) -> std::string {
+             std::vector<cbor::Value>& ms = w.find_mut("c")->find_mut("methods")->items();
+             for (std::size_t i = 0; i + 1 < ms.size(); ++i) {
+                 if (text(ms[i], "request") == text(ms[i + 1], "request")) continue;
+                 for (const char* half : {"doc", "request", "response"})
+                     *ms[i].find_mut(half) = *ms[i + 1].find(half);
+                 return "description.c.methods[" + std::to_string(i) + "]: " +
+                        lcg::names::shown(text(ms[i], "bare")) + " has the request and response of document";
+             }
+             return "";
+         }},
     };
     applied.resize(all.size());
     int fail = 0;
@@ -475,8 +549,8 @@ int layout_cases(const char* file, const cbor::Value& root, std::vector<int>& ap
 }
 
 // [IMPL] A type that is a list of itself, `a = [* a]` (Fable's sec-a-cpp review §6 b): the first
-// document's first list type made a list of itself, and named by the first scalar or reference arm of its
-// first choice of a type that has one.
+// document's first list type made a list of itself, and named by the first scalar arm (not a byte string)
+// of its first choice of a type that has one, with the C layout to match.
 // The reader reads it, as the common schema allows it, and the renderer refuses it, naming the type.
 // 0: refused so; 1: not; -1: no such list and choice.
 int list_of_itself(const char* file, const cbor::Value& root) {
@@ -484,22 +558,47 @@ int list_of_itself(const char* file, const cbor::Value& root) {
     if (w.find("documents")->items().empty()) return -1;
     std::vector<cbor::Value>& decls = w.find_mut("documents")->items()[0].find_mut("declarations")->items();
     cbor::Value *list = nullptr, *arm = nullptr;
+    std::string choice;
+    std::uint64_t arm_index = 0;
     for (cbor::Value& x : decls) {
         cbor::Value* body = x.find_mut("body");
         if (x.find("kind")->text_view() != "type" || body == nullptr) continue;
         if (list == nullptr && body->find("node")->text_view() == "list") list = &x;
         if (arm == nullptr && body->find("node")->text_view() == "choice")
-            for (cbor::Value& a : body->find_mut("arms")->items()) {
-                // An arm with no C def of its own: a scalar or a reference.
-                const std::string_view k = a.find("node")->text_view();
-                if (k == "primitive" || k == "local-reference" || k == "imported-reference") {
+            for (std::size_t k = 0; k < body->find("arms")->items().size(); ++k) {
+                // An arm with no C def of its own, and no C member but its value: a scalar but a byte
+                // string.
+                cbor::Value& a = body->find_mut("arms")->items()[k];
+                if (a.find("node")->text_view() == "primitive" && a.find("scalar")->text_view() != "bstr") {
                     arm = &a;
+                    choice = x.find("name")->text_view();
+                    arm_index = k;
                     break;
                 }
             }
     }
     if (list == nullptr || arm == nullptr) return -1;
     const std::string name(list->find("name")->text_view());
+    // The C layout as common's C mapping writes it for these types: the list's element, and the arm's
+    // value, are of the list's own C type.
+    std::string own;
+    for (cbor::Value& x : w.find_mut("c")->find_mut("defs")->items())
+        if (x.find("key")->text_view() == name && x.find("def")->text_view() == "struct") {
+            own = x.find("type_name")->text_view();
+            for (cbor::Value& m : x.find_mut("members")->items())
+                if (m.find("role")->text_view() == "list") {
+                    *m.find_mut("element") = cbor::Value::text(own);
+                    *m.find_mut("ctype") = cbor::Value::text("const " + own + "*");
+                }
+        }
+    for (cbor::Value& x : w.find_mut("c")->find_mut("defs")->items())
+        if (x.find("key")->text_view() == choice && x.find("path")->items().empty())
+            for (cbor::Value& m : x.find_mut("members")->items()) {
+                const std::vector<cbor::Value>& path = m.find("path")->items();
+                if (path.size() == 1 && path[0].find("index")->arg() == arm_index)
+                    *m.find_mut("ctype") = cbor::Value::text(own);
+            }
+    if (own.empty()) return -1;
     auto ref = [&] {
         std::vector<cbor::Entry> es;
         es.push_back(cbor::Entry{cbor::Value::text("node"), cbor::Value::text("local-reference")});

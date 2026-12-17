@@ -911,18 +911,26 @@ inline void check_references(const Description& d) {
         (void)named("description.configuration.root: ", d.documents.size(), d.configuration->root, {"type"});
 }
 
-// [IMPL] The C layout against the schema, as common's C mapping (`cmap`) writes it: the renderer writes
-// a provider's C conversions, and a typed call's, from these fields as they are (Fable's sec-a-cpp
-// review, addendum). Runs after `check_references`, so every name here leads to a declaration of its
-// kind.
+// [IMPL] The fields of the C layout the renderer writes a provider's C conversions, and a typed call's,
+// from, against the schema, as common's C mapping (`cmap`) writes them (Fable's sec-a-cpp review,
+// addendum; its repin-0113 review §3.1, §3.2). Runs after `check_references`, so every name here leads
+// to a declaration of its kind. Not checked here: which roles a node's members have beyond these (a
+// byte string def's first member, an optional field's presence member), which give wrong data, not a
+// wrong memory access (repin-0113 review §3.3).
 // - Each C def stands for the node its key and path name, and its `def` is the one that node needs: a
 //   map, list, tuple or byte string is a struct; a choice is a choice (the common error code's, an
 //   enum), and each case names one of its arms; any other type is an alias.
 // - Each member of a def or a half stands for a node at its path, and has what its role needs: an
 //   array, a size equal to its fixed-size byte string's; a list, its element type and a count; a byte
 //   string's pointer, its length; each at the same path.
-// - A typed call's parameter for an array member has that member's size, and only such a parameter
-//   has one.
+// - A value member's C type, and a list member's element type, is the one its type has: following
+//   the references from the member's node to their end, the struct or choice def of the node reached,
+//   the fixed common struct of the common type reached, or the common empty byte string's or tuple's;
+//   else a scalar's. The renderer picks a conversion by that name alone, and hands it the member as
+//   `void*`.
+// - A C method's request and response are those of the surface call of its bare name, which a typed
+//   call takes its schema nodes from; a typed call's parameter for an array member has that member's
+//   size, and only such a parameter has one.
 inline void check_c_layout(const Description& d) {
     auto document = [&](std::size_t i) -> const Document& {
         return i < d.documents.size() ? d.documents[i] : d.configuration->document;
@@ -961,6 +969,61 @@ inline void check_c_layout(const Description& d) {
         return ni;
     };
     auto bstr = [](const Node& n) { return n.kind == NodeKind::Primitive && n.scalar == "bstr"; };
+    // Where a chain of references from node `ni` of document `di` ends: a node, or a common type.
+    struct Reached {
+        std::size_t doc = 0;
+        std::uint32_t node = 0;
+        std::optional<std::string> common;  // the common type's name
+    };
+    auto reach = [&](std::size_t di, std::uint32_t ni) -> Reached {
+        for (;;) {  // check_references has refused a cycle
+            const Node& n = document(di).nodes[ni];
+            if (n.kind == NodeKind::ImportedRef && n.common) return Reached{0, 0, n.target};
+            if (n.kind != NodeKind::LocalRef && n.kind != NodeKind::ImportedRef) return Reached{di, ni, std::nullopt};
+            if (n.kind == NodeKind::ImportedRef) di = n.document;
+            ni = body(di, n.target);
+        }
+    };
+    // The struct and choice defs by C type, and the node each stands for.
+    std::map<std::string, std::pair<std::size_t, std::uint32_t>> def_of_ctype;
+    std::map<std::pair<std::size_t, std::uint32_t>, std::string> ctype_of_node;
+    for (std::size_t i = 0; i < d.c.defs.size(); ++i) {
+        const CDef& x = d.c.defs[i];
+        if (x.def != "struct" && x.def != "choice") continue;
+        const std::optional<std::uint32_t> ni = node_at(x.doc, body(x.doc, x.key.substr(0, x.key.find('#'))), x.path);
+        if (!ni) throw ReadError("description.c.defs[" + std::to_string(i) + "].path: leads to no node of " +
+                                 names::shown(x.key));
+        def_of_ctype.emplace(x.type_name, std::pair{std::size_t{x.doc}, *ni});
+        ctype_of_node.emplace(std::pair{std::size_t{x.doc}, *ni}, x.type_name);
+    }
+    // The common C structs a module's layout names without a def of its own (render.hpp
+    // `is_common_c_struct`), and the common type each stands for: a declaration of the common schema
+    // (whose own description has a def for it), or, with no name, an empty byte string or tuple.
+    static const std::map<std::string, std::string, std::less<>> fixed = {
+        {"logos_schema_commitment_t", "logos.schema_commitment"},
+        {"logos_error_detail_t", "logos.error_detail"},
+        {"logos_invalid_params_reason_t", "logos.invalid_params_reason"},
+        {"logos_invalid_params_path_segment_t", "logos.invalid_params_path_segment"},
+        {"logos_invalid_params_detail_t", "logos.invalid_params_detail"},
+        {"logos_bstr_size_0_t", ""},
+        {"logos_tuple_size_0_t", ""},
+    };
+    // The C type a value of node `ni` of document `di` has where the renderer converts it as an aggregate,
+    // or "" for a scalar's.
+    auto ctype_of = [&](std::size_t di, std::uint32_t ni) -> std::string {
+        const Reached r = reach(di, ni);
+        if (r.common) {
+            for (const auto& [ct, name] : fixed)
+                if (name == *r.common) return ct;
+            return "";
+        }
+        if (const auto it = ctype_of_node.find({r.doc, r.node}); it != ctype_of_node.end()) return it->second;
+        const Node& n = document(r.doc).nodes[r.node];
+        if (bstr(n) && n.sized && n.max == 0) return "logos_bstr_size_0_t";
+        if (n.kind == NodeKind::Tuple && n.items.empty()) return "logos_tuple_size_0_t";
+        return "";
+    };
+    auto aggregate_ctype = [&](const std::string& ct) { return def_of_ctype.count(ct) != 0 || fixed.count(ct) != 0; };
     auto members = [&](const std::string& at, std::size_t di, std::uint32_t root, const std::vector<Member>& ms) {
         for (std::size_t j = 0; j < ms.size(); ++j) {
             const Member& m = ms[j];
@@ -990,6 +1053,15 @@ inline void check_c_layout(const Description& d) {
                 if (!beside(m.role == "bytes" ? "len" : "bytes"))
                     refuse("member without its " + std::string(m.role == "bytes" ? "len" : "bytes") + " member");
             }
+            // The C type the renderer picks a conversion by: the one of the type at the member's path.
+            auto held = [&](const std::string& field, const std::string& ct, std::uint32_t node) {
+                const std::string want = ctype_of(di, node);
+                if ((aggregate_ctype(ct) || !want.empty()) && ct != want)
+                    throw ReadError(here + "." + field + ": " + names::shown(ct) + ", and its type's is " +
+                                    (want.empty() ? std::string("a scalar's") : names::shown(want)));
+            };
+            if (m.role == "value") held("ctype", m.ctype, *ni);
+            if (m.role == "list" && m.element) held("element", *m.element, n.element);
         }
     };
     for (std::size_t i = 0; i < d.c.defs.size(); ++i) {
@@ -1015,6 +1087,17 @@ inline void check_c_layout(const Description& d) {
     }
     for (std::size_t i = 0; i < d.c.methods.size(); ++i) {
         const CMethod& m = d.c.methods[i];
+        // The surface call the renderer finds by its bare name (render.hpp `surface_call_for`).
+        for (const SurfaceCall& sc : d.surface_methods) {
+            if (sc.bare != m.bare) continue;
+            if (sc.doc != m.doc || sc.request != m.request || sc.response != m.response)
+                throw ReadError("description.c.methods[" + std::to_string(i) + "]: " + names::shown(m.bare) +
+                                " has the request and response of document " + std::to_string(m.doc) + "'s " +
+                                names::shown(m.request) + " and " + names::shown(m.response) +
+                                ", and its surface call those of document " + std::to_string(sc.doc) + "'s " +
+                                names::shown(sc.request) + " and " + names::shown(sc.response));
+            break;
+        }
         for (std::size_t k = 0; k < m.params.size(); ++k) {
             const Param& p = m.params[k];
             const std::string at = "description.c.methods[" + std::to_string(i) + "].params[" + std::to_string(k) + "]";

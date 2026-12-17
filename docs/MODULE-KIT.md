@@ -73,9 +73,12 @@ This guide explains how to author, build, test, and package Logos native modules
    into the first comment line of every file written, so it holds only `[A-Za-z0-9._+-]`. A description
    described under other pins than the renderer's (the spec revision, commitment model, hash profile and
    suite, common schema root and C mapping revision of the pinned `logos-sdk-common`) is refused too,
-   naming the field, as is one whose types refer to one another in a cycle (G153), and one whose C layout
-   is not the one common's C mapping writes for its schema. A type that is a list of itself through
-   aliases alone (`a = [* a]`) reads, but the renderer refuses it: it cannot write a coder for it.
+   naming the field, as is one whose types refer to one another in a cycle (G153). So is a C layout
+   whose fields the renderer writes C conversions from do not fit the schema: a C def's kind and cases
+   against its type; a member's path, array size, element type and companion members (count, length);
+   a member's C type against its type's; a C method's request and response against its surface call's;
+   a typed call's array sizes against its members'. A type that is a list of itself through aliases
+   alone (`a = [* a]`) reads, but the renderer refuses it: it cannot write a coder for it.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 
