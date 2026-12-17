@@ -15,12 +15,17 @@
 //       method or to nothing, a name declared twice, declarations out of order, a plan's arm out of
 //       range, a call's request naming its response), each refused for its declaration, document or
 //       field; every case applies to at least one of the descriptions
+//   refuse_names --fixtures MANIFEST
+//       logos-sdk-common's bad-name fixtures (G1072): each description the manifest names (a line of
+//       file, rule and field, tab-separated, beside the files) is refused for its field, and the
+//       manifest names every .lcnbd beside it
 #include "logos-cpp-gen/read.hpp"
 #include "logos-cpp-gen/render.hpp"
 
 #include <logos/sdk/cbor.hpp>
 
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -489,12 +494,55 @@ int cases(int argc, char** argv) {
     return fail;
 }
 
+// [DECISIONS G1072] logos-sdk-common's bad-name fixtures, as its manifest lists them.
+int fixtures(const char* manifest) {
+    const std::filesystem::path dir = std::filesystem::path(manifest).parent_path();
+    std::ifstream in(manifest);
+    if (!in) {
+        std::cerr << manifest << ": cannot read it\n";
+        return 2;
+    }
+    int fail = 0;
+    std::set<std::string> listed;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line.starts_with("#")) continue;
+        const std::size_t a = line.find('\t'), b = line.find('\t', a == std::string::npos ? a : a + 1);
+        if (a == std::string::npos || b == std::string::npos || line.find('\t', b + 1) != std::string::npos) {
+            std::cerr << manifest << ": `" << line << "` is not file, rule and field\n";
+            return 2;
+        }
+        const std::string file = line.substr(0, a), field = line.substr(b + 1);
+        listed.insert(file);
+        const std::string want = "description." + field + ": ";
+        const std::string e = outcome(read_file((dir / file).c_str()));
+        if (!e.starts_with(want)) {
+            std::cerr << file << ": " << (e.empty() ? "reads" : "refused as `" + e + "`") << ", not for " << field
+                      << "\n";
+            fail = 1;
+        }
+    }
+    for (const auto& f : std::filesystem::directory_iterator(dir))
+        if (f.path().extension() == ".lcnbd" && listed.count(f.path().filename().string()) == 0) {
+            std::cerr << f.path().filename().string() << ": not in the manifest\n";
+            fail = 1;
+        }
+    if (listed.empty()) {
+        std::cerr << manifest << ": no fixture\n";
+        fail = 1;
+    }
+    if (fail == 0) std::cout << listed.size() << " bad-name fixtures, each refused for its field\n";
+    return fail;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--complete") return complete();
     if (argc >= 3 && std::string(argv[1]) == "--cases") return cases(argc, argv);
+    if (argc == 3 && std::string(argv[1]) == "--fixtures") return fixtures(argv[2]);
     if (argc == 2) return sweep(argv[1]);
-    std::cerr << "usage: refuse_names --complete | DESCRIPTION.lcnbd | --cases DESCRIPTION.lcnbd...\n";
+    std::cerr << "usage: refuse_names --complete | DESCRIPTION.lcnbd | --cases DESCRIPTION.lcnbd... | --fixtures "
+                 "MANIFEST\n";
     return 2;
 }

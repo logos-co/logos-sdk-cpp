@@ -2,7 +2,7 @@
 
 > **Audience:** module authors writing a Logos module in C++, and contributors to this SDK.
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `6cac8335`, which reaches this repository through `logos-sdk-common` (locked at `3686c61`, eight commits after `v0.1.11`). Checked against `master` `4f95ff5` (`v0.1.4` plus 17 commits).
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `6cac8335`, which reaches this repository through `logos-sdk-common` (locked at `fab4259`, `v0.1.13`). Checked against `master` `4f95ff5` (`v0.1.4` plus 17 commits).
 >
 > **Companion documents:** [MODULE-KIT.md](MODULE-KIT.md) (the author's guide), the [README](../README.md) (headers and checks), [template/README.md](../template/README.md), and `logos-sdk-common`'s `docs/ARCHITECTURE.md` and `docs/ROUTE-LEASE.md`.
 >
@@ -47,7 +47,7 @@ Beside the headers it ships `logos-cpp-gen`, which renders a binding description
 
 ```mermaid
 flowchart TB
-  subgraph Common["logos-sdk-common (flake input only, 3686c61)"]
+  subgraph Common["logos-sdk-common (flake input only, fab4259)"]
     LCNC["lcn-common\n(logos-types, describe)"]
     LCNF["lcn-conform\n(check, vectors, coload, consumer)"]
     DATA[".lcnbd files, CBOR vectors,\nfixture contracts, Nim reference code,\nandroid-ndk, mobile-audit"]

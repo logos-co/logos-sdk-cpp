@@ -52,16 +52,25 @@ let
   ];
   copyAll = ps: lib.concatMapStrings (p: "cp ${common}/${p} $out/\n") ps;
 
-  # Every description, flat; the two lists must name every .lcnbd logos-sdk-common commits.
+  # Every description, flat; the two lists must name every .lcnbd logos-sdk-common commits, but for
+  # its bad-name fixtures (`badNames`).
   descriptions = pkgs.runCommand "c2-descriptions" { } ''
     mkdir -p $out
     ${copyAll (packaged ++ sdkOnly)}
-    (cd ${common} && find . -name '*.lcnbd' -not -path './build/*' | sed 's|.*/||' | sort) > all.txt
+    (cd ${common} && find . -name '*.lcnbd' -not -path './build/*' -not -path '*/bad_names/*' | sed 's|.*/||' | sort) \
+      > all.txt
     ls $out | sort > listed.txt
     if ! diff all.txt listed.txt; then
       echo "the lists of descriptions differ from what logos-sdk-common commits" >&2
       exit 1
     fi
+  '';
+  # [DECISIONS G1072] logos-sdk-common's bad-name fixtures: coverage_module's description with one
+  # name `describe` could not have written, roots recomputed, and the manifest naming each file's
+  # field (bad_names.tsv). The reader refuses each for that field (`refuse_names --fixtures`).
+  badNames = pkgs.runCommand "c2-bad-names" { } ''
+    mkdir -p $out
+    cp ${common}/logos_sdk_common/testing/generated/bad_names/* $out/
   '';
   packagedDescriptions = pkgs.runCommand "c2-packaged-descriptions" { } ''
     mkdir -p $out
@@ -117,6 +126,7 @@ let
       ./refuse_names --complete
       for d in ${descriptions}/*.lcnbd; do ./refuse_version $d; ./refuse_names $d; done
       ./refuse_names --cases ${descriptions}/*.lcnbd
+      ./refuse_names --fixtures ${badNames}/bad_names.tsv
     '';
     installPhase = ''
       install -Dm755 logos-cpp-gen $out/bin/logos-cpp-gen
@@ -397,6 +407,7 @@ in
   inherit
     aliasCycle
     aliasCycleGen
+    badNames
     declarationRootRef
     accessRoots
     schemaResponseRef
