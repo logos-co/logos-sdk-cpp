@@ -200,18 +200,19 @@ let
         pkgs.gzip
         mobileAudit
       ] ++ extraNativeBuildInputs;
+      # [IMPL] Every value is quoted (A429-SC-09): `src` may be a string, not only a path.
       text = ''
-        src=${src}
-        target=${target}
-        sdk=${t.sdk}
-        platform=${t.platform}
-        clangTarget=${t.clangTarget}
-        bundlePlatform=${t.bundlePlatform}
-        minIos=${minIos}
-        libName=${libName}
+        src=${lib.escapeShellArg "${src}"}
+        target=${lib.escapeShellArg target}
+        sdk=${lib.escapeShellArg t.sdk}
+        platform=${lib.escapeShellArg t.platform}
+        clangTarget=${lib.escapeShellArg t.clangTarget}
+        bundlePlatform=${lib.escapeShellArg t.bundlePlatform}
+        minIos=${lib.escapeShellArg minIos}
+        libName=${lib.escapeShellArg libName}
         version=${lib.escapeShellArg version}
         exportsFile=${lib.escapeShellArg "${exportsFile}"}
-        sdkcpp=${logosSdkCpp}
+        sdkcpp=${lib.escapeShellArg "${logosSdkCpp}"}
         auditArgs=(${lib.escapeShellArgs (refuse ++ allowExport asyncApiSymbol)})
         cmakeArgs=(${lib.escapeShellArgs cmakeFlags})
         ${depsDoc}
