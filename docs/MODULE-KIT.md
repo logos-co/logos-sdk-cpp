@@ -77,8 +77,9 @@ This guide explains how to author, build, test, and package Logos native modules
    whose fields the renderer writes C conversions from do not fit the schema: a C def's kind and cases
    against its type; a member's path, array size, element type and companion members (count, length);
    a member's C type against its type's; a C method's request and response against its surface call's;
-   a typed call's array sizes against its members'. A type that is a list of itself through aliases
-   alone (`a = [* a]`) reads, but the renderer refuses it: it cannot write a coder for it.
+   a typed call's array sizes against its members'. These are not all of its fields: `lcn-common describe
+   --check` compares the whole description with what common writes. A type that is a list of itself
+   through aliases alone (`a = [* a]`) reads, but the renderer refuses it: it cannot write a coder for it.
 
 ## 3. Static C++ Runtime Packaging & Binary Hygiene (§4.4, Q9(a))
 

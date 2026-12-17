@@ -914,9 +914,11 @@ inline void check_references(const Description& d) {
 // [IMPL] The fields of the C layout the renderer writes a provider's C conversions, and a typed call's,
 // from, against the schema, as common's C mapping (`cmap`) writes them (Fable's sec-a-cpp review,
 // addendum; its repin-0113 review §3.1, §3.2). Runs after `check_references`, so every name here leads
-// to a declaration of its kind. Not checked here: which roles a node's members have beyond these (a
-// byte string def's first member, an optional field's presence member), which give wrong data, not a
-// wrong memory access (repin-0113 review §3.3).
+// to a declaration of its kind. Not checked here (Fable's repin-0113 review §3.3, §6.2): the members'
+// and cases' names, the `recursive` and `by_pointer` flags, a parameter's member index, a C type name
+// used twice, and the roles a node's members have beyond these (a byte string def's first member, an
+// optional field's presence member). Some of these can lead to a wrong memory access. `lcn-common
+// describe --check` compares the whole description with what common writes.
 // - Each C def stands for the node its key and path name, and its `def` is the one that node needs: a
 //   map, list, tuple or byte string is a struct; a choice is a choice (the common error code's, an
 //   enum), and each case names one of its arms; any other type is an alias.
