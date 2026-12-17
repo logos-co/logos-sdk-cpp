@@ -262,6 +262,47 @@ TEST(encode_growth_leaves_no_copy) {
     }
 }
 
+#if LOGOS_SDK_EXCEPTIONS
+// [SPEC INTERFACE §1.4.1, G276] Each `new` of an encode throws in turn: a map's entries, encoded apart, are wiped
+// before they are freed, a nested map's too, and so is what the encode returning a vector had written. The form
+// that appends to the caller's vector leaves what it wrote there, for the caller to wipe.
+TEST(encode_without_memory_leaves_no_copy) {
+    const std::string secret = secret_scan::long_secret();
+    std::vector<cbor::Entry> inner, outer;
+    for (std::uint64_t i = 0; i < 3; ++i) inner.push_back(cbor::Entry{Value::uint(i), Value::text(secret)});
+    outer.push_back(cbor::Entry{Value::text("a"), Value::map(std::move(inner))});
+    outer.push_back(cbor::Entry{Value::text(secret), Value::array({Value::text(secret)})});
+    outer.push_back(cbor::Entry{Value::text("b"), Value::text(secret)});
+    const Value v = Value::map(std::move(outer));
+    for (const bool returned : {true, false}) {
+        bool failed = true;
+        int n = 1;
+        for (; n < 200 && failed; ++n) {
+            secret_scan::start();
+            secret_scan::fail_new(n);
+            std::vector<std::uint8_t> out;
+            try {
+                if (returned)
+                    out = cbor::encode(v);
+                else
+                    cbor::encode(v, out);
+                CHECK(out.size() > 6 * secret.size());
+            } catch (const std::bad_alloc&) {
+            }
+            logos::sdk::wipe(out);
+            failed = secret_scan::fail_new(0) == 0;
+            const int left = secret_scan::stop();
+            if (left != 0)
+                std::printf("     new %d of %s: %d freed blocks held the text\n", n,
+                            returned ? "encode(v)" : "encode(v, out)", left);
+            CHECK_EQ(left, 0);
+        }
+        CHECK(!failed);
+        CHECK(n > 10);
+    }
+}
+#endif
+
 TEST(writer_heads) {
     std::vector<std::uint8_t> out;
     cbor::Writer w(out);

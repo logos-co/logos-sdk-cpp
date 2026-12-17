@@ -721,6 +721,27 @@ struct EncodedEntry {
     std::vector<std::uint8_t> key, value;
 };
 
+// [G276] Wipes a map's encoded entries when the scope ends, the way a throw leaves it too: an allocation that
+// fails part way frees the entries encoded so far (Fable's sec-a-cpp review §6 e).
+struct WipeEntries {
+    std::vector<EncodedEntry>& enc;
+    ~WipeEntries() {
+        for (EncodedEntry& e : enc) {
+            wipe(e.key);
+            wipe(e.value);
+        }
+    }
+};
+
+// [G276] Wipes `out` when the scope ends before `kept` is set: what a throw would free as it is.
+struct WipeUnlessKept {
+    std::vector<std::uint8_t>& out;
+    bool kept = false;
+    ~WipeUnlessKept() {
+        if (!kept) wipe(out);
+    }
+};
+
 }  // namespace detail
 
 // The canonical encoding of `v`, appended to `out`. Map entries are sorted by their encoded keys.
@@ -742,33 +763,36 @@ inline void encode(const Value& v, std::vector<std::uint8_t>& out) {
             for (const Value& i : v.items()) encode(i, out);
             break;
         case Kind::Map: {
+            // [G276] The entries are encoded apart, into temporaries that may hold payload bytes: each is
+            // encoded in place in `enc`, so the guard reaches it, also one half written when memory runs out.
             std::vector<detail::EncodedEntry> enc;
+            const detail::WipeEntries guard{enc};
             enc.reserve(v.entries().size());
             for (const Entry& e : v.entries()) {
-                detail::EncodedEntry x;
-                encode(e.key, x.key);
-                encode(e.value, x.value);
-                enc.push_back(std::move(x));
+                enc.emplace_back();  // within the capacity reserved: it allocates nothing
+                encode(e.key, enc.back().key);
+                encode(e.value, enc.back().value);
             }
             std::sort(enc.begin(), enc.end(), [](const detail::EncodedEntry& a, const detail::EncodedEntry& b) {
                 return Decoder::compare(a.key, b.key) < 0;
             });
             w.map(enc.size());
-            for (detail::EncodedEntry& e : enc) {
+            for (const detail::EncodedEntry& e : enc) {
                 w.encoded(e.key);  // (A429-SC-09) as the text above
                 w.encoded(e.value);
-                // [G276] The temporaries may hold payload bytes.
-                wipe(e.key);
-                wipe(e.value);
             }
             break;
         }
     }
 }
 
+// The canonical encoding of `v`. [G276] If memory runs out part way, what was written is wiped before it is
+// freed. (The form above appends to the caller's vector, which keeps what was written.)
 inline std::vector<std::uint8_t> encode(const Value& v) {
     std::vector<std::uint8_t> out;
+    detail::WipeUnlessKept guard{out};
     encode(v, out);
+    guard.kept = true;
     return out;
 }
 
