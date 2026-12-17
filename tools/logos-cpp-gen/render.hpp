@@ -778,7 +778,16 @@ private:
         return "";
     }
 
+    // The coder of node `ni` of document `di`: an alias's is spelled out, so it is the coder of what it names.
     std::string coder_expr(std::uint32_t di, std::uint32_t ni) const {
+        std::vector<const TypeInfo*> through;
+        return coder_expr(di, ni, through);
+    }
+
+    // `through`: the aliases being spelled out. [IMPL] An alias that is a list of itself through aliases
+    // alone, `a = [* a]`, has values (the empty list), and the common schema allows it; its coder would
+    // be infinite (Fable's sec-a-cpp review §6 b).
+    std::string coder_expr(std::uint32_t di, std::uint32_t ni, std::vector<const TypeInfo*>& through) const {
         const Document& x = doc(di);
         const Node& n = x.nodes[ni];
         switch (n.kind) {
@@ -789,7 +798,7 @@ private:
             case NodeKind::Choice:
                 if (n.kind == NodeKind::Tuple && n.items.empty() && !types_.count({di, ni})) return "::logos::sdk::gen::EmptyTuple";
                 return "::logos::sdk::gen::Ref<" + type_expr(di, ni) + ">";
-            case NodeKind::List: return "::logos::sdk::gen::List<" + coder_expr(di, n.element) + ">";
+            case NodeKind::List: return "::logos::sdk::gen::List<" + coder_expr(di, n.element, through) + ">";
             case NodeKind::LocalRef:
             case NodeKind::ImportedRef: {
                 const Target t = target_of(di, n);
@@ -797,7 +806,19 @@ private:
                 const TypeInfo* ti = type_of_target(t);
                 if (ti->kind == TKind::Alias && doc(ti->doc).nodes[ti->node].kind == NodeKind::Literal)
                     return tables_ns(ti->doc) + "::coder::" + ti->name;
-                if (ti->kind == TKind::Alias) return coder_expr(ti->doc, ti->node);
+                if (ti->kind == TKind::Alias) {
+                    if (const auto again = std::find(through.begin(), through.end(), ti); again != through.end()) {
+                        std::string names;
+                        for (auto it = again; it != through.end(); ++it)
+                            names += (names.empty() ? "" : ", ") + (*it)->owner;
+                        throw RenderError("the types " + names + " are a list of themselves through aliases alone: " +
+                                          "the renderer cannot write their coder");
+                    }
+                    through.push_back(ti);
+                    std::string c = coder_expr(ti->doc, ti->node, through);
+                    through.pop_back();
+                    return c;
+                }
                 return "::logos::sdk::gen::Ref<" + qualified(*ti) + ">";
             }
         }

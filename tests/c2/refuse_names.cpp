@@ -14,7 +14,8 @@
 //       `describe` could not have written (`declaration_cases`: reference cycles, references to a
 //       method or to nothing, a name declared twice, declarations out of order, a plan's arm out of
 //       range, a call's request naming its response), each refused for its declaration, document or
-//       field; every case applies to at least one of the descriptions
+//       field; typed calls without their parameters, and a type that is a list of itself, each refused by
+//       the renderer; every case applies to at least one of the descriptions
 //   refuse_names --fixtures MANIFEST
 //       logos-sdk-common's bad-name fixtures (G1072): each description the manifest names (a line of
 //       file, rule and field, tab-separated, beside the files) is refused for its field, and the
@@ -332,6 +333,56 @@ struct Case {
     bool not_system = false;
 };
 
+// [IMPL] A type that is a list of itself, `a = [* a]` (Fable's sec-a-cpp review §6 b): the first
+// document's first list type made a list of itself, and named by an arm of its first choice of a type.
+// The reader reads it, as the common schema allows it, and the renderer refuses it, naming the type.
+// 0: refused so; 1: not; -1: no such list and choice.
+int list_of_itself(const char* file, const cbor::Value& root) {
+    cbor::Value w = root;
+    if (w.find("documents")->items().empty()) return -1;
+    std::vector<cbor::Value>& decls = w.find_mut("documents")->items()[0].find_mut("declarations")->items();
+    cbor::Value *list = nullptr, *arm = nullptr;
+    for (cbor::Value& x : decls) {
+        cbor::Value* body = x.find_mut("body");
+        if (x.find("kind")->text_view() != "type" || body == nullptr) continue;
+        if (list == nullptr && body->find("node")->text_view() == "list") list = &x;
+        if (arm == nullptr && body->find("node")->text_view() == "choice")
+            for (cbor::Value& a : body->find_mut("arms")->items())
+                if (a.find("node")->text_view() != "literal") {
+                    arm = &a;
+                    break;
+                }
+    }
+    if (list == nullptr || arm == nullptr) return -1;
+    const std::string name(list->find("name")->text_view());
+    auto ref = [&] {
+        std::vector<cbor::Entry> es;
+        es.push_back(cbor::Entry{cbor::Value::text("node"), cbor::Value::text("local-reference")});
+        es.push_back(cbor::Entry{cbor::Value::text("target"), cbor::Value::text(name)});
+        return cbor::Value::map(std::move(es));
+    };
+    *list->find_mut("body")->find_mut("element") = ref();
+    *arm = ref();
+    const std::vector<std::uint8_t> bytes = cbor::encode(w);
+    if (const std::string e = outcome(bytes); !e.empty()) {
+        std::cerr << file << ": " << name << " as a list of itself is refused by the reader: " << e << "\n";
+        return 1;
+    }
+    std::string e;
+    try {
+        (void)lcg::Renderer(lcg::read(bytes), "x.lcnbd").run();
+    } catch (const lcg::RenderError& x) {
+        e = x.what();
+    }
+    const std::string want = "the types " + name + " are a list of themselves through aliases alone";
+    if (!e.starts_with(want)) {
+        std::cerr << file << ": " << name << " as a list of itself: "
+                  << (e.empty() ? "rendered" : "refused as `" + e + "`") << ", not as `" << want << "`\n";
+        return 1;
+    }
+    return 0;
+}
+
 int cases(int argc, char** argv) {
     const std::vector<Case> all = {
         // A429-SC-04: the stem is a file name too.
@@ -475,6 +526,16 @@ int cases(int argc, char** argv) {
         std::cerr << "no typed call to take a parameter from\n";
         fail = 1;
     }
+    int lists = 0;
+    for (int a = 2; a < argc; ++a) {
+        const int r = list_of_itself(argv[a], *cbor::decode(read_file(argv[a])));
+        if (r >= 0) ++lists;
+        if (r == 1) fail = 1;
+    }
+    if (lists == 0) {
+        std::cerr << "no choice to name a type that is a list of itself\n";
+        fail = 1;
+    }
     // The description's file name goes into comment lines.
     if (argc > 2) {
         const lcg::Description d = lcg::read(read_file(argv[2]));
@@ -488,8 +549,8 @@ int cases(int argc, char** argv) {
         }
     }
     if (fail == 0)
-        std::cout << all.size() << " cases, " << declared.size() << " declaration cases and " << typed
-                  << " typed-call parameters over " << argc - 2
+        std::cout << all.size() << " cases, " << declared.size() << " declaration cases, " << typed
+                  << " typed-call parameters and " << lists << " lists of themselves over " << argc - 2
                   << " descriptions, each applied\n";
     return fail;
 }
