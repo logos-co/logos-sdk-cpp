@@ -347,6 +347,20 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
     mutable std::size_t binding_uses = 0;
     bool bindings_ended = false;
 
+    // Shared per-binding Runtime Control subscription hub (one `observe_subscription_end`
+    // registration per binding, INTERFACE l.1475; created lazily by `consumer.hpp`).
+    mutable std::mutex rc_sub_hub_mu;
+    std::shared_ptr<RcSubHubBase> rc_sub_hub;
+
+    void close_rc_sub_hub() noexcept {
+        std::shared_ptr<RcSubHubBase> hub;
+        {
+            std::lock_guard<std::mutex> lock(rc_sub_hub_mu);
+            hub = std::move(rc_sub_hub);
+        }
+        if (hub) hub->close();
+    }
+
     // Shared-mode publish refusal counters (confined mode reads from `publisher`):
     std::atomic<std::uint64_t> shared_publish_refusals{0};
     std::atomic<std::uint32_t> shared_last_publish_refusal_code{0};
@@ -1390,6 +1404,9 @@ struct ProviderContext {
         core->end_bindings();
         // Sweep once more in case a completion arrived just before service thread joined.
         if (core->release_set) core->release_set->sweep_all();
+        // [S1-C3] Unregister the Runtime Control subscription-end hub and retry any failed
+        // unsubscriptions after the final sweep and before the module context is destroyed.
+        core->close_rc_sub_hub();
         core->task_tracker.destroy_all();
 
         // Step 5: destroy the module value itself (nothing of the SDK's runs during destructor).

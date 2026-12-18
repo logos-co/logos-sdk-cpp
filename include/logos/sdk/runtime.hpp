@@ -54,6 +54,7 @@ using PanicReportFn = void (*)(void* ctx, std::string_view method) noexcept;
 namespace detail {
 
 inline thread_local bool g_on_module_thread = false;
+inline thread_local bool g_non_blocking_thread = false;
 
 struct ModuleThreadFlagGuard {
     bool prev;
@@ -117,6 +118,7 @@ struct OnHandleGuard {
 };
 
 inline bool is_on_handle(std::uint64_t id) noexcept {
+    if (id == 0) return false;
     for (const OnHandleGuard* g = OnHandleGuard::top; g != nullptr; g = g->prev) {
         if (g->id == id) return true;
     }
@@ -172,6 +174,30 @@ inline bool may_be_waited_for() noexcept {
 }  // namespace detail
 
 inline bool is_on_module_thread() noexcept { return detail::g_on_module_thread; }
+
+// [S1-C5] Marks a thread (for example a GUI toolkit's main thread in `logos-qt-host`) on which
+// synchronous Runtime Control and route calls must be refused with `NOT_READY` and `RouteLease`
+// operations must stay non-blocking, even outside confined mode.
+struct NonBlockingThreadGuard {
+    bool prev;
+    NonBlockingThreadGuard() noexcept : prev(detail::g_non_blocking_thread) { detail::g_non_blocking_thread = true; }
+    ~NonBlockingThreadGuard() { detail::g_non_blocking_thread = prev; }
+    NonBlockingThreadGuard(const NonBlockingThreadGuard&) = delete;
+    NonBlockingThreadGuard& operator=(const NonBlockingThreadGuard&) = delete;
+};
+
+inline bool is_non_blocking_thread() noexcept { return detail::g_on_module_thread || detail::g_non_blocking_thread; }
+
+namespace detail {
+
+// Abstract base for `InstanceCore`'s per-binding Runtime Control subscription hub (`consumer.hpp`),
+// keeping `provider.hpp` independent of `consumer.hpp`.
+struct RcSubHubBase {
+    virtual ~RcSubHubBase() = default;
+    virtual void close() noexcept = 0;
+};
+
+}  // namespace detail
 
 // --- Lazy per-instance Service Thread (Fable S8, S10) --------------------------------------------
 
@@ -904,6 +930,11 @@ struct PreparedCallEntry final : ReleaseEntry {
     bool submitted = false;
     bool cancelled = false;
     bool released = false;
+
+    bool is_stopping() noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        return releasing || cancelled || released;
+    }
 
     void enter_op() noexcept {
         std::lock_guard<std::mutex> lock(op_mu);

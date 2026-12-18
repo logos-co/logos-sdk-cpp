@@ -4141,4 +4141,672 @@ TEST(c5_access_list_is_ascending_without_duplicates) {
     CHECK(at(a) < at(c) && at(c) < at(b) && at(b) < end);
 }
 
+// --- S1 (`cpp-async-rc`): Runtime Control subscriptions, async open/renew/close, wiping ----------
+
+namespace {
+
+// Full-featured Runtime Control mock supporting `subscribe`, `unsubscribe`,
+// `observe_subscription_end`, `prepare_call`, and `materialize_route` assertions.
+struct S1MockRc {
+    struct SubEntry {
+        logos_subscription_id_t id = 0;
+        std::string event;
+        logos_event_handler_t handler = nullptr;
+        void* user_data = nullptr;
+        bool active = true;
+    };
+
+    std::mutex mu;
+    std::atomic<int> observe_calls{0};
+    logos_subscription_end_handler_t sub_end_cb = nullptr;
+    void* sub_end_ud = nullptr;
+    std::atomic<bool> in_sub_end_callback{false};
+    std::atomic<bool> binding_op_inside_sub_end{false};
+
+    logos_subscription_id_t next_sid = 1;
+    std::optional<logos_subscription_id_t> forced_next_sid;
+    std::vector<SubEntry> subs;
+    std::atomic<int> unsub_calls{0};
+    std::atomic<bool> fail_next_unsub{false};
+    std::function<void(logos_subscription_id_t)> during_subscribe;
+
+    MockRouteState calls;
+    std::vector<std::unique_ptr<MockRouteState>> routes;
+    std::function<void(const char* route_id)> on_materialize;
+    std::atomic<int> materialize_calls{0};
+    std::atomic<int> blocking_calls{0};
+    std::vector<std::uint8_t> blocking_resp = {0xa0};
+
+    logos_runtime_control_binding_t binding{vtable(), this};
+
+    static void write_route_rec(cbor::Writer& w, const char* id, std::uint64_t exp = 999999999ULL) {
+        w.map(4);
+        w.text("route");
+        w.text(id);
+        w.text("state");
+        w.text("ready");
+        w.text("module");
+        w.text("provider_module");
+        w.text("expires_at");
+        w.uint(exp);
+    }
+
+    static std::vector<std::uint8_t> encode_establish_ok(std::initializer_list<const char*> ids,
+                                                         bool partial = false) {
+        std::vector<std::uint8_t> out;
+        cbor::Writer w(out);
+        w.map(3);
+        w.text("routes");
+        w.array(ids.size());
+        for (const char* id : ids) write_route_rec(w, id);
+        w.text("partial");
+        w.boolean(partial);
+        w.text("continuations");
+        w.array(0);
+        return out;
+    }
+
+    static std::vector<std::uint8_t> encode_renew_ok(const char* id, std::uint64_t exp = 123456789ULL) {
+        std::vector<std::uint8_t> out;
+        cbor::Writer w(out);
+        w.map(1);
+        w.text("route");
+        write_route_rec(w, id, exp);
+        return out;
+    }
+
+    static std::vector<std::uint8_t> encode_close_ok(const char* state_str = "closed") {
+        std::vector<std::uint8_t> out;
+        cbor::Writer w(out);
+        w.map(1);
+        w.text("state");
+        w.text(state_str);
+        return out;
+    }
+
+    void fire_event(std::size_t idx, std::span<const std::uint8_t> payload) {
+        logos_event_handler_t h = nullptr;
+        void* ud = nullptr;
+        std::string ev;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (idx >= subs.size()) return;
+            h = subs[idx].handler;
+            ud = subs[idx].user_data;
+            ev = subs[idx].event;
+        }
+        if (h != nullptr) h(ev.c_str(), payload.data(), payload.size(), ud);
+    }
+
+    void fire_sub_end(logos_subscription_id_t sid, logos_error_code_t reason) {
+        logos_subscription_end_handler_t cb = nullptr;
+        void* ud = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            cb = sub_end_cb;
+            ud = sub_end_ud;
+        }
+        if (cb != nullptr) {
+            in_sub_end_callback.store(true);
+            cb(sid, reason, ud);
+            in_sub_end_callback.store(false);
+        }
+    }
+
+    int total_route_releases() {
+        std::lock_guard<std::mutex> lock(mu);
+        int sum = 0;
+        for (const auto& r : routes) sum += r->release_count.load();
+        return sum;
+    }
+
+    static const logos_runtime_control_vtable_t* vtable() {
+        static const logos_runtime_control_vtable_t v = {
+            kRuntimeControlVtableAbiVersion,
+            sizeof(logos_runtime_control_vtable_t),
+            [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
+               std::uint8_t** out, std::size_t* n) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                if (self->in_sub_end_callback.load()) self->binding_op_inside_sub_end.store(true);
+                self->blocking_calls.fetch_add(1);
+                std::lock_guard<std::mutex> lock(self->mu);
+                *n = self->blocking_resp.size();
+                *out = new std::uint8_t[*n];
+                std::memcpy(*out, self->blocking_resp.data(), *n);
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t*, std::uint8_t* p, std::size_t) { delete[] p; },
+            [](const logos_runtime_control_binding_t* b, const char* ev, logos_event_handler_t h, void* ud,
+               logos_subscription_id_t* out_sid) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                if (self->in_sub_end_callback.load()) self->binding_op_inside_sub_end.store(true);
+                logos_subscription_id_t sid = 0;
+                std::function<void(logos_subscription_id_t)> hook;
+                {
+                    std::lock_guard<std::mutex> lock(self->mu);
+                    if (self->forced_next_sid.has_value()) {
+                        sid = *self->forced_next_sid;
+                        self->forced_next_sid.reset();
+                    } else {
+                        sid = self->next_sid++;
+                    }
+                    self->subs.push_back(SubEntry{sid, ev ? ev : "", h, ud, true});
+                    hook = self->during_subscribe;
+                }
+                if (hook) hook(sid);
+                *out_sid = sid;
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t* b, logos_subscription_id_t sid) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                if (self->in_sub_end_callback.load()) self->binding_op_inside_sub_end.store(true);
+                self->unsub_calls.fetch_add(1);
+                if (self->fail_next_unsub.exchange(false)) {
+                    return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+                }
+                std::lock_guard<std::mutex> lock(self->mu);
+                for (auto& s : self->subs) {
+                    if (s.id == sid) s.active = false;
+                }
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t* b, const char* rid, const std::uint8_t[32], const std::uint8_t*,
+               std::size_t, logos_route_handle_t* out) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                self->materialize_calls.fetch_add(1);
+                std::function<void(const char*)> hook;
+                MockRouteState* rs = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(self->mu);
+                    hook = self->on_materialize;
+                    self->routes.push_back(std::make_unique<MockRouteState>());
+                    rs = self->routes.back().get();
+                }
+                if (hook) hook(rid);
+                *out = make_mock_route(*rs);
+                return ok_result();
+            },
+            [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
+               logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+            [](logos_runtime_control_binding_t*) {},
+            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
+               const logos_async_options_t* o, const logos_async_callbacks_t* c, logos_async_call_t* out) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                if (self->in_sub_end_callback.load()) self->binding_op_inside_sub_end.store(true);
+                logos_route_handle_t h = make_mock_route(self->calls);
+                return mock_route_prepare_call(&h, m, p, n, o, c, out);
+            },
+            [](const logos_runtime_control_binding_t* b, logos_subscription_end_handler_t cb, void* ud) {
+                auto* self = static_cast<S1MockRc*>(b->state);
+                const int n = self->observe_calls.fetch_add(1) + 1;
+                // [INTERFACE l.1475] Second registration MUST be rejected with INVALID_PARAMS.
+                if (n > 1 || cb == nullptr) return logos_result_t{LOGOS_ERR_INVALID_PARAMS, nullptr, nullptr, 0};
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->sub_end_cb = cb;
+                self->sub_end_ud = ud;
+                return ok_result();
+            },
+        };
+        return &v;
+    }
+
+    std::size_t call_count() {
+        std::lock_guard<std::mutex> lock(calls.mu);
+        return calls.calls.size();
+    }
+
+    std::shared_ptr<MockAsyncCallState> call_at(std::size_t idx) {
+        std::lock_guard<std::mutex> lock(calls.mu);
+        return calls.calls[idx];
+    }
+
+    std::shared_ptr<MockAsyncCallState> call_back() {
+        std::lock_guard<std::mutex> lock(calls.mu);
+        return calls.calls.back();
+    }
+
+    std::size_t route_count() {
+        std::lock_guard<std::mutex> lock(mu);
+        return routes.size();
+    }
+};
+
+}  // namespace
+
+TEST(c5_s1_rc_subscribe_single_observer_typed_and_end_semantics) {
+    // [S1-C2, S1-C3, S1-C5] Shared single `observe_subscription_end` across two RouteSets,
+    // rc_event constants, typed delivery, overflow, undecodable, and zero binding ops inside sub_end.
+    CHECK_EQ(rc_event::kModuleStateChanged, std::string_view("logos.runtime_control.module_state_changed_event"));
+    CHECK_EQ(rc_event::kInventoryChanged, std::string_view("logos.runtime_control.inventory_changed_event"));
+
+    S1MockRc rc;
+    logos_module_init_input_t init{};
+    init.runtime_control = &rc.binding;
+    auto core = std::make_shared<detail::InstanceCore>(init, /*is_confined=*/false);
+    Services sv(core.get());
+
+    RouteSet set1 = RouteSet::create(sv);
+    RouteSet set2 = RouteSet::create(sv);
+
+    std::mutex ev_mu;
+    std::vector<std::string> got1;
+    std::atomic<int> end1_code{0};
+    auto sub1 = set1.subscribe_rc<Detail>(
+        rc_event::kModuleStateChanged,
+        [&](const Detail& d) {
+            std::lock_guard<std::mutex> lock(ev_mu);
+            if (d.path && !d.path->empty() && std::holds_alternative<std::string>(d.path->front().arm)) {
+                got1.push_back(std::get<std::string>(d.path->front().arm));
+            }
+        },
+        [&](ErrorCode ec) { end1_code.store(static_cast<int>(ec)); });
+    CHECK(sub1.has_value());
+
+    std::atomic<int> end2_code{0};
+    auto sub2 = set2.subscribe_rc_raw(
+        rc_event::kInventoryChanged,
+        [](std::vector<std::uint8_t>) { return detail::EventDecoded::yes; },
+        [&](ErrorCode ec) { end2_code.store(static_cast<int>(ec)); });
+    CHECK(sub2.has_value());
+
+    // [INTERFACE l.1475] Exactly one `observe_subscription_end` call across both RouteSets.
+    CHECK_EQ(rc.observe_calls.load(), 1);
+
+    // Deliver two valid typed events in order.
+    auto make_detail = [](std::string text) {
+        Detail d;
+        d.path = std::vector<::logos::invalid_params_path_segment>{
+            ::logos::invalid_params_path_segment{std::move(text)}};
+        d.reason = ::logos::invalid_params_reason::Schema_mismatch;
+        return d;
+    };
+    Detail d1 = make_detail("started");
+    Detail d2 = make_detail("stopped");
+    auto e1 = ::logos::sdk::encode(d1);
+    auto e2 = ::logos::sdk::encode(d2);
+    CHECK(e1.has_value() && e2.has_value());
+    rc.fire_event(0, *e1);
+    rc.fire_event(0, *e2);
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> lock(ev_mu);
+        return got1.size() == 2;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(ev_mu);
+        CHECK_EQ(got1[0], std::string("started"));
+        CHECK_EQ(got1[1], std::string("stopped"));
+    }
+
+    // Binding-ended sub1 with NOT_AUTHORISED; sub2 with LOGOS_OK (normalized to Module per S1-C3).
+    rc.fire_sub_end(sub1->id(), LOGOS_ERR_NOT_AUTHORISED);
+    rc.fire_sub_end(sub2->id(), LOGOS_OK);
+    CHECK(eventually([&] { return end1_code.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
+    CHECK(eventually([&] { return end2_code.load() == static_cast<int>(ErrorCode::Module); }));
+    CHECK(!rc.binding_op_inside_sub_end.load());
+
+    // Teardown via Step 4 sequence, then fire a late sub_end (must not crash or UAF).
+    set1.close();
+    set2.close();
+    core->release_set->sweep_all();
+    core->service_thread.close();
+    core->end_bindings();
+    core->release_set->sweep_all();
+    core->close_rc_sub_hub();
+    rc.fire_sub_end(sub1->id(), LOGOS_ERR_MODULE);
+}
+
+TEST(c5_s1_rc_subscribe_early_end_and_id_reuse_after_unsubscribe) {
+    // [S1-C3 Q3] Early end during `subscribe` is buffered and delivered; late end after
+    // `unsubscribe()` does NOT poison a subsequent subscription that reuses the same ID.
+    S1MockRc rc;
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    RouteSet routes = RouteSet::from_raw(&rc.binding, set, &svc, &svc);
+
+    // 1. Early end fires synchronously during `subscribe` before it returns.
+    rc.during_subscribe = [&](logos_subscription_id_t sid) { rc.fire_sub_end(sid, LOGOS_ERR_NOT_AUTHORISED); };
+    std::atomic<int> early_code{0};
+    auto s_early = routes.subscribe_rc_raw(
+        "ev", [](std::vector<std::uint8_t>) { return detail::EventDecoded::yes; },
+        [&](ErrorCode ec) { early_code.store(static_cast<int>(ec)); });
+    rc.during_subscribe = {};
+    CHECK(s_early.has_value());
+    CHECK(eventually([&] { return early_code.load() == static_cast<int>(ErrorCode::NotAuthorised); }));
+
+    // 2. Subscribe sub_1 with sid=7, explicitly unsubscribe, fire a late end for sid=7, then
+    //    subscribe sub_2 reusing sid=7 and verify sub_2 stays alive and receives events.
+    rc.forced_next_sid = 7u;
+    auto s1 = routes.subscribe_rc_raw("ev", [](std::vector<std::uint8_t>) { return detail::EventDecoded::yes; });
+    CHECK(s1.has_value());
+    CHECK_EQ(s1->id(), 7u);
+    CHECK(s1->unsubscribe().has_value());
+
+    // Late report for sid=7 arrives while no `subscribe` is in flight: must be dropped.
+    rc.fire_sub_end(7u, LOGOS_ERR_NOT_AUTHORISED);
+
+    rc.forced_next_sid = 7u;
+    std::atomic<int> s2_events{0};
+    std::atomic<int> s2_ended{0};
+    auto s2 = routes.subscribe_rc_raw(
+        "ev",
+        [&](std::vector<std::uint8_t>) {
+            s2_events.fetch_add(1);
+            return detail::EventDecoded::yes;
+        },
+        [&](ErrorCode) { s2_ended.fetch_add(1); });
+    CHECK(s2.has_value());
+    CHECK_EQ(s2->id(), 7u);
+    const std::uint8_t kEv[1] = {0xa0};
+    rc.fire_event(2, kEv);
+    CHECK(eventually([&] { return s2_events.load() == 1; }));
+    CHECK_EQ(s2_ended.load(), 0);
+
+    routes.close();
+    set->sweep_all();
+    svc.close();
+    set->sweep_all();
+}
+
+TEST(c5_s1_rc_subscribe_failed_unsubscribe_token_safety_and_retry) {
+    // [S1-C2] Failed `rc->vtable->unsubscribe` does not UAF on late `event_trampoline`, and
+    // Step-4 `close_rc_sub_hub()` retries `rc->vtable->unsubscribe`.
+    S1MockRc rc;
+    logos_module_init_input_t init{};
+    init.runtime_control = &rc.binding;
+    auto core = std::make_shared<detail::InstanceCore>(init, /*is_confined=*/false);
+    Services sv(core.get());
+    RouteSet routes = RouteSet::create(sv);
+
+    {
+        auto sub = routes.subscribe_rc_raw("ev", [](std::vector<std::uint8_t>) { return detail::EventDecoded::yes; });
+        CHECK(sub.has_value());
+        rc.fail_next_unsub.store(true);
+        // `~Subscription` runs `unsubscribe_and_stop`: first unsub fails (`NOT_READY`), token is
+        // unregistered, and `sub` is queued in `hub->retry_unsubs`.
+    }
+    CHECK_EQ(rc.unsub_calls.load(), 1);
+    // Late event after `Subscription` destruction must safely no-op via TokenRegistry (no UAF).
+    const std::uint8_t kEv[1] = {0xa0};
+    rc.fire_event(0, kEv);
+
+    routes.close();
+    core->release_set->sweep_all();
+    core->service_thread.close();
+    core->end_bindings();
+    core->release_set->sweep_all();
+    // Step 4 retries the failed unsubscribe.
+    core->close_rc_sub_hub();
+    CHECK_EQ(rc.unsub_calls.load(), 2);
+}
+
+TEST(c5_s1_rc_subscribe_self_close_and_concurrent_external_close) {
+    // [S1-C2] `RouteSet::close()` from inside an RC subscription callback never deadlocks, while
+    // a concurrent external `RouteSet::close()` waits until the callback returns.
+    S1MockRc rc;
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    auto routes = std::make_shared<RouteSet>(RouteSet::from_raw(&rc.binding, set, &svc, &svc));
+
+    std::atomic<bool> in_cb{false};
+    std::atomic<bool> release_cb{false};
+    std::atomic<bool> self_close_returned{false};
+    std::atomic<bool> ext_close_returned{false};
+
+    auto sub = routes->subscribe_rc_raw("ev", [&](std::vector<std::uint8_t>) {
+        in_cb.store(true);
+        routes->close();  // self-close from inside RC event handler: must not deadlock
+        self_close_returned.store(true);
+        while (!release_cb.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return detail::EventDecoded::yes;
+    });
+    CHECK(sub.has_value());
+
+    const std::uint8_t kEv[1] = {0xa0};
+    rc.fire_event(0, kEv);
+    CHECK(eventually([&] { return in_cb.load(); }));
+    CHECK(eventually([&] { return self_close_returned.load(); }));
+
+    // External thread calls `routes->close()` while `on_event` is still blocked.
+    std::thread ext([&] {
+        routes->close();
+        ext_close_returned.store(true);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(!ext_close_returned.load());  // must wait for active handler
+    release_cb.store(true);
+    ext.join();
+    CHECK(ext_close_returned.load());
+
+    sub.value() = Subscription{};
+    routes.reset();
+    set->sweep_all();
+    svc.close();
+    set->sweep_all();
+}
+
+TEST(c5_s1_rc_sub_hub_from_raw_self_drain_and_token_safety) {
+    // [S1-C3] Dropping `RouteSet::from_raw` while `sub_end_trampoline` holds the last `shared_ptr<RcSubHub>`
+    // triggers `~RcSubHub()` on the trampoline thread itself and must self-drain without deadlocking.
+    S1MockRc rc;
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    auto routes = std::make_unique<RouteSet>(RouteSet::from_raw(&rc.binding, set, &svc, &svc));
+
+    auto sub = routes->subscribe_rc_raw("ev", [](std::vector<std::uint8_t>) { return detail::EventDecoded::yes; });
+    CHECK(sub.has_value());
+    const logos_subscription_id_t sid = sub->id();
+
+    // Concurrent fire_sub_end + RouteSet destruction across multiple iterations to stress self-drain under TSan.
+    std::thread t([&] { rc.fire_sub_end(sid, LOGOS_ERR_NOT_AUTHORISED); });
+    routes.reset();
+    t.join();
+    sub.value() = Subscription{};
+    set->sweep_all();
+    svc.close();
+    set->sweep_all();
+}
+
+TEST(c5_s1_open_renew_close_route_async_off_module_thread) {
+    // [S1-C1] In confined mode: blocking `open_route` is refused on ModuleThread, while
+    // `prepare_open_route`, `open_route_async`, `prepare_renew_route`/`renew_route_async`, and
+    // `prepare_close_route`/`close_route_async` work and NEVER run `materialize_route` on ModuleThread.
+    S1MockRc rc;
+    std::atomic<bool> materialized_on_module_thread{false};
+    rc.on_materialize = [&](const char*) {
+        if (logos::sdk::is_on_module_thread()) materialized_on_module_thread.store(true);
+    };
+
+    logos_module_init_input_t init{};
+    init.runtime_control = &rc.binding;
+    auto core = std::make_shared<detail::InstanceCore>(init, /*is_confined=*/true);
+    CHECK(core->start_confined());
+    Services sv(core.get());
+    RouteSet routes = RouteSet::create(sv);
+
+    RouteRequest req;
+    req.schema_cbor.assign(kAnySchema, kAnySchema + sizeof(kAnySchema));
+    req.cardinality = RouteCardinality::AllRuntimeVisible;
+
+    // 1. Blocking `open_route` is refused on ModuleThread.
+    std::atomic<int> sync_err{0};
+    core->module_thread->call_sync([&] {
+        auto r = routes.open_route(req);
+        if (!r) sync_err.store(static_cast<int>(r.error().code));
+    });
+    CHECK_EQ(sync_err.load(), static_cast<int>(ErrorCode::NotReady));
+
+    // 2. `prepare_open_route` materializes two routes off ModuleThread, delivers on ModuleThread.
+    std::atomic<int> prep_count{0};
+    std::atomic<bool> prep_cb_on_mod{false};
+    std::optional<PreparedCall> prep;
+    core->module_thread->call_sync([&] {
+        auto p = routes.prepare_open_route(req, std::nullopt, [&](Result<OpenedRoutes> res) {
+            prep_cb_on_mod.store(logos::sdk::is_on_module_thread());
+            if (res) prep_count.store(static_cast<int>(res->routes.size()));
+        });
+        CHECK(p.has_value());
+        if (p) {
+            CHECK(p->submit().has_value());
+            prep.emplace(std::move(*p));
+        }
+    });
+    auto est_bytes = S1MockRc::encode_establish_ok({"r1", "r2"});
+    std::thread([&] { rc.call_back()->fire_complete(LOGOS_OK, est_bytes); }).join();
+    CHECK(eventually([&] { return prep_count.load() == 2; }));
+    CHECK(prep_cb_on_mod.load());
+    CHECK(!materialized_on_module_thread.load());
+    prep->release();
+    prep.reset();
+
+    // 3. `open_route_async`, `renew_route_async`, `close_route_async` coroutines on ModuleThread.
+    std::atomic<int> coro_done{0};
+    std::atomic<bool> renew_ok{false};
+    std::atomic<bool> close_ok{false};
+    auto coro = [&]() -> Task<void> {
+        auto opened = co_await routes.open_route_async(req);
+        if (opened && opened->routes.size() == 2) {
+            auto renewed = co_await routes.renew_route_async("r1");
+            if (renewed && renewed->route_id == "r1") renew_ok.store(true);
+            auto closed = co_await routes.close_route_async("r1");
+            if (closed && *closed == RouteState::Closed) close_ok.store(true);
+        }
+        coro_done.store(1);
+    };
+    CHECK(spawn_root(coro(), core->task_tracker, *core->module_thread));
+    CHECK(eventually([&] { return rc.call_count() >= 2u; }));
+    std::thread([&] { rc.call_at(1)->fire_complete(LOGOS_OK, est_bytes); }).join();
+    CHECK(eventually([&] { return rc.call_count() >= 3u; }));
+    auto ren_bytes = S1MockRc::encode_renew_ok("r1");
+    std::thread([&] { rc.call_at(2)->fire_complete(LOGOS_OK, ren_bytes); }).join();
+    CHECK(eventually([&] { return rc.call_count() >= 4u; }));
+    auto cls_bytes = S1MockRc::encode_close_ok("closed");
+    std::thread([&] { rc.call_at(3)->fire_complete(LOGOS_OK, cls_bytes); }).join();
+    CHECK(eventually([&] { return coro_done.load() == 1; }));
+    CHECK(renew_ok.load());
+    CHECK(close_ok.load());
+    CHECK(!materialized_on_module_thread.load());
+
+    // 4. `RouteSet::close()` mid-materialization (between route 1 and route 2) releases route 1
+    //    and skips route 2.
+    std::atomic<bool> mid_close_done{false};
+    std::atomic<int> mat_before_mid{rc.materialize_calls.load()};
+    rc.on_materialize = [&](const char*) {
+        if (rc.materialize_calls.load() == mat_before_mid.load() + 1) {
+            routes.close();
+            mid_close_done.store(true);
+        }
+    };
+    std::atomic<int> mid_cb_err{0};
+    auto p_mid = routes.prepare_open_route(req, std::nullopt, [&](Result<OpenedRoutes> res) {
+        if (!res) mid_cb_err.store(static_cast<int>(res.error().code));
+    });
+    CHECK(p_mid.has_value());
+    CHECK(p_mid->submit().has_value());
+    std::thread([&] { rc.call_back()->fire_complete(LOGOS_OK, est_bytes); }).join();
+    CHECK(eventually([&] { return mid_close_done.load(); }));
+    CHECK_EQ(rc.materialize_calls.load(), mat_before_mid.load() + 1);  // route 2 skipped
+    p_mid->release();
+
+    routes.close();
+    core->release_set->sweep_all();
+    core->publisher->drain_and_close();
+    core->module_thread->close();
+    core->service_thread.close();
+    core->end_bindings();
+    core->release_set->sweep_all();
+    core->close_rc_sub_hub();
+    core->task_tracker.destroy_all();
+    CHECK_EQ(rc.total_route_releases(), static_cast<int>(rc.route_count()));
+}
+
+TEST(c5_s1_unawaited_open_route_async_releases_materialized_routes) {
+    // [S1-C1] Dropping an `AsyncCall<OpenedRoutes>` without `co_await` after `establish_route`
+    // completed releases every materialized route immediately while keeping `RouteSet` open.
+    S1MockRc rc;
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    RouteSet routes = RouteSet::from_raw(&rc.binding, set, &svc, &svc);
+
+    RouteRequest req;
+    req.schema_cbor.assign(kAnySchema, kAnySchema + sizeof(kAnySchema));
+    req.cardinality = RouteCardinality::AllRuntimeVisible;
+
+    auto est_bytes = S1MockRc::encode_establish_ok({"u1", "u2"});
+    {
+        auto call = routes.open_route_async(req);
+        CHECK_EQ(rc.call_count(), 1u);
+        std::thread([&] { rc.call_at(0)->fire_complete(LOGOS_OK, est_bytes); }).join();
+        CHECK_EQ(rc.materialize_calls.load(), 2);
+        CHECK_EQ(rc.total_route_releases(), 0);
+        // `call` drops here un-awaited: `~UnconsumedRoutes()` must release both materialized routes!
+    }
+    CHECK_EQ(rc.total_route_releases(), 2);
+
+    routes.close();
+    set->sweep_all();
+    svc.close();
+    set->sweep_all();
+}
+
+TEST(c5_s1_sensitive_rc_calls_and_events_wiped) {
+    // [S1-C4] `call_rc_typed`, `prepare_rc_typed`, `call_rc_async_typed`, and `subscribe_rc<Ev>`
+    // with `sensitive = true` wipe secret bytes on completion/delivery/abandonment.
+    S1MockRc rc;
+    LazyServiceThread svc;
+    auto set = std::make_shared<ReleaseSet>();
+    RouteSet routes = RouteSet::from_raw(&rc.binding, set, &svc, &svc);
+
+    const Detail req = secret_detail();
+    auto encoded = ::logos::sdk::encode(req, /*sensitive=*/false);
+    CHECK(encoded.has_value());
+    rc.blocking_resp = *encoded;
+
+    secret_scan::start();
+    {
+        // 1. Sync `call_rc_typed` with sensitive_req & sensitive_resp.
+        auto res = routes.call_rc_typed<Detail, Detail>("m", req, /*sensitive_req=*/true, /*sensitive_resp=*/true);
+        CHECK(res.has_value() && *res == req);
+        wipe_typed(res);  // caller's own owned copy
+
+        // 2. `prepare_rc_typed` with sensitive_req & sensitive_resp.
+        std::atomic<bool> got_prep{false};
+        auto prep = routes.prepare_rc_typed<Detail, Detail>(
+            "m", req, std::nullopt,
+            [&](const Result<Detail>& r) {
+                if (r && *r == req) got_prep.store(true);
+            },
+            /*sensitive_req=*/true, /*sensitive_resp=*/true);
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        std::thread([&] { rc.calls.calls.back()->fire_complete(LOGOS_OK, *encoded); }).join();
+        CHECK(eventually([&] { return got_prep.load(); }));
+        prep->release();
+
+        // 3. Un-awaited `call_rc_async_typed` with sensitive_resp=true wipes on abandonment.
+        {
+            auto ac = routes.call_rc_async_typed<Detail, Detail>("m", req, std::nullopt, /*sensitive_req=*/true,
+                                                                 /*sensitive_resp=*/true);
+            std::thread([&] { rc.calls.calls.back()->fire_complete(LOGOS_OK, *encoded); }).join();
+        }
+
+        // 4. `subscribe_rc<Ev>` with sensitive=true wipes decoded event struct after callback returns.
+        std::atomic<bool> got_ev{false};
+        auto sub = routes.subscribe_rc<Detail>(
+            "ev",
+            [&](const Detail& d) {
+                if (d == req) got_ev.store(true);
+            },
+            {}, /*sensitive=*/true);
+        CHECK(sub.has_value());
+        rc.fire_event(0, *encoded);
+        CHECK(eventually([&] { return got_ev.load(); }));
+        CHECK(sub->unsubscribe().has_value());
+    }
+    routes.close();
+    set->sweep_all();
+    svc.close();
+    set->sweep_all();
+    CHECK_EQ(secret_scan::stop(), 0);
+}
+
 }  // namespace

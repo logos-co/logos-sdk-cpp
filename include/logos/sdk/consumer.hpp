@@ -337,11 +337,24 @@ inline Result<Resp> decode_checked_response(std::span<const std::uint8_t> bytes,
 }
 
 template <class Ev>
-inline Result<Ev> decode_checked_event(std::span<const std::uint8_t> bytes) {
-    auto dec = ::logos::sdk::decode<Ev>(bytes);
+inline Result<Ev> decode_checked_event(std::span<const std::uint8_t> bytes, bool sensitive = false) {
+    auto dec = ::logos::sdk::decode<Ev>(bytes, sensitive);
+    const WipeAtEnd wipe_dec(dec, sensitive);
     if (!dec) return unexpected(module_error("event payload does not match its schema"));
     return std::move(*dec);
 }
+
+// [S1-C5] Wire event names of `logos.runtime_control` (matching `gen/logos_runtime_control.hpp`).
+namespace rc_event {
+inline constexpr std::string_view kConfigurationStateChanged =
+    "logos.runtime_control.configuration_state_changed_event";
+inline constexpr std::string_view kExecutionStateChanged = "logos.runtime_control.execution_state_changed_event";
+inline constexpr std::string_view kInventoryChanged = "logos.runtime_control.inventory_changed_event";
+inline constexpr std::string_view kModuleStateChanged = "logos.runtime_control.module_state_changed_event";
+inline constexpr std::string_view kPermissionSettingsChanged =
+    "logos.runtime_control.permission_settings_changed_event";
+inline constexpr std::string_view kRouteStateChanged = "logos.runtime_control.route_state_changed_event";
+}  // namespace rc_event
 
 namespace detail {
 // One fixed line: the event's name, never its payload.
@@ -541,6 +554,10 @@ struct ConsumerCallBox {
     std::uint64_t route_id = 0;  // none for a Runtime Control call
     std::shared_ptr<OpenCalls> open;
     CompletionCallback on_done;
+    // [S1-C1] Optional pre-post completion hook executed on the Runtime completion worker before
+    // any `ModuleCallbacks::post` or `CompletionCell::complete` (used for off-thread route
+    // materialization so confined module threads and resume executors never block).
+    CompletionCallback on_worker;
     InstanceCore* core = nullptr;
     bool sensitive = false;
     std::atomic<bool> completed{false};
@@ -593,7 +610,22 @@ struct ConsumerCallBox {
         guard_owner.clear();
 
         RawCallOutcome out(std::move(outcome), box->sensitive);
+        CompletionCallback worker = std::move(box->on_worker);
         CompletionCallback cb = std::move(box->on_done);
+        if (worker) {
+            if (instance_failed(box->core)) {
+                if (cb && cb.answers_waiter()) {
+                    out = RawCallOutcome(
+                        unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))), false);
+                    run(box->core, cb, out);
+                }
+                return;
+            }
+            if (!catch_all([&] { worker(std::move(out.result)); })) {
+                if (box->core != nullptr) box->core->mark_failed_and_report("async_completion", /*deferred=*/true);
+            }
+            return;
+        }
         if (!cb) return;
         // The answer to a coroutine runs none of the module's code, only posts the resume. It must not wait on the
         // module thread, where the release of the call would drop it.
@@ -699,6 +731,24 @@ private:
     std::shared_ptr<PreparedCallEntry> entry_;
 };
 
+namespace detail {
+inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint8_t> raw);
+inline Result<RouteState> parse_close_response(std::span<const std::uint8_t> raw);
+
+template <class Resp>
+inline Result<Resp> decode_async_response(std::span<const std::uint8_t> bytes, bool sensitive) {
+    if constexpr (std::is_same_v<Resp, RouteRecordSummary>) {
+        (void)sensitive;
+        return parse_renew_response(bytes);
+    } else if constexpr (std::is_same_v<Resp, RouteState>) {
+        (void)sensitive;
+        return parse_close_response(bytes);
+    } else {
+        return decode_checked_response<Resp>(bytes, sensitive);
+    }
+}
+}  // namespace detail
+
 // Move-only C++20 coroutine awaitable for an in-flight typed consumer call (Fable C1; §3.5 Cases 1-4).
 // Always resumes awaiting coroutines via posted resume (`CompletionCell`) on the module thread
 // (confined mode) or lazy service thread (shared mode) — NEVER inline in the completion callback.
@@ -785,7 +835,7 @@ public:
             inner.reset();
             self->cell_.reset();
             if (!raw.result) return unexpected(std::move(raw.result).error());
-            return decode_checked_response<Resp>(*raw.result, raw.sensitive);
+            return detail::decode_async_response<Resp>(*raw.result, raw.sensitive);
         }
     };
 
@@ -905,11 +955,123 @@ class RouteSet;
 namespace detail {
 
 struct RouteShared;
+struct RcSubHub;
+
+// [S1-C2, S1-C3] Process-local monotonic token -> `std::weak_ptr<T>` registry for C binding
+// callbacks (`observe_subscription_end` and Runtime Control `subscribe` event handlers) whose
+// `user_data` lifetime outlives or can race object teardown. Supports self-drain when `unregister`
+// runs on the trampoline thread itself (e.g., `~RcSubHub` triggered when a `from_raw` `RouteSet`
+// drops on another thread while the trampoline held the last `shared_ptr`).
+template <class T>
+class TokenRegistry {
+public:
+    static TokenRegistry& instance() noexcept {
+        // Intentionally leaked process-lifetime registry so late C callbacks during shutdown never
+        // observe a destroyed mutex or map.
+        static TokenRegistry* const reg = new TokenRegistry();
+        return *reg;
+    }
+
+    std::uintptr_t register_object(const std::shared_ptr<T>& obj) {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::uintptr_t tok = next_++;
+        if (tok == 0) tok = next_++;
+        slots_.emplace(tok, Slot{obj, 0u, false});
+        return tok;
+    }
+
+    class Scope {
+    public:
+        Scope() noexcept = default;
+        Scope(TokenRegistry* reg, std::uintptr_t tok, std::shared_ptr<T> obj) noexcept
+            : reg_(reg), tok_(tok), obj_(std::move(obj)), prev_tok_(current_token_) {
+            current_token_ = tok_;
+        }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+        ~Scope() {
+            if (reg_ == nullptr) return;
+            // Drop the `shared_ptr` BEFORE decrementing `active`, while `current_token_ == tok_`,
+            // so if this scope held the last reference and `~T()` calls `unregister(tok_)`,
+            // `unregister` detects the self-drain and does not deadlock waiting for `active == 0`.
+            obj_.reset();
+            current_token_ = prev_tok_;
+            reg_->leave(tok_);
+        }
+        T* get() const noexcept { return obj_.get(); }
+        const std::shared_ptr<T>& shared() const noexcept { return obj_; }
+        explicit operator bool() const noexcept { return obj_ != nullptr; }
+
+    private:
+        TokenRegistry* reg_ = nullptr;
+        std::uintptr_t tok_ = 0;
+        std::shared_ptr<T> obj_;
+        std::uintptr_t prev_tok_ = 0;
+    };
+
+    Scope enter(std::uintptr_t tok) noexcept {
+        if (tok == 0) return {};
+        std::shared_ptr<T> obj;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            auto it = slots_.find(tok);
+            if (it == slots_.end() || it->second.erased) return {};
+            obj = it->second.weak.lock();
+            if (!obj) return {};
+            ++it->second.active;
+        }
+        return Scope(this, tok, std::move(obj));
+    }
+
+    void unregister(std::uintptr_t tok) noexcept {
+        if (tok == 0) return;
+        std::unique_lock<std::mutex> lock(mu_);
+        auto it = slots_.find(tok);
+        if (it == slots_.end()) return;
+        it->second.erased = true;
+        if (it->second.active == 0) {
+            slots_.erase(it);
+            return;
+        }
+        if (current_token_ == tok) return;  // self-drain: `leave()` erases when `active` hits 0
+        cv_.wait(lock, [&] {
+            auto cur = slots_.find(tok);
+            return cur == slots_.end() || cur->second.active == 0;
+        });
+        slots_.erase(tok);
+    }
+
+private:
+    struct Slot {
+        std::weak_ptr<T> weak;
+        std::size_t active = 0;
+        bool erased = false;
+    };
+
+    void leave(std::uintptr_t tok) noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = slots_.find(tok);
+        if (it == slots_.end()) return;
+        if (it->second.active > 0) --it->second.active;
+        if (it->second.active == 0 && it->second.erased) {
+            slots_.erase(it);
+            cv_.notify_all();
+        }
+    }
+
+    static inline thread_local std::uintptr_t current_token_ = 0;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::uintptr_t next_ = 1;
+    std::unordered_map<std::uintptr_t, Slot> slots_;
+};
 
 // Shared state for one bounded event subscription (G339).
 struct SubShared : std::enable_shared_from_this<SubShared> {
     std::uint64_t route_id = 0;
     std::weak_ptr<RouteShared> route_weak;
+    std::weak_ptr<RcSubHub> rc_hub_weak;  // set for Runtime Control subscriptions instead of `route_weak`
+    std::atomic<std::uintptr_t> rc_event_token{0};  // [S1-C2] token passed to `rc->vtable->subscribe`
     std::shared_ptr<ReleaseSet> release_set;
     std::uint64_t release_entry_id = 0;
     Executor* handoff_exec = nullptr;
@@ -939,6 +1101,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::thread::id worker_tid;
     bool worker_joined = false;
     bool loop_over = false;
+    std::atomic<bool> worker_finished{false};
     std::uint64_t join_entry_id = 0;             // the worker has ended its own subscription and is joined later
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
 
@@ -1052,6 +1215,49 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         std::vector<std::uint8_t> bytes;
         if (!catch_all([&] { bytes.assign(cbor_data, cbor_data + cbor_data_len); })) return sub->overflow();
         sub->push_event(std::move(bytes));
+    }
+
+    // [S1-C2] Token-indirected trampoline for Runtime Control subscriptions so a destroyed `SubShared`
+    // after a failed `unsubscribe` or binding race never UAFs.
+    static void rc_event_trampoline(const char*, const std::uint8_t* cbor_data, std::size_t cbor_data_len,
+                                    void* user_data) noexcept {
+        const auto tok = reinterpret_cast<std::uintptr_t>(user_data);
+        auto scope = TokenRegistry<SubShared>::instance().enter(tok);
+        if (!scope) return;
+        SubShared* sub = scope.get();
+        if (cbor_data == nullptr || cbor_data_len == 0) return sub->overflow();
+        std::vector<std::uint8_t> bytes;
+        if (!catch_all([&] { bytes.assign(cbor_data, cbor_data + cbor_data_len); })) return sub->overflow();
+        sub->push_event(std::move(bytes));
+    }
+
+    ~SubShared() { unregister_rc_token(); }
+
+    void unregister_rc_token() noexcept {
+        const std::uintptr_t tok = rc_event_token.exchange(0u, std::memory_order_acq_rel);
+        if (tok != 0) TokenRegistry<SubShared>::instance().unregister(tok);
+    }
+
+    bool worker_done() const noexcept {
+        if (callbacks) return true;
+        return worker_finished.load(std::memory_order_acquire);
+    }
+
+    void clear_callbacks_if_stopped() noexcept {
+        bool safe = false;
+        if (callbacks) {
+            safe = true;
+        } else {
+            std::lock_guard<std::mutex> lock(worker_mu);
+            safe = worker_joined || loop_over;
+        }
+        if (!safe) return;
+        EventCallback drop_ev = std::move(on_event);
+        EndCallback drop_end;
+        {
+            std::lock_guard<std::mutex> lock(end_mu);
+            drop_end = std::move(on_end);
+        }
     }
 };
 
@@ -1194,7 +1400,9 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
         const OnHandleGuard on_runtime_thread(self->route_id);  // to the end of what the callback held
-        const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
+        const ErrorCode ec = (is_allocated(static_cast<int>(reason)) && reason != LOGOS_OK)
+                                 ? from_c(reason)
+                                 : ErrorCode::Module;
         EndCallback cb;
         {
             std::lock_guard<std::mutex> lock(self->end_mu);
@@ -1233,7 +1441,9 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         auto* self = static_cast<RouteShared*>(user_data);
         if (self == nullptr) return;
         const OnHandleGuard on_runtime_thread(self->route_id);  // as above
-        const ErrorCode ec = is_allocated(static_cast<int>(reason)) ? from_c(reason) : ErrorCode::Module;
+        const ErrorCode ec = (is_allocated(static_cast<int>(reason)) && reason != LOGOS_OK)
+                                 ? from_c(reason)
+                                 : ErrorCode::Module;
         std::shared_ptr<SubShared> sub;
         {
             std::lock_guard<std::mutex> lock(self->subs_mu);
@@ -1276,12 +1486,163 @@ struct RouteReleaseEntry final : ReleaseEntry {
     }
 };
 
+// [S1-C2, S1-C3] Shared per-Runtime-Control-binding subscription hub (INTERFACE l.1474-1484).
+// Installs at most one `observe_subscription_end` registration per Runtime Control binding,
+// serializes `subscribe`/`unsubscribe` under `op_mu` (lock order `op_mu -> subs_mu`; `subs_mu` is
+// a leaf lock never held across vtable calls), and uses token-table indirection so late C callbacks
+// never UAF.
+struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
+    const logos_runtime_control_binding_t* rc = nullptr;
+    Executor* handoff_exec = nullptr;
+    InstanceCore* core = nullptr;
+
+    std::mutex op_mu;
+    bool observer_installed = false;
+    bool closed = false;
+    std::uintptr_t hub_token = 0;
+
+    std::mutex subs_mu;
+    bool subscribing_in_flight = false;
+    std::unordered_map<logos_subscription_id_t, std::shared_ptr<SubShared>> subs_by_id;
+    std::unordered_map<logos_subscription_id_t, ErrorCode> pending_sub_ends;
+    // [S1-C2] Subscriptions whose `rc->vtable->unsubscribe` failed (`INTERFACE l.1428`) are retried
+    // in `close()` during `_MODULE_destroy` Step 4 (`INTERFACE l.1960`).
+    std::vector<std::shared_ptr<SubShared>> retry_unsubs;
+
+    RcSubHub(const logos_runtime_control_binding_t* binding, Executor* handoff, InstanceCore* c) noexcept
+        : rc(binding), handoff_exec(handoff), core(c) {}
+
+    ~RcSubHub() override { close(); }
+
+    Executor* effective_handoff_exec() const noexcept {
+        if (core != nullptr) return &core->service_thread;
+        return handoff_exec;
+    }
+
+    // Must be called under `op_mu`.
+    Result<void> ensure_observer_locked() {
+        if (observer_installed) return {};
+        if (rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        if (auto chk = abi_check::check_runtime_control(rc); !chk) return unexpected(std::move(chk).error());
+        const std::uintptr_t tok = TokenRegistry<RcSubHub>::instance().register_object(shared_from_this());
+        const logos_result_t r = rc->vtable->observe_subscription_end(
+            rc, &RcSubHub::sub_end_trampoline, reinterpret_cast<void*>(tok));
+        auto st = abi_check::read_status(r);
+        if (!st) {
+            TokenRegistry<RcSubHub>::instance().unregister(tok);
+            return unexpected(std::move(st).error());
+        }
+        hub_token = tok;
+        observer_installed = true;
+        return {};
+    }
+
+    Result<void> unsubscribe(SubShared& sub, bool& asked) noexcept {
+        std::lock_guard<std::mutex> op_lock(op_mu);
+        asked = sub.subscribed.load(std::memory_order_acquire) && !sub.unsubscribed.load(std::memory_order_acquire) &&
+                !closed && rc != nullptr && rc->vtable != nullptr;
+        if (!asked) return {};
+        const InstanceCore::BindingUse use(core);
+        if (!use) {
+            asked = false;
+            return unexpected(use.refusal());
+        }
+        logos_result_t r{LOGOS_OK, nullptr, nullptr, 0};
+        catch_all([&] { r = rc->vtable->unsubscribe(rc, sub.id()); });
+        auto status = abi_check::read_status(r);
+        if (status) {
+            sub.unsubscribed.store(true, std::memory_order_release);
+            std::lock_guard<std::mutex> lock(subs_mu);
+            subs_by_id.erase(sub.id());
+        }
+        return status;
+    }
+
+    void remember_failed_unsubscribe(const std::shared_ptr<SubShared>& sub) noexcept {
+        if (!sub || !sub->subscribed.load(std::memory_order_acquire) ||
+            sub->unsubscribed.load(std::memory_order_acquire)) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(subs_mu);
+        subs_by_id.erase(sub->id());
+        catch_all([&] {
+            for (const auto& existing : retry_unsubs) {
+                if (existing == sub) return;
+            }
+            retry_unsubs.push_back(sub);
+        });
+    }
+
+    void close() noexcept override {
+        std::uintptr_t tok = 0;
+        std::vector<std::shared_ptr<SubShared>> retries;
+        {
+            std::lock_guard<std::mutex> op_lock(op_mu);
+            if (closed) return;
+            closed = true;
+            tok = std::exchange(hub_token, 0u);
+            {
+                std::lock_guard<std::mutex> slock(subs_mu);
+                retries.swap(retry_unsubs);
+                subs_by_id.clear();
+                pending_sub_ends.clear();
+            }
+            // Retry any subscriptions whose earlier `rc->vtable->unsubscribe` failed (`INTERFACE l.1960`).
+            if (rc != nullptr && rc->vtable != nullptr && rc->vtable->unsubscribe != nullptr) {
+                for (auto& sub : retries) {
+                    if (sub && sub->subscribed.load(std::memory_order_acquire) &&
+                        !sub->unsubscribed.load(std::memory_order_acquire)) {
+                        catch_all([&] { (void)rc->vtable->unsubscribe(rc, sub->id()); });
+                        sub->unsubscribed.store(true, std::memory_order_release);
+                    }
+                }
+            }
+        }
+        for (auto& sub : retries) {
+            if (sub) sub->unregister_rc_token();
+        }
+        // Unregister outside `op_mu`; self-drain safe if called from inside `sub_end_trampoline`.
+        if (tok != 0) TokenRegistry<RcSubHub>::instance().unregister(tok);
+    }
+
+    static void sub_end_trampoline(logos_subscription_id_t sub_id, logos_error_code_t reason,
+                                   void* user_data) noexcept {
+        const GuardedScope guarded;
+        const auto tok = reinterpret_cast<std::uintptr_t>(user_data);
+        auto scope = TokenRegistry<RcSubHub>::instance().enter(tok);
+        if (!scope) return;
+        RcSubHub* self = scope.get();
+        // [SPEC INTERFACE l.1478] Nonzero reason required; map `LOGOS_OK` or unknown to `Module`.
+        const ErrorCode ec = (is_allocated(static_cast<int>(reason)) && reason != LOGOS_OK)
+                                 ? from_c(reason)
+                                 : ErrorCode::Module;
+        std::shared_ptr<SubShared> sub;
+        {
+            std::lock_guard<std::mutex> lock(self->subs_mu);
+            auto it = self->subs_by_id.find(sub_id);
+            if (it != self->subs_by_id.end()) {
+                sub = it->second;
+                sub->ended_at_binding_now();
+                self->subs_by_id.erase(it);
+            } else if (self->subscribing_in_flight) {
+                // [S1-C3] Buffer only while `rc->vtable->subscribe` is actively in flight under `op_mu`,
+                // so a late report for an already-unsubscribed ID never poisons a reused ID.
+                catch_all([&] { self->pending_sub_ends.emplace(sub_id, ec); });
+            }
+        }
+        if (sub) sub->signal_runtime_end(ec);
+    }
+};
+
 // The binding's answer. Nothing else is changed, and after an OK the next one gets that without asking.
 inline Result<void> SubShared::unsubscribe() noexcept {
     if (!subscribed.load(std::memory_order_acquire) || unsubscribed.load(std::memory_order_acquire)) return {};
-    const auto r = route_weak.lock();
     bool asked = false;
-    return r ? r->unsubscribe(*this, asked) : Result<void>{};
+    if (const auto r = route_weak.lock()) return r->unsubscribe(*this, asked);
+    if (const auto h = rc_hub_weak.lock()) return h->unsubscribe(*this, asked);
+    return {};
 }
 
 // [SPEC INTERFACE l.1416-1419, l.1434] No handler begins any more and the one that runs has returned, also for whoever
@@ -1324,13 +1685,21 @@ inline void SubShared::stop(bool second_waits) noexcept {
     taken.join();
     lock.lock();
     worker_joined = true;
+    worker_finished.store(true, std::memory_order_release);
     worker_cv.notify_all();
 }
 
 // [SPEC INTERFACE l.1961] A release: it ends the subscription whatever the binding answers.
 inline void SubShared::unsubscribe_and_stop(bool second_waits) noexcept {
-    (void)unsubscribe();
+    const auto res = unsubscribe();
     stop(second_waits);
+    if (const auto h = rc_hub_weak.lock()) {
+        unregister_rc_token();
+        if (!res && subscribed.load(std::memory_order_acquire) && !unsubscribed.load(std::memory_order_acquire)) {
+            clear_callbacks_if_stopped();
+            h->remember_failed_unsubscribe(shared_from_this());
+        }
+    }
 }
 
 // A worker whose subscription ended itself, or that a thread that does not wait left: joined on the service thread
@@ -1378,6 +1747,7 @@ inline void SubShared::delivery_loop() noexcept {
         std::lock_guard<std::mutex> lock(worker_mu);
         join_id = join_entry_id;
         loop_over = true;
+        worker_finished.store(true, std::memory_order_release);
         worker_cv.notify_all();
     }
     if (join_id == 0 || handoff_exec == nullptr) return;
@@ -1390,10 +1760,15 @@ inline void SubShared::delivery_loop() noexcept {
 // identifier yet, and for an unsubscription in progress. (A429-SC-06) When the binding ended it, nobody asks the
 // binding, and `on_end` still says so, once: before, the binding's OK did that.
 inline void SubShared::end_by_sdk() noexcept {
-    const auto r = route_weak.lock();
-    if (!r || end_fired.load(std::memory_order_acquire)) return;
+    if (end_fired.load(std::memory_order_acquire)) return;
     bool asked = false;
-    (void)r->unsubscribe(*this, asked);
+    if (const auto r = route_weak.lock()) {
+        (void)r->unsubscribe(*this, asked);
+    } else if (const auto h = rc_hub_weak.lock()) {
+        (void)h->unsubscribe(*this, asked);
+    } else {
+        return;
+    }
     if (asked || ended_at_binding.load(std::memory_order_acquire)) fire_end_once(ErrorCode::Module);
 }
 
@@ -1646,6 +2021,22 @@ inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint
     return rec;
 }
 
+inline Result<RouteState> parse_close_response(std::span<const std::uint8_t> raw) {
+    auto decoded = decode_payload(raw);
+    if (!decoded || !decoded->is(cbor::Kind::Map)) {
+        if (decoded) decoded->wipe_tree();
+        return unexpected(module_error("close_route response is not a valid CBOR map"));
+    }
+    const cbor::Value* sv = decoded->find("state");
+    if (sv == nullptr) {
+        decoded->wipe_tree();
+        return unexpected(module_error("close_route response missing state"));
+    }
+    auto st = parse_route_state(*sv);
+    decoded->wipe_tree();
+    return st;
+}
+
 }  // namespace detail
 
 namespace detail {
@@ -1798,12 +2189,17 @@ private:
 
     static bool hand_off(detail::SubShared& s) noexcept {
         if (!s.release_set || s.release_entry_id == 0) return false;
-        auto route = s.route_weak.lock();
-        Executor* ex = route ? route->effective_handoff_exec() : nullptr;
-        // Refused (teardown): the entry stays in the release set for destroy step 4.
-        if (ex != nullptr) {
-            (void)ex->post(Closure([set = s.release_set, eid = s.release_entry_id] { set->release_one(eid); }));
+        Executor* ex = nullptr;
+        if (auto route = s.route_weak.lock()) {
+            ex = route->effective_handoff_exec();
+        } else if (auto hub = s.rc_hub_weak.lock()) {
+            ex = hub->effective_handoff_exec();
+        } else {
+            ex = s.handoff_exec;
         }
+        if (ex == nullptr) return false;
+        // Refused (teardown): the entry stays in the release set for destroy step 4.
+        (void)ex->post(Closure([set = s.release_set, eid = s.release_entry_id] { set->release_one(eid); }));
         return true;
     }
 
@@ -1939,12 +2335,13 @@ public:
         shared_->release_set->release_and_wait(eid);
     }
 
-    // Blocking raw call on this route (refused on confined module threads and inside own handler).
+    // Blocking raw call on this route (refused on confined/non-blocking threads and inside own handler).
     Result<std::vector<std::uint8_t>> call_raw(std::string_view method, std::span<const std::uint8_t> params_cbor,
                                                bool sensitive_resp = false) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "route is empty"));
-        if (is_on_module_thread()) {
-            return unexpected(Failure(ErrorCode::NotReady, "blocking call is forbidden on a confined module thread"));
+        if (is_non_blocking_thread()) {
+            return unexpected(
+                Failure(ErrorCode::NotReady, "blocking call is forbidden on a confined or non-blocking thread"));
         }
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot call route from inside its own handler"));
@@ -2184,12 +2581,13 @@ public:
         EventCallback raw_cb([fn = std::move(fn), name = std::string(event_name),
                               sensitive](std::vector<std::uint8_t> bytes) mutable {
             Result<Ev> ev = unexpected(Failure(ErrorCode::Module));
-            catch_all([&] { ev = decode_checked_event<Ev>(bytes); });  // no memory for it is no exception of `fn`
+            catch_all([&] { ev = decode_checked_event<Ev>(bytes, sensitive); });  // no memory for it is no exception of `fn`
             if (sensitive) wipe(bytes);
             if (!ev) {
                 detail::note_undecodable_event(name);
                 return detail::EventDecoded::no;
             }
+            const WipeAtEnd wipe_ev(*ev, sensitive);
             fn(*ev);
             return detail::EventDecoded::yes;
         });
@@ -2208,6 +2606,159 @@ struct OpenedRoute {
 struct OpenedRoutes {
     std::vector<OpenedRoute> routes;
     bool partial = false;
+};
+
+namespace detail {
+
+struct RouteForgetter {
+    virtual ~RouteForgetter() = default;
+    virtual void forget_route(std::uint64_t route_id) noexcept = 0;
+};
+
+// [S1-C1] Move-only RAII guard for materialized `OpenedRoutes` in transit inside a `CompletionCell`
+// or `ModuleCallbacks::post` closure. Disarmed on delivery to `await_resume()` / user `on_done`;
+// if destroyed unconsumed (un-awaited `open_route_async` or closed `ModuleThread`, G440), releases
+// every materialized `Route` and forgets it from `RouteSet` immediately.
+struct UnconsumedRoutes {
+    Result<OpenedRoutes> result = unexpected(Failure(ErrorCode::Cancelled, "async call released without a completion"));
+    std::weak_ptr<RouteForgetter> owner;
+    bool armed = true;
+
+    UnconsumedRoutes() noexcept = default;
+    UnconsumedRoutes(Result<OpenedRoutes> res, std::weak_ptr<RouteForgetter> own) noexcept
+        : result(std::move(res)), owner(std::move(own)), armed(true) {}
+    UnconsumedRoutes(const UnconsumedRoutes&) = delete;
+    UnconsumedRoutes& operator=(const UnconsumedRoutes&) = delete;
+    UnconsumedRoutes(UnconsumedRoutes&& o) noexcept
+        : result(std::move(o.result)), owner(std::move(o.owner)), armed(std::exchange(o.armed, false)) {}
+    UnconsumedRoutes& operator=(UnconsumedRoutes&& o) noexcept {
+        if (this != &o) {
+            release_if_armed();
+            result = std::move(o.result);
+            owner = std::move(o.owner);
+            armed = std::exchange(o.armed, false);
+        }
+        return *this;
+    }
+    ~UnconsumedRoutes() { release_if_armed(); }
+
+    Result<OpenedRoutes> take() noexcept {
+        armed = false;
+        return std::move(result);
+    }
+
+    void release_if_armed() noexcept {
+        if (!armed) return;
+        armed = false;
+        if (!result) return;
+        const auto own = owner.lock();
+        for (auto& item : result->routes) {
+            if (item.route && *item.route) {
+                const std::uint64_t rid = item.route->route_id();
+                item.route->release();
+                if (own) own->forget_route(rid);
+            }
+        }
+        result->routes.clear();
+    }
+};
+
+}  // namespace detail
+
+// [S1-C1] Specialization for `open_route_async`: transports materialized routes through
+// `detail::UnconsumedRoutes` so an un-awaited or abandoned call releases them immediately.
+template <>
+class AsyncCall<OpenedRoutes> {
+public:
+    explicit AsyncCall(Result<OpenedRoutes> immediate) noexcept : immediate_(std::move(immediate)) {}
+
+    AsyncCall(PreparedCall call, std::shared_ptr<CompletionCell<detail::UnconsumedRoutes>> cell) noexcept
+        : call_(std::move(call)), cell_(std::move(cell)) {}
+
+    AsyncCall(const AsyncCall&) = delete;
+    AsyncCall& operator=(const AsyncCall&) = delete;
+    AsyncCall(AsyncCall&& o) noexcept
+        : call_(std::move(o.call_)), cell_(std::move(o.cell_)), immediate_(std::move(o.immediate_)) {}
+    AsyncCall& operator=(AsyncCall&& o) noexcept {
+        if (this != &o) {
+            drop();
+            call_ = std::move(o.call_);
+            cell_ = std::move(o.cell_);
+            immediate_ = std::move(o.immediate_);
+        }
+        return *this;
+    }
+    ~AsyncCall() { drop(); }
+
+    void cancel() noexcept {
+        if (call_.has_value()) call_->cancel();
+    }
+
+    void cancel_and_release() noexcept {
+        if (call_.has_value()) {
+            call_->cancel();
+            call_->release();
+            call_.reset();
+        }
+        if (cell_ && !cell_->awaited()) cell_.reset();
+    }
+
+    struct Awaiter {
+        AsyncCall* self;
+        std::optional<CompletionCell<detail::UnconsumedRoutes>::Awaiter> inner;
+
+        explicit Awaiter(AsyncCall* s) noexcept : self(s) {
+            if (!self->immediate_.has_value() && self->cell_) inner.emplace(self->cell_->operator co_await());
+        }
+
+        bool await_ready() const noexcept {
+            return self->immediate_.has_value() || !inner.has_value() || inner->await_ready();
+        }
+
+        bool await_suspend(std::coroutine_handle<> h) noexcept {
+            if (!inner.has_value()) return false;
+            return inner->await_suspend(h);
+        }
+
+        Result<OpenedRoutes> await_resume() {
+            if (self->call_.has_value()) {
+                self->call_->release();
+                self->call_.reset();
+            }
+            if (self->immediate_.has_value()) {
+                Result<OpenedRoutes> out = std::move(*self->immediate_);
+                self->immediate_.reset();
+                return out;
+            }
+            if (!inner.has_value()) {
+                return unexpected(Failure(ErrorCode::Module, "AsyncCall has no completion cell"));
+            }
+            detail::UnconsumedRoutes u = inner->await_resume();
+            inner.reset();
+            self->cell_.reset();
+            return u.take();
+        }
+    };
+
+    Awaiter operator co_await() & noexcept { return Awaiter{this}; }
+    Awaiter operator co_await() && noexcept { return Awaiter{this}; }
+
+private:
+    void drop() noexcept {
+        if (cell_) cell_->abandon();
+        cancel_and_release();
+        cell_.reset();
+        if (immediate_.has_value() && immediate_->has_value()) {
+            for (auto& item : (*immediate_)->routes) {
+                if (item.route && *item.route) item.route->release();
+            }
+            immediate_.reset();
+        }
+    }
+
+    std::optional<PreparedCall> call_;
+    std::shared_ptr<CompletionCell<detail::UnconsumedRoutes>> cell_;
+    std::optional<Result<OpenedRoutes>> immediate_;
 };
 
 // --- Route leases: what a lease is made with (logos-sdk-common docs/ROUTE-LEASE.md) ----------------
@@ -2363,27 +2914,40 @@ public:
                         (void)ex->post(Closure([s = state->release_set, cid] { s->release_one(cid); }));
                     }
                 }
+                // [S1-C2] Phase 1: Runtime Control subscriptions opened on this RouteSet.
+                for (const auto& weak : here.rc_subs) {
+                    const auto sub = weak.lock();
+                    if (!sub) continue;
+                    if (!state->release_set || sub->release_entry_id == 0 ||
+                        !state->release_set->release_one(sub->release_entry_id)) {
+                        sub->unsubscribe_and_stop(/*second_waits=*/!detail::may_be_waited_for());
+                    }
+                }
                 for (const auto& r : here.routes) r.release();
             }
             // One look: between two, another close could take what a callback handed off, and be in progress with it.
         } while (!state->release_set->wait_released(state->id, [&] { return state->is_empty(); }));
     }
 
-    // Blocking raw Runtime Control call (refused on confined module threads & inside RC end callbacks).
+    // Blocking raw Runtime Control call (refused on confined/non-blocking threads & inside RC end callbacks).
     // Each operation holds what it uses: the module may be entered again on this thread meanwhile, and drop the route
     // set there (INTERFACE l.1924-1928).
     Result<std::vector<std::uint8_t>> call_rc_raw(std::string_view method,
-                                                  std::span<const std::uint8_t> params_cbor) const {
-        return call_rc_raw_in(state_, method, params_cbor);
+                                                  std::span<const std::uint8_t> params_cbor,
+                                                  bool sensitive_resp = false) const {
+        return call_rc_raw_in(state_, method, params_cbor, sensitive_resp);
     }
 
     template <class Req, class Resp>
-    Result<Resp> call_rc_typed(std::string_view method, const Req& req) const {
-        auto enc = encode_checked_request(req);
+    Result<Resp> call_rc_typed(std::string_view method, const Req& req, bool sensitive_req = false,
+                               bool sensitive_resp = false) const {
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return unexpected(std::move(enc).error());
-        auto raw = call_rc_raw(method, *enc);
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
+        auto raw = call_rc_raw(method, *enc, sensitive_resp);
         if (!raw) return unexpected(std::move(raw).error());
-        return decode_checked_response<Resp>(*raw);
+        const WipeAtEnd wipe_raw(*raw, sensitive_resp);
+        return decode_checked_response<Resp>(*raw, sensitive_resp);
     }
 
     // Prepares an asynchronous raw Runtime Control call (does NOT submit yet).
@@ -2395,42 +2959,176 @@ public:
 
     template <class Req, class Resp, class OnDone>
     Result<PreparedCall> prepare_rc_typed(std::string_view method, const Req& req,
-                                          std::optional<std::uint64_t> timeout_ms, OnDone&& on_done) const {
-        auto enc = encode_checked_request(req);
+                                          std::optional<std::uint64_t> timeout_ms, OnDone&& on_done,
+                                          bool sensitive_req = false, bool sensitive_resp = false) const {
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return unexpected(std::move(enc).error());
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
         using Fn = std::decay_t<OnDone>;
         Fn fn(std::forward<OnDone>(on_done));
-        CompletionCallback cb([fn = std::move(fn)](Result<std::vector<std::uint8_t>> raw) mutable {
+        CompletionCallback cb([fn = std::move(fn), sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
             if (!raw) {
                 fn(unexpected(std::move(raw).error()));
                 return;
             }
-            fn(decode_checked_response<Resp>(*raw));
+            const WipeAtEnd wipe_raw(*raw, sensitive_resp);
+            auto resp = decode_checked_response<Resp>(*raw, sensitive_resp);
+            const WipeAtEnd wipe_resp(resp, sensitive_resp);
+            fn(std::move(resp));
         });
-        return prepare_rc_raw(method, *enc, timeout_ms, std::move(cb));
+        return prepare_rc_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
     }
 
     template <class Req, class Resp>
     AsyncCall<Resp> call_rc_async_typed(std::string_view method, const Req& req,
-                                        std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                                        std::optional<std::uint64_t> timeout_ms = std::nullopt,
+                                        bool sensitive_req = false, bool sensitive_resp = false) const {
         if (!state_) return AsyncCall<Resp>(unexpected(Failure(ErrorCode::NotReady, "RouteSet is empty")));
         Executor* resume_ex = state_->effective_resume_exec();
         if (resume_ex == nullptr) {
             return AsyncCall<Resp>(unexpected(Failure(ErrorCode::NotReady, "resume executor unavailable")));
         }
-        auto enc = encode_checked_request(req);
+        auto enc = encode_checked_request(req, sensitive_req);
         if (!enc) return AsyncCall<Resp>(unexpected(std::move(enc).error()));
+        const WipeAtEnd wipe_enc(*enc, sensitive_req);
         auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
-        CompletionCallback cb(detail::AnswersWaiter{}, [cell](Result<std::vector<std::uint8_t>> raw) mutable {
-            (void)cell->complete(detail::RawCallOutcome(std::move(raw), false));
-        });
-        auto prepared = prepare_rc_raw(method, *enc, timeout_ms, std::move(cb));
+        CompletionCallback cb(detail::AnswersWaiter{},
+                              [cell, sensitive_resp](Result<std::vector<std::uint8_t>> raw) mutable {
+                                  (void)cell->complete(detail::RawCallOutcome(std::move(raw), sensitive_resp));
+                              });
+        auto prepared = prepare_rc_raw(method, *enc, timeout_ms, std::move(cb), sensitive_resp);
         if (!prepared) return AsyncCall<Resp>(unexpected(std::move(prepared).error()));
         if (auto sub_res = prepared->submit(); !sub_res) {
             prepared->release();
             return AsyncCall<Resp>(unexpected(std::move(sub_res).error()));
         }
         return AsyncCall<Resp>(std::move(*prepared), std::move(cell));
+    }
+
+    // [S1-C2, S1-C3] Subscribes to Runtime Control events (`logos.runtime_control.*`) with a
+    // bounded delivery queue and single shared `observe_subscription_end` registration per binding
+    // (`INTERFACE l.1474-1484`). For `RouteSet::from_raw`, at most one `RouteSet::from_raw` (and no
+    // competing manual `observe_subscription_end` observer) may subscribe on a given `rc` binding,
+    // and for an acquired `connect_remote` binding the caller must release `rc` before unmapping code.
+    Result<Subscription> subscribe_rc_raw_bounded(std::string_view event_name, std::size_t delivery_bound,
+                                                  EventCallback on_event, EndCallback on_end = {}) const {
+        const std::shared_ptr<State> state = state_;
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        if (on_event.unallocated()) return unexpected(module_error("out of memory for the event callback"));
+        const detail::InstanceCore::BindingUse use(state->core);
+        if (!use) return unexpected(use.refusal());
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+        const auto hub = state->ensure_rc_sub_hub();
+        if (!hub) return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+
+        if (delivery_bound == 0) delivery_bound = 1;
+        auto sub = std::make_shared<detail::SubShared>();
+        sub->route_id = 0;
+        sub->rc_hub_weak = hub;
+        sub->release_set = state->release_set;
+        sub->core = state->core;
+        sub->handoff_exec = state->effective_handoff_exec();
+        sub->delivery_bound = delivery_bound;
+        sub->on_event = std::move(on_event);
+        sub->on_end = std::move(on_end);
+
+        if (!sub->start_delivery()) {
+            return unexpected(module_error("failed to start subscription delivery thread"));
+        }
+        bool given = false;
+        const detail::AtEnd stop([&]() noexcept {
+            if (given) return;
+            if (sub->release_entry_id == 0 || !sub->release_set->release_one(sub->release_entry_id)) {
+                sub->unsubscribe_and_stop();
+            }
+        });
+
+        const std::uintptr_t ev_tok = detail::TokenRegistry<detail::SubShared>::instance().register_object(sub);
+        sub->rc_event_token.store(ev_tok, std::memory_order_release);
+
+        std::string ev(event_name);
+        logos_subscription_id_t sid = 0;
+        Result<void> st;
+        std::optional<ErrorCode> early_end;
+        {
+            std::lock_guard<std::mutex> op_lock(hub->op_mu);
+            if (hub->closed) {
+                st = unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is closed"));
+            } else {
+                st = hub->ensure_observer_locked();
+            }
+            if (st) {
+                {
+                    std::lock_guard<std::mutex> slock(hub->subs_mu);
+                    hub->pending_sub_ends.clear();
+                    hub->subscribing_in_flight = true;
+                }
+                const detail::AtEnd clear_inflight([&]() noexcept {
+                    std::lock_guard<std::mutex> slock(hub->subs_mu);
+                    hub->subscribing_in_flight = false;
+                    hub->pending_sub_ends.clear();
+                });
+                st = abi_check::read_status(hub->rc->vtable->subscribe(
+                    hub->rc, ev.c_str(), &detail::SubShared::rc_event_trampoline,
+                    reinterpret_cast<void*>(ev_tok), &sid));
+                if (st) {
+                    sub->sub_id.store(sid, std::memory_order_release);
+                    sub->subscribed.store(true, std::memory_order_release);
+                    sub->release_entry_id = state->release_set->alloc_id();
+                    auto rel_entry = std::make_shared<detail::SubReleaseEntry>(sub);
+                    rel_entry->within.route_set = state->id;
+                    state->release_set->insert_with_id(sub->release_entry_id, std::move(rel_entry),
+                                                       kReleasePhaseSubscription);
+                    std::lock_guard<std::mutex> slock(hub->subs_mu);
+                    auto pit = hub->pending_sub_ends.find(sid);
+                    if (pit != hub->pending_sub_ends.end()) {
+                        early_end = pit->second;
+                        sub->ended_at_binding_now();
+                    } else {
+                        hub->subs_by_id.emplace(sid, sub);
+                    }
+                }
+            }
+        }
+        if (!st) return unexpected(std::move(st).error());
+        {
+            std::lock_guard<std::mutex> lock(state->mu);
+            std::erase_if(state->rc_subs, [](const std::weak_ptr<detail::SubShared>& w) { return w.expired(); });
+            state->rc_subs.push_back(sub);
+        }
+        if (early_end.has_value()) sub->signal_runtime_end(*early_end);
+        given = true;
+        return Subscription(std::move(sub));
+    }
+
+    Result<Subscription> subscribe_rc_raw(std::string_view event_name, EventCallback on_event,
+                                          EndCallback on_end = {}) const {
+        return subscribe_rc_raw_bounded(event_name, kMaxSubscriptionDeliveries, std::move(on_event),
+                                        std::move(on_end));
+    }
+
+    template <class Ev, class OnEvent>
+    Result<Subscription> subscribe_rc(std::string_view event_name, OnEvent&& on_event, EndCallback on_end = {},
+                                      bool sensitive = false,
+                                      std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
+        using Fn = std::decay_t<OnEvent>;
+        Fn fn(std::forward<OnEvent>(on_event));
+        EventCallback raw_cb([fn = std::move(fn), name = std::string(event_name),
+                              sensitive](std::vector<std::uint8_t> bytes) mutable {
+            Result<Ev> ev = unexpected(Failure(ErrorCode::Module));
+            catch_all([&] { ev = decode_checked_event<Ev>(bytes, sensitive); });
+            if (sensitive) wipe(bytes);
+            if (!ev) {
+                detail::note_undecodable_event(name);
+                return detail::EventDecoded::no;
+            }
+            const WipeAtEnd wipe_ev(*ev, sensitive);
+            fn(*ev);
+            return detail::EventDecoded::yes;
+        });
+        return subscribe_rc_raw_bounded(event_name, delivery_bound, std::move(raw_cb), std::move(on_end));
     }
 
     // Materializes an already-established route id into a live `Route` handle. An empty schema is refused with
@@ -2541,19 +3239,191 @@ public:
         std::vector<std::uint8_t> req_bytes = detail::encode_close_route_request(route_id, reason);
         auto raw = call_rc_raw("close_route", req_bytes);
         if (!raw) return unexpected(std::move(raw).error());
-        auto decoded = decode_payload(*raw);
-        if (!decoded || !decoded->is(cbor::Kind::Map)) {
-            if (decoded) decoded->wipe_tree();
-            return unexpected(module_error("close_route response is not a valid CBOR map"));
+        return detail::parse_close_response(*raw);
+    }
+
+    // [S1-C1] Non-blocking prepared `establish_route` + off-thread materialization (on the Runtime
+    // completion worker, never blocking a confined module thread or UI thread).
+    template <class OnDone>
+    Result<PreparedCall> prepare_open_route(const RouteRequest& req, std::optional<std::uint64_t> timeout_ms,
+                                            OnDone&& on_done, EndCallback on_end = {},
+                                            SubEndCallback on_sub_end = {}) const {
+        const std::shared_ptr<State> state = state_;
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
-        const cbor::Value* sv = decoded->find("state");
-        if (sv == nullptr) {
-            decoded->wipe_tree();
-            return unexpected(module_error("close_route response missing state"));
+        RouteRequest effective = req;
+        if (effective.request_key.empty()) effective.request_key = fresh_request_key();
+        std::vector<std::uint8_t> req_bytes = detail::encode_establish_route_request(effective);
+        const std::uint64_t gen = state->closes.load(std::memory_order_acquire);
+        auto shared_entry = std::make_shared<std::weak_ptr<PreparedCallEntry>>();
+        auto shared_call_id = std::make_shared<std::uint64_t>(0);
+        auto mod_cbs = detail::ModuleCallbacks::for_core(state->core);
+
+        using Fn = std::decay_t<OnDone>;
+        auto user_fn = std::make_shared<Fn>(std::forward<OnDone>(on_done));
+
+        CompletionCallback on_worker([state, gen, shared_entry, shared_call_id, mod_cbs,
+                                      contract_root = effective.contract_root,
+                                      schema_cbor = std::move(effective.schema_cbor), on_end = std::move(on_end),
+                                      on_sub_end = std::move(on_sub_end),
+                                      user_fn = std::move(user_fn)](Result<std::vector<std::uint8_t>> raw) mutable {
+            const auto entry = shared_entry->lock();
+            Result<OpenedRoutes> res = materialize_established_if_open(
+                state, gen, entry.get(), std::move(raw), contract_root, schema_cbor, on_end, on_sub_end);
+            auto guard = std::make_shared<detail::UnconsumedRoutes>(std::move(res), state);
+            if (mod_cbs) {
+                detail::ModuleCallbacks::post(mod_cbs, [core = state->core, cid = *shared_call_id, guard,
+                                                        user_fn = std::move(user_fn)]() mutable {
+                    if (detail::instance_failed(core)) return;
+                    const detail::ActiveCompletionGuard posted(cid, 0);
+                    Result<OpenedRoutes> delivered = guard->take();
+                    if (!catch_all([&] { (*user_fn)(std::move(delivered)); })) {
+                        if (core != nullptr) core->mark_failed_and_report("async_completion", /*deferred=*/true);
+                    }
+                });
+                return;
+            }
+            if (detail::instance_failed(state->core)) return;
+            Result<OpenedRoutes> delivered = guard->take();
+            if (!catch_all([&] { (*user_fn)(std::move(delivered)); })) {
+                if (state->core != nullptr) state->core->mark_failed_and_report("async_completion", /*deferred=*/true);
+            }
+        });
+
+        return prepare_rc_worker_in(state, "establish_route", req_bytes, timeout_ms, std::move(on_worker),
+                                    CompletionCallback{}, false, shared_entry.get(), shared_call_id.get(), mod_cbs);
+    }
+
+    // [S1-C1] C++20 coroutine awaitable for `establish_route` + off-thread materialization.
+    // Materialized routes are carried through `detail::UnconsumedRoutes`, so dropping the returned
+    // awaitable un-awaited releases them immediately without leaking handles in `RouteSet`.
+    AsyncCall<OpenedRoutes> open_route_async(const RouteRequest& req,
+                                             std::optional<std::uint64_t> timeout_ms = std::nullopt,
+                                             EndCallback on_end = {}, SubEndCallback on_sub_end = {}) const {
+        const std::shared_ptr<State> state = state_;
+        if (!state || state->rc == nullptr) {
+            return AsyncCall<OpenedRoutes>(
+                unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable")));
         }
-        auto st = detail::parse_route_state(*sv);
-        decoded->wipe_tree();
-        return st;
+        Executor* resume_ex = state->effective_resume_exec();
+        if (resume_ex == nullptr) {
+            return AsyncCall<OpenedRoutes>(
+                unexpected(Failure(ErrorCode::NotReady, "resume executor unavailable")));
+        }
+        RouteRequest effective = req;
+        if (effective.request_key.empty()) effective.request_key = fresh_request_key();
+        std::vector<std::uint8_t> req_bytes = detail::encode_establish_route_request(effective);
+        const std::uint64_t gen = state->closes.load(std::memory_order_acquire);
+        auto shared_entry = std::make_shared<std::weak_ptr<PreparedCallEntry>>();
+        auto cell = std::make_shared<CompletionCell<detail::UnconsumedRoutes>>(*resume_ex);
+
+        CompletionCallback on_worker([state, gen, shared_entry, cell, contract_root = effective.contract_root,
+                                      schema_cbor = std::move(effective.schema_cbor), on_end = std::move(on_end),
+                                      on_sub_end = std::move(on_sub_end)](
+                                         Result<std::vector<std::uint8_t>> raw) mutable {
+            const auto entry = shared_entry->lock();
+            Result<OpenedRoutes> res = materialize_established_if_open(
+                state, gen, entry.get(), std::move(raw), contract_root, schema_cbor, on_end, on_sub_end);
+            (void)cell->complete(detail::UnconsumedRoutes(std::move(res), state));
+        });
+        // Waiter fallback only when released without completing or on failed instance.
+        CompletionCallback on_waiter_fallback(
+            detail::AnswersWaiter{}, [cell, state](Result<std::vector<std::uint8_t>> raw) mutable {
+                Failure f = raw ? Failure(ErrorCode::Cancelled, "async call released without a completion")
+                                : std::move(raw).error();
+                (void)cell->complete(detail::UnconsumedRoutes(unexpected(std::move(f)), state));
+            });
+
+        auto prepared = prepare_rc_worker_in(state, "establish_route", req_bytes, timeout_ms, std::move(on_worker),
+                                             std::move(on_waiter_fallback), false, shared_entry.get(), nullptr,
+                                             nullptr);
+        if (!prepared) return AsyncCall<OpenedRoutes>(unexpected(std::move(prepared).error()));
+        if (auto sub_res = prepared->submit(); !sub_res) {
+            prepared->release();
+            return AsyncCall<OpenedRoutes>(unexpected(std::move(sub_res).error()));
+        }
+        return AsyncCall<OpenedRoutes>(std::move(*prepared), std::move(cell));
+    }
+
+    template <class OnDone>
+    Result<PreparedCall> prepare_renew_route(std::string_view route_id, std::optional<std::uint64_t> timeout_ms,
+                                             OnDone&& on_done, std::string_view request_key = {}) const {
+        std::string key = request_key.empty() ? fresh_request_key() : std::string(request_key);
+        std::vector<std::uint8_t> req_bytes = detail::encode_renew_route_request(route_id, key);
+        using Fn = std::decay_t<OnDone>;
+        Fn fn(std::forward<OnDone>(on_done));
+        CompletionCallback cb([fn = std::move(fn)](Result<std::vector<std::uint8_t>> raw) mutable {
+            if (!raw) {
+                fn(unexpected(std::move(raw).error()));
+                return;
+            }
+            fn(detail::parse_renew_response(*raw));
+        });
+        return prepare_rc_raw("renew_route", req_bytes, timeout_ms, std::move(cb));
+    }
+
+    AsyncCall<RouteRecordSummary> renew_route_async(std::string_view route_id,
+                                                    std::optional<std::uint64_t> timeout_ms = std::nullopt,
+                                                    std::string_view request_key = {}) const {
+        if (!state_) return AsyncCall<RouteRecordSummary>(unexpected(Failure(ErrorCode::NotReady, "RouteSet is empty")));
+        Executor* resume_ex = state_->effective_resume_exec();
+        if (resume_ex == nullptr) {
+            return AsyncCall<RouteRecordSummary>(
+                unexpected(Failure(ErrorCode::NotReady, "resume executor unavailable")));
+        }
+        std::string key = request_key.empty() ? fresh_request_key() : std::string(request_key);
+        std::vector<std::uint8_t> req_bytes = detail::encode_renew_route_request(route_id, key);
+        auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
+        CompletionCallback cb(detail::AnswersWaiter{}, [cell](Result<std::vector<std::uint8_t>> raw) mutable {
+            (void)cell->complete(detail::RawCallOutcome(std::move(raw), false));
+        });
+        auto prepared = prepare_rc_raw("renew_route", req_bytes, timeout_ms, std::move(cb));
+        if (!prepared) return AsyncCall<RouteRecordSummary>(unexpected(std::move(prepared).error()));
+        if (auto sub_res = prepared->submit(); !sub_res) {
+            prepared->release();
+            return AsyncCall<RouteRecordSummary>(unexpected(std::move(sub_res).error()));
+        }
+        return AsyncCall<RouteRecordSummary>(std::move(*prepared), std::move(cell));
+    }
+
+    template <class OnDone>
+    Result<PreparedCall> prepare_close_route(std::string_view route_id, std::optional<std::uint64_t> timeout_ms,
+                                             OnDone&& on_done,
+                                             std::optional<std::string_view> reason = std::nullopt) const {
+        std::vector<std::uint8_t> req_bytes = detail::encode_close_route_request(route_id, reason);
+        using Fn = std::decay_t<OnDone>;
+        Fn fn(std::forward<OnDone>(on_done));
+        CompletionCallback cb([fn = std::move(fn)](Result<std::vector<std::uint8_t>> raw) mutable {
+            if (!raw) {
+                fn(unexpected(std::move(raw).error()));
+                return;
+            }
+            fn(detail::parse_close_response(*raw));
+        });
+        return prepare_rc_raw("close_route", req_bytes, timeout_ms, std::move(cb));
+    }
+
+    AsyncCall<RouteState> close_route_async(std::string_view route_id,
+                                            std::optional<std::uint64_t> timeout_ms = std::nullopt,
+                                            std::optional<std::string_view> reason = std::nullopt) const {
+        if (!state_) return AsyncCall<RouteState>(unexpected(Failure(ErrorCode::NotReady, "RouteSet is empty")));
+        Executor* resume_ex = state_->effective_resume_exec();
+        if (resume_ex == nullptr) {
+            return AsyncCall<RouteState>(unexpected(Failure(ErrorCode::NotReady, "resume executor unavailable")));
+        }
+        std::vector<std::uint8_t> req_bytes = detail::encode_close_route_request(route_id, reason);
+        auto cell = std::make_shared<CompletionCell<detail::RawCallOutcome>>(*resume_ex);
+        CompletionCallback cb(detail::AnswersWaiter{}, [cell](Result<std::vector<std::uint8_t>> raw) mutable {
+            (void)cell->complete(detail::RawCallOutcome(std::move(raw), false));
+        });
+        auto prepared = prepare_rc_raw("close_route", req_bytes, timeout_ms, std::move(cb));
+        if (!prepared) return AsyncCall<RouteState>(unexpected(std::move(prepared).error()));
+        if (auto sub_res = prepared->submit(); !sub_res) {
+            prepared->release();
+            return AsyncCall<RouteState>(unexpected(std::move(sub_res).error()));
+        }
+        return AsyncCall<RouteState>(std::move(*prepared), std::move(cell));
     }
 
     // [ROUTE-LEASE] A lease on one route of `request` (cardinality single): renewed ahead of its expiry, re-opened after
@@ -2564,7 +3434,7 @@ public:
 private:
     friend struct detail::LeaseShared;
 
-    struct State {
+    struct State final : detail::RouteForgetter {
         const std::uint64_t id = ReleaseSet::alloc_id();
         const logos_runtime_control_binding_t* rc = nullptr;
         std::shared_ptr<ReleaseSet> release_set;
@@ -2573,9 +3443,31 @@ private:
         detail::InstanceCore* core = nullptr;
         std::mutex mu;
         const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
+        std::vector<std::weak_ptr<detail::SubShared>> rc_subs;
+        std::shared_ptr<detail::RcSubHub> raw_rc_sub_hub;  // owned here only for `from_raw` (`core == nullptr`)
         std::vector<Route> routes;
         std::atomic<std::uint64_t> closes{0};  // how often `close` began: a lease made before is closed
         std::vector<std::weak_ptr<detail::LeaseShared>> leases;  // made on this set, closed by its `close`
+
+        ~State() override {
+            // [S1-C3] For `RouteSet::from_raw`, unregister the hub when `State` ends (never in `close()`).
+            if (core == nullptr && raw_rc_sub_hub) raw_rc_sub_hub->close();
+        }
+
+        std::shared_ptr<detail::RcSubHub> ensure_rc_sub_hub() {
+            if (core != nullptr) {
+                std::lock_guard<std::mutex> lock(core->rc_sub_hub_mu);
+                if (!core->rc_sub_hub) {
+                    core->rc_sub_hub = std::make_shared<detail::RcSubHub>(rc, &core->service_thread, core);
+                }
+                return std::static_pointer_cast<detail::RcSubHub>(core->rc_sub_hub);
+            }
+            std::lock_guard<std::mutex> lock(mu);
+            if (!raw_rc_sub_hub) {
+                raw_rc_sub_hub = std::make_shared<detail::RcSubHub>(rc, handoff_exec, nullptr);
+            }
+            return raw_rc_sub_hub;
+        }
 
         std::vector<std::weak_ptr<detail::LeaseShared>> take_leases() noexcept {
             std::lock_guard<std::mutex> lock(mu);
@@ -2587,32 +3479,48 @@ private:
             std::lock_guard<std::mutex> lock(mu);
             std::erase_if(routes, [&](const Route& r) { return r.route_id() == route_id; });
         }
+        void forget_route(std::uint64_t route_id) noexcept override { forget(route_id); }
 
-        // A close in progress, and the routes it took. One that was handed off goes back at its end: a close on a
-        // thread that waits is the first there, and so waits for the callback that this one is in.
+        // A close in progress, and the routes/subscriptions it took. One that was handed off goes back at its end:
+        // a close on a thread that waits is the first there, and so waits for the callback that this one is in.
         struct Closing {
             State& state;
             const ReleaseSet::InProgress in_progress;
             std::vector<Route> routes;
+            std::vector<std::weak_ptr<detail::SubShared>> rc_subs;
             explicit Closing(State& s) noexcept : state(s), in_progress(*s.release_set, s.id) {
                 std::lock_guard<std::mutex> lock(s.mu);
                 routes.swap(s.routes);
+                rc_subs.swap(s.rc_subs);
             }
             Closing(const Closing&) = delete;
             Closing& operator=(const Closing&) = delete;
             ~Closing() {
                 std::erase_if(routes, [&](const Route& r) { return !state.release_set->lookup(r.route_id()); });
+                std::erase_if(rc_subs, [](const std::weak_ptr<detail::SubShared>& w) {
+                    const auto s = w.lock();
+                    return !s || s->worker_done();
+                });
                 std::lock_guard<std::mutex> lock(state.mu);
                 if (state.routes.empty()) {
                     state.routes.swap(routes);
                 } else {
                     catch_all([&] { state.routes.insert(state.routes.end(), routes.begin(), routes.end()); });
                 }
+                if (state.rc_subs.empty()) {
+                    state.rc_subs.swap(rc_subs);
+                } else {
+                    catch_all([&] { state.rc_subs.insert(state.rc_subs.end(), rc_subs.begin(), rc_subs.end()); });
+                }
             }
         };
         bool is_empty() noexcept {
             std::lock_guard<std::mutex> lock(mu);
-            return routes.empty() && open_rc_calls->size() == 0;
+            std::erase_if(rc_subs, [](const std::weak_ptr<detail::SubShared>& w) {
+                const auto s = w.lock();
+                return !s || s->worker_done();
+            });
+            return routes.empty() && open_rc_calls->size() == 0 && rc_subs.empty();
         }
 
         Executor* effective_resume_exec() noexcept {
@@ -2628,13 +3536,14 @@ private:
 
     // The blocking and the prepared Runtime Control call on `state`, which they hold while they use it.
     static Result<std::vector<std::uint8_t>> call_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
-                                                            std::span<const std::uint8_t> params_cbor) {
+                                                            std::span<const std::uint8_t> params_cbor,
+                                                            bool sensitive_resp = false) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
-        if (is_on_module_thread()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "blocking Runtime Control call is forbidden on a confined module thread"));
+        if (is_non_blocking_thread()) {
+            return unexpected(Failure(ErrorCode::NotReady,
+                                      "blocking Runtime Control call is forbidden on a confined or non-blocking thread"));
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
@@ -2647,6 +3556,7 @@ private:
         // Also when the copy below throws.
         const detail::AtEnd release_buf([&]() noexcept {
             if (out_ptr != nullptr) {
+                if (sensitive_resp && out_len > 0) secure_zero(out_ptr, out_len);
                 catch_all([&] { state->rc->vtable->release_response(state->rc, out_ptr, out_len); });
             }
         });
@@ -2661,10 +3571,24 @@ private:
                                                   std::span<const std::uint8_t> params_cbor,
                                                   std::optional<std::uint64_t> timeout_ms, CompletionCallback on_done,
                                                   bool sensitive_resp = false) {
+        return prepare_rc_worker_in(state, method, params_cbor, timeout_ms, CompletionCallback{}, std::move(on_done),
+                                    sensitive_resp, nullptr, nullptr, detail::ModuleCallbacks::for_core(state ? state->core : nullptr));
+    }
+
+    static Result<PreparedCall> prepare_rc_worker_in(const std::shared_ptr<State> state, std::string_view method,
+                                                     std::span<const std::uint8_t> params_cbor,
+                                                     std::optional<std::uint64_t> timeout_ms,
+                                                     CompletionCallback on_worker, CompletionCallback on_done,
+                                                     bool sensitive_resp,
+                                                     std::weak_ptr<PreparedCallEntry>* out_entry,
+                                                     std::uint64_t* out_call_id,
+                                                     std::shared_ptr<detail::ModuleCallbacks> mod_cbs) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
-        if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
+        if (on_done.unallocated() || on_worker.unallocated()) {
+            return unexpected(module_error("out of memory for the completion callback"));
+        }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
@@ -2674,13 +3598,16 @@ private:
         box->call_id = call_id;
         box->open = state->open_rc_calls;
         box->on_done = std::move(on_done);
+        box->on_worker = std::move(on_worker);
         box->core = state->core;
-        box->callbacks = detail::ModuleCallbacks::for_core(state->core);
+        box->callbacks = std::move(mod_cbs);
         box->sensitive = sensitive_resp;
 
         auto entry = std::make_shared<PreparedCallEntry>();
         entry->keepalive = box;
         entry->within.route_set = state->id;
+        if (out_entry != nullptr) *out_entry = entry;
+        if (out_call_id != nullptr) *out_call_id = call_id;
 
         logos_async_options_t opts{};
         opts.abi_version = kAsyncCallAbiVersion;
@@ -2710,6 +3637,87 @@ private:
             return unexpected(std::move(st).error());
         }
         return PreparedCall(state->release_set, state->effective_handoff_exec(), call_id, std::move(entry));
+    }
+
+    // [S1-C1] Materializes established routes on the Runtime completion worker, checking `state->closes != gen`
+    // and call cancellation/release before every iteration and under `state->mu` before recording each route.
+    static Result<OpenedRoutes> materialize_established_if_open(
+        const std::shared_ptr<State>& state, std::uint64_t gen, PreparedCallEntry* entry,
+        Result<std::vector<std::uint8_t>> raw, const std::array<std::uint8_t, 32>& contract_root,
+        std::span<const std::uint8_t> schema_cbor, const EndCallback& on_end, const SubEndCallback& on_sub_end) {
+        auto is_closed = [&]() noexcept {
+            return !state || state->closes.load(std::memory_order_acquire) != gen ||
+                   (entry != nullptr && entry->is_stopping());
+        };
+        if (is_closed()) return unexpected(Failure(ErrorCode::NotReady, "RouteSet is closed"));
+        if (!raw) return unexpected(std::move(raw).error());
+        auto established = detail::parse_establish_response(*raw);
+        if (!established) return unexpected(std::move(established).error());
+        OpenedRoutes out;
+        out.partial = established->partial;
+        out.routes.reserve(established->records.size());
+        auto cleanup_partial = [&]() noexcept {
+            for (auto& item : out.routes) {
+                if (item.route && *item.route) {
+                    const std::uint64_t rid = item.route->route_id();
+                    item.route->release();
+                    if (state) state->forget(rid);
+                }
+            }
+            out.routes.clear();
+        };
+        for (auto& rec : established->records) {
+            if (is_closed()) {
+                cleanup_partial();
+                return unexpected(Failure(ErrorCode::NotReady, "RouteSet is closed"));
+            }
+            auto mat = materialize_in_checked(state, gen, entry, rec.route_id, contract_root, schema_cbor, on_end,
+                                              on_sub_end);
+            if (!mat && is_closed()) {
+                cleanup_partial();
+                return unexpected(Failure(ErrorCode::NotReady, "RouteSet is closed"));
+            }
+            out.routes.push_back(OpenedRoute{std::move(rec), std::move(mat)});
+        }
+        return out;
+    }
+
+    static Result<Route> materialize_in_checked(const std::shared_ptr<State>& state, std::uint64_t gen,
+                                                PreparedCallEntry* entry, std::string_view route_id,
+                                                const std::array<std::uint8_t, 32>& expected_contract_root,
+                                                std::span<const std::uint8_t> schema_cbor, EndCallback on_end,
+                                                SubEndCallback on_sub_end) {
+        if (!state || state->rc == nullptr) {
+            return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+        }
+        const detail::InstanceCore::BindingUse use(state->core);
+        if (!use) return unexpected(use.refusal());
+        if (schema_cbor.empty()) return unexpected(Failure(ErrorCode::InvalidParams, "an empty schema"));
+        if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+        std::string rid(route_id);
+        logos_route_handle_t raw{};
+        const logos_result_t r = state->rc->vtable->materialize_route(
+            state->rc, rid.c_str(), expected_contract_root.data(), schema_cbor.data(), schema_cbor.size(), &raw);
+        auto st = abi_check::read_status(r);
+        if (!st) return unexpected(std::move(st).error());
+        auto route = Route::from_raw(raw, state->release_set, state->effective_handoff_exec(), state->resume_exec,
+                                     state->core, std::move(on_end), std::move(on_sub_end), state->id);
+        if (!route) return unexpected(std::move(route).error());
+        bool raced_close = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mu);
+            if (state->closes.load(std::memory_order_acquire) != gen ||
+                (entry != nullptr && entry->is_stopping())) {
+                raced_close = true;
+            } else {
+                state->routes.push_back(*route);
+            }
+        }
+        if (raced_close) {
+            route->release();
+            return unexpected(Failure(ErrorCode::NotReady, "RouteSet is closed"));
+        }
+        return route;
     }
 
     static Result<Route> materialize_in(const std::shared_ptr<State> state, std::string_view route_id,
@@ -3282,7 +4290,13 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             for (Route& r : sweep_locked()) drop.push_back(std::move(r));
         }
         cv.notify_all();
-        run_hooks();
+        if (core != nullptr && core->confined && !is_on_module_thread()) {
+            if (Executor* ex = core->resume_executor_ensure_started()) {
+                (void)ex->post(Closure([self = shared_from_this()] { self->run_hooks(); }));
+            }
+        } else {
+            run_hooks();
+        }
         deliver(std::move(answers));
         release_routes(drop);
     }
@@ -3292,7 +4306,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     Result<Route> acquire(std::optional<std::uint64_t> deadline, std::uint64_t refused,
                           std::optional<Failure>* renewal = nullptr) {
         if (g_in_lease_hook == this) return in_hook();
-        if (is_on_module_thread()) return acquire_confined(deadline, refused);
+        if (is_non_blocking_thread()) return acquire_confined(deadline, refused);
         bool waited = false;
         for (;;) {
             const std::uint64_t t = now();
@@ -3381,8 +4395,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         });
         const std::vector<std::uint8_t> bytes =
             a.reopen ? establish_bytes(a.key) : encode_renew_route_request(a.route_id, a.key);
-        auto prep = RouteSet::prepare_rc_raw_in(s, a.reopen ? "establish_route" : "renew_route", bytes, std::nullopt,
-                                                std::move(cb));
+        auto prep = RouteSet::prepare_rc_worker_in(
+            s, a.reopen ? "establish_route" : "renew_route", bytes, std::nullopt, std::move(cb), CompletionCallback{},
+            false, nullptr, nullptr, nullptr);
         if (!prep) {
             finish_async(held, unexpected(std::move(prep).error()));
             return;
@@ -3446,7 +4461,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
 
     void route_async(std::optional<std::uint64_t> deadline, LeaseRouteCallback cb) {
         if (!cb) return;
-        if (g_in_lease_hook == this || !is_on_module_thread()) {
+        if (g_in_lease_hook == this || !is_non_blocking_thread()) {
             answer(cb, acquire(deadline, 0));
             return;
         }
@@ -3485,7 +4500,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             if (!r) return unexpected(std::move(r).error());
             return {};
         }
-        if (!is_on_module_thread()) {
+        if (!is_non_blocking_thread()) {
             std::optional<Failure> renewal;
             auto r = acquire(std::nullopt, 0, &renewal);
             if (!r) return unexpected(std::move(r).error());
@@ -3542,9 +4557,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             if (const auto c = w.lock()) carried_end(*c);
         }
         release_routes(drop);
-        // [ROUTE-LEASE R4] Never re-opened; closed at the Runtime where this thread may block. On a confined module's
-        // own thread the route is left to its expiry.
-        if (!rid.empty() && !is_on_module_thread()) {
+        // [ROUTE-LEASE R4] Never re-opened; closed at the Runtime where this thread may block. On a confined or
+        // non-blocking thread the route is left to its expiry.
+        if (!rid.empty() && !is_non_blocking_thread()) {
             if (const std::shared_ptr<State> s = live_set()) {
                 catch_all([&] {
                     (void)RouteSet::call_rc_raw_in(s, "close_route", encode_close_route_request(rid, std::nullopt));

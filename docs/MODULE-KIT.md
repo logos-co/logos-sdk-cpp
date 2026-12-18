@@ -167,9 +167,19 @@ artifacts, and `logos-module-check` does not run on them.
   thread bounded at **64 events or 1 MiB** of queued payload bytes, returning `Ok` on enqueue or
   `NOT_READY` when full. Use `co_await services.publish_async(...)` when you need the Runtime's
   actual delivery return code.
-- **No blocking consumer/RC calls on the module thread:** Synchronous `Route::call_*` and
-  `RouteSet::call_rc_*` return `NOT_READY` on a confined module thread to prevent deadlocks. Use
-  `co_await client.<method>_async(...)` or `client.prepare_<method>(...)`.
+- **No blocking consumer/RC calls on confined or non-blocking threads:** Synchronous `Route::call_*` and
+  `RouteSet::call_rc_*` return `NOT_READY` on a confined module thread and on any thread guarded by
+  `logos::sdk::NonBlockingThreadGuard` (e.g., a GUI toolkit's main thread in `logos-qt-host`). Use
+  `RouteSet::prepare_rc_*`, `call_rc_async_typed`, `prepare_open_route` / `open_route_async`,
+  `prepare_renew_route` / `renew_route_async`, `prepare_close_route` / `close_route_async`,
+  `co_await client.<method>_async(...)`, or `client.prepare_<method>(...)`.
+- **Runtime Control event subscriptions (`RouteSet::subscribe_rc*`):** `RouteSet::subscribe_rc_raw`,
+  `subscribe_rc_raw_bounded`, and `subscribe_rc<Ev>` subscribe to `logos.runtime_control.*` events
+  (event-name constants in `logos::sdk::rc_event::*`) with bounded delivery, automatic `ReleaseSet`
+  teardown, and one shared `observe_subscription_end` registration per Runtime Control binding
+  (`INTERFACE l.1474–1484`). For `RouteSet::from_raw`, at most one `RouteSet::from_raw` (and no
+  competing manual observer) may subscribe on a given `rc` binding, and for an acquired
+  `connect_remote` binding the caller must call `rc->vtable->release` before unmapping code.
 
 ### C++20 Coroutines & Posted-Resume Warning (§4.2, Fable C1)
 - Every SDK awaitable (`AsyncCall<Resp>`, `PublishAsyncAwaitable`, `CancelledAwaitable`) resumes
@@ -385,8 +395,10 @@ The C++ choices:
 - Replaced handles stay valid for whoever holds one until their own end. The lease releases one once its end was
   reported and no prepared call is open on it, and, past `kLeaseRetiredKept` that have not ended, the oldest without
   an open call (R5).
-- On a confined module's thread nothing blocks (R8): the renewal or open is a prepared Runtime Control call, and the
-  new handle is made on the module thread when its answer comes. Until then `route(deadline_ms)` gives the current
+- On a confined module's thread, or any thread guarded by `logos::sdk::NonBlockingThreadGuard` (such as a GUI
+  toolkit's main thread), nothing blocks (R8): the renewal or open is a prepared Runtime Control call, and the
+  new handle is materialized on the Runtime completion worker before answers are posted/delivered. Until then
+  `route(deadline_ms)` gives the current
   handle while it has the deadline left and refuses with `NOT_READY` otherwise. `route_async(deadline_ms, cb)` calls
   `cb` there with a handle that has it, or with the renewal's or open's failure, also when that renewal blocked on
   another thread that uses the same lease. The hook runs on the module thread.

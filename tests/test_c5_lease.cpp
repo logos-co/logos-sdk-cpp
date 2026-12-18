@@ -1327,4 +1327,59 @@ TEST(lease_closes_with_its_route_set) {
     CHECK_EQ(f.rc.establishes.load(), 2);
 }
 
+TEST(lease_non_blocking_thread_guard_qt_main_thread) {
+    // [S1-C5] On a plain non-SDK thread (simulating Qt's main thread in `logos-qt-host` SharedHooks
+    // mode) guarded by `NonBlockingThreadGuard`, blocking calls are refused with `NOT_READY`, and
+    // `RouteLease::{route_async, renew_if_due, close}` stay strictly non-blocking.
+    Fixture f;
+    RouteLease lease = f.lease();
+    std::atomic<bool> blocking_called{false};
+    f.rc.before_blocking = [&](std::string_view) { blocking_called.store(true); };
+
+    CHECK(!logos::sdk::is_on_module_thread());
+    CHECK(!logos::sdk::is_non_blocking_thread());
+    {
+        logos::sdk::NonBlockingThreadGuard qt_main;
+        CHECK(!logos::sdk::is_on_module_thread());
+        CHECK(logos::sdk::is_non_blocking_thread());
+
+        // Blocking RC & route open calls fail immediately without reaching the mock.
+        const std::uint8_t kEmpty[1] = {0xa0};
+        auto rc_res = f.routes.call_rc_raw("list_modules", kEmpty);
+        CHECK(!rc_res.has_value() && rc_res.error().code == ErrorCode::NotReady);
+        auto open_res = f.routes.open_route(request());
+        CHECK(!open_res.has_value() && open_res.error().code == ErrorCode::NotReady);
+        CHECK(!blocking_called.load());
+
+        // `RouteLease::route_async` starts a prepared async establish rather than blocking.
+        std::atomic<bool> got_route{false};
+        Route materialized;
+        lease.route_async(std::nullopt, [&](Result<Route> r) {
+            if (r) {
+                materialized = *r;
+                got_route.store(true);
+            }
+        });
+        CHECK(!blocking_called.load());
+        CHECK_EQ(f.rc.prepared_count(), 1u);
+        std::thread([&] { f.rc.complete(0); }).join();
+        CHECK(eventually([&] { return got_route.load(); }));
+        CHECK(!blocking_called.load());
+
+        // Blocking `Route::call_raw` on the materialized handle is also refused on this thread.
+        auto call_res = materialized.call_raw("m", kEmpty);
+        CHECK(!call_res.has_value() && call_res.error().code == ErrorCode::NotReady);
+
+        // `renew_if_due` and `close` also stay strictly non-blocking under `NonBlockingThreadGuard`.
+        f.now.store(kT0 + kValidity - 1000);
+        CHECK(lease.renew_if_due().has_value());
+        CHECK(!blocking_called.load());
+        CHECK_EQ(f.rc.prepared_count(), 2u);
+        lease.close();
+        CHECK(!blocking_called.load());
+        CHECK_EQ(f.rc.closes.load(), 0);  // no blocking close_route on non-blocking thread
+    }
+    CHECK(!logos::sdk::is_non_blocking_thread());
+}
+
 }  // namespace
