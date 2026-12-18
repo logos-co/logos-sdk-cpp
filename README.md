@@ -1,5 +1,8 @@
 # logos-sdk-cpp
 
+> [!WARNING]
+> **Provisional Spec Overlay (`D32` — `shared-module-host`):** `master` (`v0.2.0-rc`) builds on `logos-sdk-common` with published specs at `6cac8335` plus `spec/overlay/shared-module-host.patch` (proposed amendment `logos-lips` `98328ef0`, awaiting spec-owner acceptance). Builds from `master` do **not** conform to the published `6cac8335` contracts until the amendment is accepted. Conformant `6cac8335` releases live on `release/v0.1.x`.
+
 The C++ module SDK for Logos Core: header-only C++20 over the C ABI of the Logos Core module specs
 (logos-lips, `docs/logos-core/raw/spec-module-interface.md`). A module written with it exports the
 INTERFACE §2.6 symbols itself, with no Nim runtime inside it.

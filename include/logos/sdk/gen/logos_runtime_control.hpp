@@ -742,18 +742,18 @@ inline void Codec<::logos::module_configuration::Value_record_metadata>::write(E
 
 // primary document logos.runtime_control
 #ifdef LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_DEFINED
-#if !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0 != 0x240660540d0253e6ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1 != 0x30484594bb55e1ffULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2 != 0x6180008633a1cf46ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3 != 0xacd37c814342b0d3ULL
+#if !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0 != 0xa3a869332f3ef4e7ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1 != 0xe2db4018b9f1f31dULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2 != 0xdd4bc299527b194dULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3) || LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3 != 0xc572dbbaa66add92ULL
 #error "Conflicting Logos schema document logos.runtime_control"
 #endif
 #else
 #define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_DEFINED 1
-#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0 0x240660540d0253e6ULL
-#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1 0x30484594bb55e1ffULL
-#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2 0x6180008633a1cf46ULL
-#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3 0xacd37c814342b0d3ULL
+#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_0 0xa3a869332f3ef4e7ULL
+#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_1 0xe2db4018b9f1f31dULL
+#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_2 0xdd4bc299527b194dULL
+#define LOGOS_CPP_DOCUMENT_logos_NS_runtime_control_ROOT_3 0xc572dbbaa66add92ULL
 
 namespace logos {
 namespace runtime_control LOGOS_SDK_HIDDEN {
@@ -1045,6 +1045,7 @@ struct Error {
 
 struct Execution_selection_Implementation_AR_Hosted_dynamic {
     ::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic_Placement placement{};
+    bool shared_host = false;
     friend bool operator==(const Execution_selection_Implementation_AR_Hosted_dynamic&, const Execution_selection_Implementation_AR_Hosted_dynamic&) = default;
 };
 
@@ -1703,7 +1704,7 @@ struct Update_permission_settings_request {
 
 namespace logos::sdk::gen::doc_logos_NS_runtime_control {
 
-inline constexpr std::array<::logos::sdk::schema::Node, 424> nodes{{
+inline constexpr std::array<::logos::sdk::schema::Node, 425> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 0
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 255u},  // 1
     {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 0, .count = 2, .order = 0},  // 2
@@ -1768,368 +1769,369 @@ inline constexpr std::array<::logos::sdk::schema::Node, 424> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "direct_dynamic"}},  // 61
     {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 35, .count = 1, .order = 46},  // 62
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "implementation-specific"}},  // 63
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 36, .count = 2, .order = 47},  // 64
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 49, .count = 3, .child = 10},  // 65
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 36, .count = 3, .order = 47},  // 64
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 50, .count = 3, .child = 10},  // 65
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "process"}},  // 66
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "sandbox"}},  // 67
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "container"}},  // 68
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "hosted_dynamic"}},  // 69
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 38, .count = 2, .order = 52},  // 70
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 71
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Bool, .arg = 1}},  // 69
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "hosted_dynamic"}},  // 70
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 39, .count = 2, .order = 53},  // 71
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 72
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 40, .count = 2, .order = 54},  // 73
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos.package-signing.cose-sign1-slh-dsa-sha2-192s"}},  // 74
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 48u, .max = 48u},  // 75
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 42, .count = 3, .order = 56},  // 76
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 59, .count = 3, .child = 22},  // 77
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stopped"}},  // 78
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "requested"}},  // 79
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uninitialized"}},  // 80
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 81
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 73
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 41, .count = 2, .order = 55},  // 74
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos.package-signing.cose-sign1-slh-dsa-sha2-192s"}},  // 75
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 48u, .max = 48u},  // 76
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 43, .count = 3, .order = 57},  // 77
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 60, .count = 3, .child = 22},  // 78
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stopped"}},  // 79
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "requested"}},  // 80
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "uninitialized"}},  // 81
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 82
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 45, .count = 3, .order = 62},  // 83
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 84
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 85
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 86
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 64u},  // 87
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 48, .count = 1, .order = 65},  // 88
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 89
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 49, .count = 2, .order = 66},  // 90
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 2},  // 91
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 92
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 51, .count = 1, .order = 68},  // 93
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 94
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 52, .count = 3, .order = 69},  // 95
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 6},  // 96
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 97
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 98
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 55, .count = 1, .order = 72},  // 99
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 100
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 56, .count = 2, .order = 73},  // 101
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 3},  // 102
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 103
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 58, .count = 0, .order = 75},  // 104
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 75, .count = 2, .child = 26},  // 105
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 58, .count = 1, .order = 77},  // 106
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unavailable"}},  // 107
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 59, .count = 2, .order = 78},  // 108
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 110},  // 109
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 110
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "available"}},  // 111
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 61, .count = 1, .order = 80},  // 112
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 113
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 62, .count = 6, .order = 81},  // 114
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 115
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 116
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 87, .count = 3, .child = 29},  // 117
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}},  // 118
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "current"}},  // 119
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unknown"}},  // 120
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 121
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 122
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 123
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 68, .count = 1, .order = 90},  // 124
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 125
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 69, .count = 2, .order = 91},  // 126
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 127
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 128
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 71, .count = 3, .order = 93},  // 129
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 130
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 131
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 132
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 74, .count = 7, .order = 96},  // 133
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 134
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 135
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 136
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 137
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 138
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 139
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 140
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 81, .count = 0, .order = 103},  // 141
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 81, .count = 1, .order = 103},  // 142
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 143
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 255u},  // 144
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 82, .count = 1, .order = 104},  // 145
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 52},  // 146
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 105, .count = 4, .child = 33},  // 147
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "routes"}},  // 148
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "modules"}},  // 149
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "provider-exports"}},  // 150
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-listeners"}},  // 151
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 109, .count = 2, .child = 38},  // 152
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 83, .count = 4, .order = 111},  // 153
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-transport"}},  // 154
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 69},  // 155
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos.local.unix-stream"}},  // 156
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 157
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 87, .count = 5, .order = 115},  // 158
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 159
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-transport"}},  // 160
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 4},  // 161
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 7},  // 162
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 163
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 92, .count = 4, .order = 120},  // 164
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 165
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 166
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 167
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 168
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 96, .count = 2, .order = 124},  // 169
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 171},  // 170
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 67},  // 171
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 172
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 98, .count = 4, .order = 126},  // 173
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 174
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 175
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 176
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 177
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 102, .count = 2, .order = 130},  // 178
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 180},  // 179
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 180
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 181
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 104, .count = 2, .order = 132},  // 182
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 183
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 184
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 106, .count = 2, .order = 134},  // 185
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 187},  // 186
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 187
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 188
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 108, .count = 4, .order = 136},  // 189
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 190
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 191
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 192
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 193
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 112, .count = 2, .order = 140},  // 194
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 195
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 197},  // 196
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 96},  // 197
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 142, .count = 3, .child = 41},  // 198
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "direct"}},  // 199
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-transport"}},  // 200
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-transport"}},  // 201
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 114, .count = 13, .order = 145},  // 202
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 203
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 205},  // 204
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 205
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 206
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 208},  // 207
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 208
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 209
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 66},  // 210
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 211
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 212
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 213
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 214
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 83},  // 215
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 216
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 5},  // 217
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 127, .count = 7, .order = 158},  // 218
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 219
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 220
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 221
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 222
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 83
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 46, .count = 3, .order = 63},  // 84
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 85
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 86
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 87
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 64u},  // 88
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 49, .count = 1, .order = 66},  // 89
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 90
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 50, .count = 2, .order = 67},  // 91
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 2},  // 92
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 93
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 52, .count = 1, .order = 69},  // 94
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 95
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 53, .count = 3, .order = 70},  // 96
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 6},  // 97
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 98
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 99
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 56, .count = 1, .order = 73},  // 100
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 101
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 57, .count = 2, .order = 74},  // 102
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 3},  // 103
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 104
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 59, .count = 0, .order = 76},  // 105
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 76, .count = 2, .child = 26},  // 106
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 59, .count = 1, .order = 78},  // 107
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unavailable"}},  // 108
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 60, .count = 2, .order = 79},  // 109
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 111},  // 110
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 111
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "available"}},  // 112
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 62, .count = 1, .order = 81},  // 113
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 114
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 63, .count = 6, .order = 82},  // 115
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 116
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 117
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 88, .count = 3, .child = 29},  // 118
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "absent"}},  // 119
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "current"}},  // 120
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unknown"}},  // 121
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 22},  // 122
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 123
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 124
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 69, .count = 1, .order = 91},  // 125
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 126
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 70, .count = 2, .order = 92},  // 127
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 128
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 129
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 72, .count = 3, .order = 94},  // 130
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 131
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 132
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 133
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 75, .count = 7, .order = 97},  // 134
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 135
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 136
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 137
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 138
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 139
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 140
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 141
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 82, .count = 0, .order = 104},  // 142
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 82, .count = 1, .order = 104},  // 143
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 144
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 255u},  // 145
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 83, .count = 1, .order = 105},  // 146
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 52},  // 147
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 106, .count = 4, .child = 33},  // 148
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "routes"}},  // 149
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "modules"}},  // 150
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "provider-exports"}},  // 151
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-listeners"}},  // 152
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 110, .count = 2, .child = 38},  // 153
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 84, .count = 4, .order = 112},  // 154
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-transport"}},  // 155
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 69},  // 156
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "logos.local.unix-stream"}},  // 157
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 158
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 88, .count = 5, .order = 116},  // 159
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 160
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-transport"}},  // 161
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 4},  // 162
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 7},  // 163
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 164
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 93, .count = 4, .order = 121},  // 165
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 166
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 167
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 168
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 169
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 97, .count = 2, .order = 125},  // 170
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 172},  // 171
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 67},  // 172
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 173
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 99, .count = 4, .order = 127},  // 174
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 175
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 176
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 177
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 178
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 103, .count = 2, .order = 131},  // 179
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 181},  // 180
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 181
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 182
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 105, .count = 2, .order = 133},  // 183
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 184
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 185
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 107, .count = 2, .order = 135},  // 186
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 188},  // 187
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 188
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 189
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 109, .count = 4, .order = 137},  // 190
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 191
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 192
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 193
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 194
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 113, .count = 2, .order = 141},  // 195
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 12},  // 196
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 198},  // 197
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 96},  // 198
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 143, .count = 3, .child = 41},  // 199
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "direct"}},  // 200
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "local-transport"}},  // 201
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "remote-transport"}},  // 202
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 115, .count = 13, .order = 146},  // 203
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 23},  // 204
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 206},  // 205
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 206
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 207
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 209},  // 208
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 209
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 210
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 66},  // 211
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 212
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 213
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 214
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 215
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 83},  // 216
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 217
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 5},  // 218
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 128, .count = 7, .order = 159},  // 219
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 220
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 221
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 222
     {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 223
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 224
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 225
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 4096u},  // 226
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 134, .count = 2, .order = 165},  // 227
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 1u, .max = 1048576u},  // 228
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 229
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 136, .count = 2, .order = 167},  // 230
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 231
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 232
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 138, .count = 4, .order = 169},  // 233
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 173, .count = 3, .child = 45},  // 234
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "failed"}},  // 235
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "applied"}},  // 236
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "pending"}},  // 237
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 238
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 240},  // 239
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 240
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 241
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 242
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 142, .count = 3, .order = 176},  // 243
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 244
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 245
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 246
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 179, .count = 2, .child = 49},  // 247
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "single"}},  // 248
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "all-runtime-visible"}},  // 249
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 145, .count = 6, .order = 181},  // 250
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 251
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 50},  // 252
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 73},  // 253
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 254
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 101},  // 255
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "quic"}},  // 256
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 0u, .max = 512u},  // 257
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 151, .count = 3, .order = 187},  // 258
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 259
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 260
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 261
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 190, .count = 2, .child = 52},  // 262
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 154, .count = 1, .order = 192},  // 263
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 264
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 155, .count = 3, .order = 193},  // 265
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 266
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 267
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 268
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 196, .count = 2, .child = 55},  // 269
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 76},  // 270
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 118},  // 271
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 158, .count = 3, .order = 198},  // 272
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 273
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 274
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 224
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 225
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 226
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 4096u},  // 227
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 135, .count = 2, .order = 166},  // 228
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 1u, .max = 1048576u},  // 229
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 230
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 137, .count = 2, .order = 168},  // 231
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 232
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 233
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 139, .count = 4, .order = 170},  // 234
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 174, .count = 3, .child = 45},  // 235
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "failed"}},  // 236
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "applied"}},  // 237
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "pending"}},  // 238
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 239
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 241},  // 240
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 241
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 242
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint16},  // 243
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 143, .count = 3, .order = 177},  // 244
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 245
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 246
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 247
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 180, .count = 2, .child = 49},  // 248
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "single"}},  // 249
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "all-runtime-visible"}},  // 250
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 146, .count = 6, .order = 182},  // 251
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 1},  // 252
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 50},  // 253
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 73},  // 254
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 255
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 101},  // 256
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "quic"}},  // 257
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 0u, .max = 512u},  // 258
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 152, .count = 3, .order = 188},  // 259
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 260
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 261
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 262
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 191, .count = 2, .child = 52},  // 263
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 155, .count = 1, .order = 193},  // 264
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 265
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 156, .count = 3, .order = 194},  // 266
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 267
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 268
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 269
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 197, .count = 2, .child = 55},  // 270
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 76},  // 271
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 118},  // 272
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 159, .count = 3, .order = 199},  // 273
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 81},  // 274
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 275
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 161, .count = 3, .order = 201},  // 276
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 277
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 4},  // 278
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 100},  // 279
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 164, .count = 2, .order = 204},  // 280
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 281
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 282
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 166, .count = 1, .order = 206},  // 283
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 96},  // 284
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 167, .count = 1, .order = 207},  // 285
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 286
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 168, .count = 0, .order = 208},  // 287
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 168, .count = 2, .order = 208},  // 288
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 289
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 290
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 210, .count = 2, .child = 58},  // 291
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 170, .count = 0, .order = 212},  // 292
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 170, .count = 1, .order = 212},  // 293
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 294
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 171, .count = 3, .order = 213},  // 295
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 297},  // 296
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 297
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 299},  // 298
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 299
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 301},  // 300
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 301
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 174, .count = 2, .order = 216},  // 302
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 303
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 83},  // 304
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 176, .count = 2, .order = 218},  // 305
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 306
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 307
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 178, .count = 12, .order = 220},  // 308
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 93},  // 309
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 310
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 13},  // 311
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 312
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 313
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 95},  // 314
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 315
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 53},  // 316
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 317
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 318
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 97},  // 319
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 320
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 232, .count = 5, .child = 61},  // 321
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "ready"}},  // 322
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "closed"}},  // 323
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "failed"}},  // 324
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "revoked"}},  // 325
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "establishing"}},  // 326
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 190, .count = 6, .order = 237},  // 327
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 328
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 97},  // 329
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bool},  // 276
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 162, .count = 3, .order = 202},  // 277
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 278
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 4},  // 279
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 100},  // 280
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 165, .count = 2, .order = 205},  // 281
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 282
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 283
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 167, .count = 1, .order = 207},  // 284
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 96},  // 285
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 168, .count = 1, .order = 208},  // 286
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 287
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 169, .count = 0, .order = 209},  // 288
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 169, .count = 2, .order = 209},  // 289
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 290
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 291
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 211, .count = 2, .child = 58},  // 292
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 171, .count = 0, .order = 213},  // 293
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 171, .count = 1, .order = 213},  // 294
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 295
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 172, .count = 3, .order = 214},  // 296
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 298},  // 297
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 298
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 300},  // 299
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 300
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 302},  // 301
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 302
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 175, .count = 2, .order = 217},  // 303
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 304
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 83},  // 305
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 177, .count = 2, .order = 219},  // 306
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 25},  // 307
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 308
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 179, .count = 12, .order = 221},  // 309
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 93},  // 310
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 311
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 13},  // 312
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 2, .target = ::logos::sdk::schema::find_decl(::logos::sdk::gen::doc_logos::document, "logos.schema_commitment")},  // 313
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 314
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 95},  // 315
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 316
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 53},  // 317
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 318
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 319
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 97},  // 320
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 321
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 233, .count = 5, .child = 61},  // 322
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "ready"}},  // 323
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "closed"}},  // 324
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "failed"}},  // 325
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "revoked"}},  // 326
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "establishing"}},  // 327
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 191, .count = 6, .order = 238},  // 328
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 329
     {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 97},  // 330
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 331
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 332
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 333
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 243, .count = 3, .child = 67},  // 334
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 76},  // 335
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 118},  // 336
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 119},  // 337
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 196, .count = 2, .order = 246},  // 338
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 99},  // 339
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 7},  // 340
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 255u},  // 341
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 198, .count = 1, .order = 248},  // 342
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 343
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 199, .count = 1, .order = 249},  // 344
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 345
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 200, .count = 1, .order = 250},  // 346
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 347
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 201, .count = 1, .order = 251},  // 348
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 349
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 202, .count = 0, .order = 252},  // 350
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 202, .count = 0, .order = 252},  // 351
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 202, .count = 4, .order = 252},  // 352
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 353
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 354
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 355
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 356
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 256, .count = 2, .child = 72},  // 357
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 206, .count = 1, .order = 258},  // 358
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 359
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 207, .count = 4, .order = 259},  // 360
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 361
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 362
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 363
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 364
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 263, .count = 5, .child = 75},  // 365
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "error"}},  // 366
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "ready"}},  // 367
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "loaded"}},  // 368
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stopping"}},  // 369
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unloaded"}},  // 370
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 211, .count = 4, .order = 268},  // 371
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 372
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 373
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 374
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 375
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 272, .count = 2, .child = 81},  // 376
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 215, .count = 1, .order = 274},  // 377
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 378
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 216, .count = 4, .order = 275},  // 379
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 380
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 381
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 382
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 383
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 220, .count = 5, .order = 279},  // 384
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 50},  // 385
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 73},  // 386
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 387
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 101},  // 388
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tls-tcp"}},  // 389
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 225, .count = 3, .order = 284},  // 390
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 69},  // 391
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 392
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unix-stream"}},  // 393
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 287, .count = 2, .child = 84},  // 394
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 228, .count = 4, .order = 289},  // 395
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "discard"}},  // 396
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 7},  // 397
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 398
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 399
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 232, .count = 5, .order = 293},  // 400
-    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stage"}},  // 401
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 7},  // 402
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 403
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 404
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 4},  // 405
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 298, .count = 2, .child = 87},  // 406
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 237, .count = 1, .order = 300},  // 407
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 408
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 238, .count = 3, .order = 301},  // 409
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 9},  // 410
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 411
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 412
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 241, .count = 3, .order = 304},  // 413
-    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 414
-    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 416},  // 415
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 416
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 417
-    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 307, .count = 2, .child = 90},  // 418
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 244, .count = 1, .order = 309},  // 419
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 420
-    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 245, .count = 2, .order = 310},  // 421
-    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 422
-    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 423
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 97},  // 331
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 332
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 77},  // 333
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 6},  // 334
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 244, .count = 3, .child = 67},  // 335
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 76},  // 336
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 118},  // 337
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 119},  // 338
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 197, .count = 2, .order = 247},  // 339
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 99},  // 340
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 7},  // 341
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 255u},  // 342
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 199, .count = 1, .order = 249},  // 343
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 344
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 200, .count = 1, .order = 250},  // 345
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 74},  // 346
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 201, .count = 1, .order = 251},  // 347
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 348
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 202, .count = 1, .order = 252},  // 349
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 82},  // 350
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 203, .count = 0, .order = 253},  // 351
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 203, .count = 0, .order = 253},  // 352
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 203, .count = 4, .order = 253},  // 353
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 354
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 355
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 356
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 357
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 257, .count = 2, .child = 72},  // 358
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 207, .count = 1, .order = 259},  // 359
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 360
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 208, .count = 4, .order = 260},  // 361
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 362
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 363
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 364
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 365
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 264, .count = 5, .child = 75},  // 366
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "error"}},  // 367
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "ready"}},  // 368
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "loaded"}},  // 369
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stopping"}},  // 370
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unloaded"}},  // 371
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 212, .count = 4, .order = 269},  // 372
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 373
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 374
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 375
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 376
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 273, .count = 2, .child = 81},  // 377
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 216, .count = 1, .order = 275},  // 378
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 379
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 217, .count = 4, .order = 276},  // 380
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 1},  // 381
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 2},  // 382
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 3},  // 383
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 114},  // 384
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 221, .count = 5, .order = 280},  // 385
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 50},  // 386
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 73},  // 387
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 388
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 101},  // 389
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "tls-tcp"}},  // 390
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 226, .count = 3, .order = 285},  // 391
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 69},  // 392
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 0},  // 393
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "unix-stream"}},  // 394
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 288, .count = 2, .child = 84},  // 395
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 229, .count = 4, .order = 290},  // 396
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "discard"}},  // 397
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 7},  // 398
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 399
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 400
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 233, .count = 5, .order = 294},  // 401
+    {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Text, .text = "stage"}},  // 402
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 7},  // 403
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 404
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 405
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 4},  // 406
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 299, .count = 2, .child = 87},  // 407
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 238, .count = 1, .order = 301},  // 408
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 409
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 239, .count = 3, .order = 302},  // 410
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 0, .target = 9},  // 411
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 412
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 413
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 242, .count = 3, .order = 305},  // 414
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Uint64},  // 415
+    {.kind = ::logos::sdk::schema::NodeKind::List, .child = 417},  // 416
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 70},  // 417
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 418
+    {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 308, .count = 2, .child = 90},  // 419
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 245, .count = 1, .order = 310},  // 420
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 17},  // 421
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 246, .count = 2, .order = 311},  // 422
+    {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 72},  // 423
+    {.kind = ::logos::sdk::schema::NodeKind::ImportedRef, .child = 1, .target = 0},  // 424
 }};
-inline constexpr std::array<::logos::sdk::schema::Field, 247> fields{{
+inline constexpr std::array<::logos::sdk::schema::Field, 248> fields{{
     {.name = "expected_state_revision", .optional = false, .node = 3},
     {.name = "target", .optional = false, .node = 4},
     {.name = "error", .optional = false, .node = 7},
@@ -2161,224 +2163,225 @@ inline constexpr std::array<::logos::sdk::schema::Field, 247> fields{{
     {.name = "partial", .optional = false, .node = 53},
     {.name = "routes", .optional = false, .node = 54},
     {.name = "implementation", .optional = false, .node = 57},
-    {.name = "package", .optional = true, .node = 70},
-    {.name = "signer", .optional = true, .node = 73},
+    {.name = "package", .optional = true, .node = 71},
+    {.name = "signer", .optional = true, .node = 74},
     {.name = "strategy", .optional = false, .node = 59},
     {.name = "strategy", .optional = false, .node = 61},
     {.name = "strategy", .optional = false, .node = 63},
     {.name = "placement", .optional = false, .node = 65},
-    {.name = "strategy", .optional = false, .node = 69},
-    {.name = "package", .optional = false, .node = 71},
-    {.name = "version", .optional = false, .node = 72},
-    {.name = "profile", .optional = false, .node = 74},
-    {.name = "public_key", .optional = false, .node = 75},
-    {.name = "intent", .optional = false, .node = 77},
-    {.name = "intent_revision", .optional = true, .node = 81},
-    {.name = "revision", .optional = false, .node = 82},
-    {.name = "execution", .optional = false, .node = 84},
-    {.name = "instance", .optional = false, .node = 85},
-    {.name = "module", .optional = false, .node = 86},
-    {.name = "target", .optional = false, .node = 89},
-    {.name = "state", .optional = false, .node = 91},
-    {.name = "target", .optional = false, .node = 92},
-    {.name = "target", .optional = false, .node = 94},
-    {.name = "schema", .optional = false, .node = 96},
-    {.name = "state_revision", .optional = false, .node = 97},
-    {.name = "target", .optional = false, .node = 98},
-    {.name = "target", .optional = false, .node = 100},
-    {.name = "state", .optional = false, .node = 102},
-    {.name = "target", .optional = false, .node = 103},
-    {.name = "status", .optional = false, .node = 107},
-    {.name = "permissions", .optional = false, .node = 109},
-    {.name = "status", .optional = false, .node = 111},
-    {.name = "target", .optional = false, .node = 113},
-    {.name = "execution", .optional = false, .node = 115},
-    {.name = "failure", .optional = true, .node = 116},
-    {.name = "realization", .optional = false, .node = 117},
-    {.name = "selection", .optional = true, .node = 121},
-    {.name = "state", .optional = false, .node = 122},
-    {.name = "target", .optional = false, .node = 123},
-    {.name = "target", .optional = false, .node = 125},
-    {.name = "state", .optional = false, .node = 127},
-    {.name = "target", .optional = false, .node = 128},
-    {.name = "instance", .optional = true, .node = 130},
-    {.name = "module", .optional = false, .node = 131},
-    {.name = "provider", .optional = true, .node = 132},
-    {.name = "execution", .optional = true, .node = 134},
-    {.name = "failure", .optional = true, .node = 135},
-    {.name = "instance", .optional = true, .node = 136},
-    {.name = "module", .optional = false, .node = 137},
-    {.name = "provider", .optional = true, .node = 138},
-    {.name = "reason", .optional = true, .node = 139},
-    {.name = "state", .optional = false, .node = 140},
-    {.name = "consumer", .optional = false, .node = 143},
-    {.name = "collection", .optional = false, .node = 146},
-    {.name = "kind", .optional = false, .node = 154},
-    {.name = "path", .optional = false, .node = 155},
-    {.name = "profile", .optional = false, .node = 156},
-    {.name = "ticket", .optional = false, .node = 157},
-    {.name = "endpoint", .optional = false, .node = 159},
-    {.name = "kind", .optional = false, .node = 160},
-    {.name = "provider", .optional = false, .node = 161},
-    {.name = "runtime", .optional = false, .node = 162},
-    {.name = "ticket", .optional = false, .node = 163},
-    {.name = "cursor", .optional = true, .node = 165},
-    {.name = "instance", .optional = true, .node = 166},
-    {.name = "limit", .optional = true, .node = 167},
-    {.name = "module", .optional = true, .node = 168},
-    {.name = "modules", .optional = false, .node = 170},
-    {.name = "next_cursor", .optional = true, .node = 172},
-    {.name = "cursor", .optional = true, .node = 174},
-    {.name = "limit", .optional = true, .node = 175},
-    {.name = "listener", .optional = true, .node = 176},
-    {.name = "provider", .optional = true, .node = 177},
-    {.name = "exports", .optional = false, .node = 179},
-    {.name = "next_cursor", .optional = true, .node = 181},
-    {.name = "cursor", .optional = true, .node = 183},
-    {.name = "limit", .optional = true, .node = 184},
-    {.name = "listeners", .optional = false, .node = 186},
-    {.name = "next_cursor", .optional = true, .node = 188},
-    {.name = "cursor", .optional = true, .node = 190},
-    {.name = "limit", .optional = true, .node = 191},
-    {.name = "module", .optional = true, .node = 192},
-    {.name = "provider", .optional = true, .node = 193},
-    {.name = "next_cursor", .optional = true, .node = 195},
-    {.name = "routes", .optional = false, .node = 196},
-    {.name = "execution", .optional = true, .node = 203},
-    {.name = "extends", .optional = true, .node = 204},
-    {.name = "failure", .optional = true, .node = 206},
-    {.name = "implements", .optional = true, .node = 207},
-    {.name = "instance", .optional = true, .node = 209},
-    {.name = "mode", .optional = false, .node = 210},
-    {.name = "module", .optional = false, .node = 211},
-    {.name = "primary_contract", .optional = true, .node = 212},
-    {.name = "provider", .optional = true, .node = 213},
-    {.name = "reason", .optional = true, .node = 214},
-    {.name = "remote", .optional = true, .node = 215},
-    {.name = "state", .optional = false, .node = 216},
-    {.name = "state_assignment", .optional = true, .node = 217},
-    {.name = "failure", .optional = true, .node = 219},
-    {.name = "instance", .optional = true, .node = 220},
-    {.name = "module", .optional = false, .node = 221},
-    {.name = "new_state", .optional = false, .node = 222},
-    {.name = "old_state", .optional = false, .node = 223},
-    {.name = "provider", .optional = true, .node = 224},
-    {.name = "reason", .optional = true, .node = 225},
-    {.name = "constraints", .optional = false, .node = 228},
-    {.name = "permission", .optional = false, .node = 229},
-    {.name = "state", .optional = false, .node = 231},
-    {.name = "target", .optional = false, .node = 232},
-    {.name = "application", .optional = false, .node = 234},
-    {.name = "failure", .optional = true, .node = 238},
-    {.name = "permissions", .optional = false, .node = 239},
-    {.name = "revision", .optional = false, .node = 241},
-    {.name = "enabled", .optional = false, .node = 244},
-    {.name = "listener", .optional = false, .node = 245},
-    {.name = "provider", .optional = false, .node = 246},
-    {.name = "alpn", .optional = true, .node = 251},
-    {.name = "host", .optional = false, .node = 252},
-    {.name = "port", .optional = false, .node = 253},
-    {.name = "profile", .optional = true, .node = 254},
-    {.name = "server_name", .optional = true, .node = 255},
-    {.name = "transport", .optional = false, .node = 256},
-    {.name = "expected_execution_revision", .optional = false, .node = 259},
-    {.name = "instance", .optional = false, .node = 260},
-    {.name = "module", .optional = false, .node = 261},
-    {.name = "error", .optional = false, .node = 264},
-    {.name = "instance", .optional = false, .node = 266},
-    {.name = "module", .optional = false, .node = 267},
-    {.name = "state", .optional = false, .node = 268},
-    {.name = "address", .optional = false, .node = 273},
-    {.name = "enabled", .optional = false, .node = 274},
-    {.name = "runtime_control_enabled", .optional = false, .node = 275},
-    {.name = "module", .optional = true, .node = 277},
-    {.name = "provider", .optional = true, .node = 278},
-    {.name = "runtime", .optional = false, .node = 279},
-    {.name = "request_key", .optional = false, .node = 281},
-    {.name = "route", .optional = false, .node = 282},
-    {.name = "route", .optional = false, .node = 284},
-    {.name = "reason", .optional = true, .node = 286},
-    {.name = "expected_execution_revision", .optional = false, .node = 289},
-    {.name = "target", .optional = false, .node = 290},
-    {.name = "error", .optional = false, .node = 294},
-    {.name = "methods", .optional = true, .node = 296},
-    {.name = "publish_events", .optional = true, .node = 298},
-    {.name = "subscribe_events", .optional = true, .node = 300},
-    {.name = "provider", .optional = false, .node = 303},
-    {.name = "target", .optional = false, .node = 304},
-    {.name = "code", .optional = false, .node = 306},
-    {.name = "message", .optional = true, .node = 307},
-    {.name = "access", .optional = false, .node = 309},
-    {.name = "consumer", .optional = false, .node = 310},
-    {.name = "decision_id", .optional = true, .node = 311},
-    {.name = "expected_contract", .optional = true, .node = 312},
-    {.name = "expires_at", .optional = true, .node = 313},
-    {.name = "failure", .optional = true, .node = 314},
-    {.name = "instance", .optional = true, .node = 315},
-    {.name = "invocation", .optional = true, .node = 316},
-    {.name = "module", .optional = false, .node = 317},
-    {.name = "route", .optional = false, .node = 318},
-    {.name = "state", .optional = false, .node = 319},
-    {.name = "target_provider", .optional = false, .node = 320},
-    {.name = "module", .optional = true, .node = 328},
-    {.name = "new_state", .optional = false, .node = 329},
-    {.name = "old_state", .optional = false, .node = 330},
-    {.name = "provider", .optional = true, .node = 331},
-    {.name = "reason", .optional = true, .node = 332},
-    {.name = "route", .optional = false, .node = 333},
-    {.name = "address", .optional = false, .node = 339},
-    {.name = "runtime_instance_id", .optional = true, .node = 340},
-    {.name = "export", .optional = false, .node = 343},
-    {.name = "export", .optional = false, .node = 345},
-    {.name = "listener", .optional = false, .node = 347},
-    {.name = "listener", .optional = false, .node = 349},
-    {.name = "expected_execution_revision", .optional = true, .node = 353},
-    {.name = "instance", .optional = true, .node = 354},
-    {.name = "module", .optional = false, .node = 355},
-    {.name = "provider", .optional = true, .node = 356},
-    {.name = "error", .optional = false, .node = 359},
-    {.name = "instance", .optional = true, .node = 361},
-    {.name = "module", .optional = false, .node = 362},
-    {.name = "provider", .optional = true, .node = 363},
-    {.name = "state", .optional = false, .node = 364},
-    {.name = "expected_execution_revision", .optional = true, .node = 372},
-    {.name = "instance", .optional = true, .node = 373},
-    {.name = "module", .optional = false, .node = 374},
-    {.name = "provider", .optional = true, .node = 375},
-    {.name = "error", .optional = false, .node = 378},
-    {.name = "instance", .optional = true, .node = 380},
-    {.name = "module", .optional = false, .node = 381},
-    {.name = "provider", .optional = true, .node = 382},
-    {.name = "state", .optional = false, .node = 383},
-    {.name = "host", .optional = false, .node = 385},
-    {.name = "port", .optional = false, .node = 386},
-    {.name = "profile", .optional = true, .node = 387},
-    {.name = "server_name", .optional = true, .node = 388},
-    {.name = "transport", .optional = false, .node = 389},
-    {.name = "path", .optional = false, .node = 391},
-    {.name = "profile", .optional = true, .node = 392},
-    {.name = "transport", .optional = false, .node = 393},
-    {.name = "action", .optional = false, .node = 396},
-    {.name = "expected_schema_commitment", .optional = false, .node = 397},
-    {.name = "expected_state_revision", .optional = false, .node = 398},
-    {.name = "target", .optional = false, .node = 399},
-    {.name = "action", .optional = false, .node = 401},
-    {.name = "expected_schema_commitment", .optional = false, .node = 402},
-    {.name = "expected_state_revision", .optional = false, .node = 403},
-    {.name = "target", .optional = false, .node = 404},
-    {.name = "value", .optional = false, .node = 405},
-    {.name = "error", .optional = false, .node = 408},
-    {.name = "staged", .optional = true, .node = 410},
-    {.name = "state_revision", .optional = false, .node = 411},
-    {.name = "target", .optional = false, .node = 412},
-    {.name = "expected_revision", .optional = false, .node = 414},
-    {.name = "permissions", .optional = false, .node = 415},
-    {.name = "target", .optional = false, .node = 417},
-    {.name = "error", .optional = false, .node = 420},
-    {.name = "state", .optional = false, .node = 422},
-    {.name = "target", .optional = false, .node = 423},
+    {.name = "shared_host", .optional = true, .node = 69},
+    {.name = "strategy", .optional = false, .node = 70},
+    {.name = "package", .optional = false, .node = 72},
+    {.name = "version", .optional = false, .node = 73},
+    {.name = "profile", .optional = false, .node = 75},
+    {.name = "public_key", .optional = false, .node = 76},
+    {.name = "intent", .optional = false, .node = 78},
+    {.name = "intent_revision", .optional = true, .node = 82},
+    {.name = "revision", .optional = false, .node = 83},
+    {.name = "execution", .optional = false, .node = 85},
+    {.name = "instance", .optional = false, .node = 86},
+    {.name = "module", .optional = false, .node = 87},
+    {.name = "target", .optional = false, .node = 90},
+    {.name = "state", .optional = false, .node = 92},
+    {.name = "target", .optional = false, .node = 93},
+    {.name = "target", .optional = false, .node = 95},
+    {.name = "schema", .optional = false, .node = 97},
+    {.name = "state_revision", .optional = false, .node = 98},
+    {.name = "target", .optional = false, .node = 99},
+    {.name = "target", .optional = false, .node = 101},
+    {.name = "state", .optional = false, .node = 103},
+    {.name = "target", .optional = false, .node = 104},
+    {.name = "status", .optional = false, .node = 108},
+    {.name = "permissions", .optional = false, .node = 110},
+    {.name = "status", .optional = false, .node = 112},
+    {.name = "target", .optional = false, .node = 114},
+    {.name = "execution", .optional = false, .node = 116},
+    {.name = "failure", .optional = true, .node = 117},
+    {.name = "realization", .optional = false, .node = 118},
+    {.name = "selection", .optional = true, .node = 122},
+    {.name = "state", .optional = false, .node = 123},
+    {.name = "target", .optional = false, .node = 124},
+    {.name = "target", .optional = false, .node = 126},
+    {.name = "state", .optional = false, .node = 128},
+    {.name = "target", .optional = false, .node = 129},
+    {.name = "instance", .optional = true, .node = 131},
+    {.name = "module", .optional = false, .node = 132},
+    {.name = "provider", .optional = true, .node = 133},
+    {.name = "execution", .optional = true, .node = 135},
+    {.name = "failure", .optional = true, .node = 136},
+    {.name = "instance", .optional = true, .node = 137},
+    {.name = "module", .optional = false, .node = 138},
+    {.name = "provider", .optional = true, .node = 139},
+    {.name = "reason", .optional = true, .node = 140},
+    {.name = "state", .optional = false, .node = 141},
+    {.name = "consumer", .optional = false, .node = 144},
+    {.name = "collection", .optional = false, .node = 147},
+    {.name = "kind", .optional = false, .node = 155},
+    {.name = "path", .optional = false, .node = 156},
+    {.name = "profile", .optional = false, .node = 157},
+    {.name = "ticket", .optional = false, .node = 158},
+    {.name = "endpoint", .optional = false, .node = 160},
+    {.name = "kind", .optional = false, .node = 161},
+    {.name = "provider", .optional = false, .node = 162},
+    {.name = "runtime", .optional = false, .node = 163},
+    {.name = "ticket", .optional = false, .node = 164},
+    {.name = "cursor", .optional = true, .node = 166},
+    {.name = "instance", .optional = true, .node = 167},
+    {.name = "limit", .optional = true, .node = 168},
+    {.name = "module", .optional = true, .node = 169},
+    {.name = "modules", .optional = false, .node = 171},
+    {.name = "next_cursor", .optional = true, .node = 173},
+    {.name = "cursor", .optional = true, .node = 175},
+    {.name = "limit", .optional = true, .node = 176},
+    {.name = "listener", .optional = true, .node = 177},
+    {.name = "provider", .optional = true, .node = 178},
+    {.name = "exports", .optional = false, .node = 180},
+    {.name = "next_cursor", .optional = true, .node = 182},
+    {.name = "cursor", .optional = true, .node = 184},
+    {.name = "limit", .optional = true, .node = 185},
+    {.name = "listeners", .optional = false, .node = 187},
+    {.name = "next_cursor", .optional = true, .node = 189},
+    {.name = "cursor", .optional = true, .node = 191},
+    {.name = "limit", .optional = true, .node = 192},
+    {.name = "module", .optional = true, .node = 193},
+    {.name = "provider", .optional = true, .node = 194},
+    {.name = "next_cursor", .optional = true, .node = 196},
+    {.name = "routes", .optional = false, .node = 197},
+    {.name = "execution", .optional = true, .node = 204},
+    {.name = "extends", .optional = true, .node = 205},
+    {.name = "failure", .optional = true, .node = 207},
+    {.name = "implements", .optional = true, .node = 208},
+    {.name = "instance", .optional = true, .node = 210},
+    {.name = "mode", .optional = false, .node = 211},
+    {.name = "module", .optional = false, .node = 212},
+    {.name = "primary_contract", .optional = true, .node = 213},
+    {.name = "provider", .optional = true, .node = 214},
+    {.name = "reason", .optional = true, .node = 215},
+    {.name = "remote", .optional = true, .node = 216},
+    {.name = "state", .optional = false, .node = 217},
+    {.name = "state_assignment", .optional = true, .node = 218},
+    {.name = "failure", .optional = true, .node = 220},
+    {.name = "instance", .optional = true, .node = 221},
+    {.name = "module", .optional = false, .node = 222},
+    {.name = "new_state", .optional = false, .node = 223},
+    {.name = "old_state", .optional = false, .node = 224},
+    {.name = "provider", .optional = true, .node = 225},
+    {.name = "reason", .optional = true, .node = 226},
+    {.name = "constraints", .optional = false, .node = 229},
+    {.name = "permission", .optional = false, .node = 230},
+    {.name = "state", .optional = false, .node = 232},
+    {.name = "target", .optional = false, .node = 233},
+    {.name = "application", .optional = false, .node = 235},
+    {.name = "failure", .optional = true, .node = 239},
+    {.name = "permissions", .optional = false, .node = 240},
+    {.name = "revision", .optional = false, .node = 242},
+    {.name = "enabled", .optional = false, .node = 245},
+    {.name = "listener", .optional = false, .node = 246},
+    {.name = "provider", .optional = false, .node = 247},
+    {.name = "alpn", .optional = true, .node = 252},
+    {.name = "host", .optional = false, .node = 253},
+    {.name = "port", .optional = false, .node = 254},
+    {.name = "profile", .optional = true, .node = 255},
+    {.name = "server_name", .optional = true, .node = 256},
+    {.name = "transport", .optional = false, .node = 257},
+    {.name = "expected_execution_revision", .optional = false, .node = 260},
+    {.name = "instance", .optional = false, .node = 261},
+    {.name = "module", .optional = false, .node = 262},
+    {.name = "error", .optional = false, .node = 265},
+    {.name = "instance", .optional = false, .node = 267},
+    {.name = "module", .optional = false, .node = 268},
+    {.name = "state", .optional = false, .node = 269},
+    {.name = "address", .optional = false, .node = 274},
+    {.name = "enabled", .optional = false, .node = 275},
+    {.name = "runtime_control_enabled", .optional = false, .node = 276},
+    {.name = "module", .optional = true, .node = 278},
+    {.name = "provider", .optional = true, .node = 279},
+    {.name = "runtime", .optional = false, .node = 280},
+    {.name = "request_key", .optional = false, .node = 282},
+    {.name = "route", .optional = false, .node = 283},
+    {.name = "route", .optional = false, .node = 285},
+    {.name = "reason", .optional = true, .node = 287},
+    {.name = "expected_execution_revision", .optional = false, .node = 290},
+    {.name = "target", .optional = false, .node = 291},
+    {.name = "error", .optional = false, .node = 295},
+    {.name = "methods", .optional = true, .node = 297},
+    {.name = "publish_events", .optional = true, .node = 299},
+    {.name = "subscribe_events", .optional = true, .node = 301},
+    {.name = "provider", .optional = false, .node = 304},
+    {.name = "target", .optional = false, .node = 305},
+    {.name = "code", .optional = false, .node = 307},
+    {.name = "message", .optional = true, .node = 308},
+    {.name = "access", .optional = false, .node = 310},
+    {.name = "consumer", .optional = false, .node = 311},
+    {.name = "decision_id", .optional = true, .node = 312},
+    {.name = "expected_contract", .optional = true, .node = 313},
+    {.name = "expires_at", .optional = true, .node = 314},
+    {.name = "failure", .optional = true, .node = 315},
+    {.name = "instance", .optional = true, .node = 316},
+    {.name = "invocation", .optional = true, .node = 317},
+    {.name = "module", .optional = false, .node = 318},
+    {.name = "route", .optional = false, .node = 319},
+    {.name = "state", .optional = false, .node = 320},
+    {.name = "target_provider", .optional = false, .node = 321},
+    {.name = "module", .optional = true, .node = 329},
+    {.name = "new_state", .optional = false, .node = 330},
+    {.name = "old_state", .optional = false, .node = 331},
+    {.name = "provider", .optional = true, .node = 332},
+    {.name = "reason", .optional = true, .node = 333},
+    {.name = "route", .optional = false, .node = 334},
+    {.name = "address", .optional = false, .node = 340},
+    {.name = "runtime_instance_id", .optional = true, .node = 341},
+    {.name = "export", .optional = false, .node = 344},
+    {.name = "export", .optional = false, .node = 346},
+    {.name = "listener", .optional = false, .node = 348},
+    {.name = "listener", .optional = false, .node = 350},
+    {.name = "expected_execution_revision", .optional = true, .node = 354},
+    {.name = "instance", .optional = true, .node = 355},
+    {.name = "module", .optional = false, .node = 356},
+    {.name = "provider", .optional = true, .node = 357},
+    {.name = "error", .optional = false, .node = 360},
+    {.name = "instance", .optional = true, .node = 362},
+    {.name = "module", .optional = false, .node = 363},
+    {.name = "provider", .optional = true, .node = 364},
+    {.name = "state", .optional = false, .node = 365},
+    {.name = "expected_execution_revision", .optional = true, .node = 373},
+    {.name = "instance", .optional = true, .node = 374},
+    {.name = "module", .optional = false, .node = 375},
+    {.name = "provider", .optional = true, .node = 376},
+    {.name = "error", .optional = false, .node = 379},
+    {.name = "instance", .optional = true, .node = 381},
+    {.name = "module", .optional = false, .node = 382},
+    {.name = "provider", .optional = true, .node = 383},
+    {.name = "state", .optional = false, .node = 384},
+    {.name = "host", .optional = false, .node = 386},
+    {.name = "port", .optional = false, .node = 387},
+    {.name = "profile", .optional = true, .node = 388},
+    {.name = "server_name", .optional = true, .node = 389},
+    {.name = "transport", .optional = false, .node = 390},
+    {.name = "path", .optional = false, .node = 392},
+    {.name = "profile", .optional = true, .node = 393},
+    {.name = "transport", .optional = false, .node = 394},
+    {.name = "action", .optional = false, .node = 397},
+    {.name = "expected_schema_commitment", .optional = false, .node = 398},
+    {.name = "expected_state_revision", .optional = false, .node = 399},
+    {.name = "target", .optional = false, .node = 400},
+    {.name = "action", .optional = false, .node = 402},
+    {.name = "expected_schema_commitment", .optional = false, .node = 403},
+    {.name = "expected_state_revision", .optional = false, .node = 404},
+    {.name = "target", .optional = false, .node = 405},
+    {.name = "value", .optional = false, .node = 406},
+    {.name = "error", .optional = false, .node = 409},
+    {.name = "staged", .optional = true, .node = 411},
+    {.name = "state_revision", .optional = false, .node = 412},
+    {.name = "target", .optional = false, .node = 413},
+    {.name = "expected_revision", .optional = false, .node = 415},
+    {.name = "permissions", .optional = false, .node = 416},
+    {.name = "target", .optional = false, .node = 418},
+    {.name = "error", .optional = false, .node = 421},
+    {.name = "state", .optional = false, .node = 423},
+    {.name = "target", .optional = false, .node = 424},
 }};
-inline constexpr std::array<std::uint32_t, 312> indices{{
+inline constexpr std::array<std::uint32_t, 313> indices{{
     1,
     0,
     6,
@@ -2426,8 +2429,9 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     0,
     0,
-    1,
+    2,
     0,
+    1,
     66,
     67,
     68,
@@ -2438,9 +2442,9 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     2,
     1,
-    78,
     79,
     80,
+    81,
     2,
     1,
     0,
@@ -2454,8 +2458,8 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     0,
     1,
-    106,
-    108,
+    107,
+    109,
     0,
     1,
     0,
@@ -2466,9 +2470,9 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     3,
     2,
-    118,
     119,
     120,
+    121,
     0,
     0,
     1,
@@ -2484,12 +2488,12 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     0,
     0,
-    148,
     149,
     150,
     151,
-    153,
-    158,
+    152,
+    154,
+    159,
     0,
     1,
     3,
@@ -2521,9 +2525,9 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     3,
     1,
     0,
-    199,
     200,
     201,
+    202,
     5,
     11,
     6,
@@ -2552,14 +2556,14 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     3,
     0,
     2,
-    235,
     236,
     237,
+    238,
     0,
     1,
     2,
-    248,
     249,
+    250,
     0,
     1,
     2,
@@ -2569,14 +2573,14 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     2,
     1,
     0,
-    263,
-    265,
+    264,
+    266,
     0,
     2,
     1,
     0,
-    270,
     271,
+    272,
     0,
     1,
     2,
@@ -2589,8 +2593,8 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     1,
     0,
-    292,
     293,
+    294,
     0,
     0,
     1,
@@ -2611,20 +2615,20 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     2,
     11,
     3,
-    322,
     323,
     324,
     325,
     326,
+    327,
     5,
     0,
     4,
     3,
     1,
     2,
-    335,
     336,
     337,
+    338,
     0,
     1,
     0,
@@ -2635,24 +2639,24 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     1,
     3,
     0,
-    358,
-    360,
+    359,
+    361,
     0,
     3,
     1,
     0,
     2,
-    366,
     367,
     368,
     369,
     370,
+    371,
     2,
     1,
     3,
     0,
-    377,
-    379,
+    378,
+    380,
     0,
     3,
     1,
@@ -2666,8 +2670,8 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     0,
     1,
     2,
-    395,
-    400,
+    396,
+    401,
     0,
     3,
     2,
@@ -2677,8 +2681,8 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     3,
     2,
     1,
-    407,
-    409,
+    408,
+    410,
     0,
     0,
     2,
@@ -2686,8 +2690,8 @@ inline constexpr std::array<std::uint32_t, 312> indices{{
     2,
     1,
     0,
-    419,
-    421,
+    420,
+    422,
     0,
     0,
     1,
@@ -2927,109 +2931,109 @@ inline constexpr std::array<::logos::sdk::schema::Decl, 126> decls{{
     {.name = "logos.runtime_control.establish_route_request", .body = 44},
     {.name = "logos.runtime_control.establish_route_response", .body = 50},
     {.name = "logos.runtime_control.execution_selection", .body = 56},
-    {.name = "logos.runtime_control.execution_state", .body = 76},
-    {.name = "logos.runtime_control.execution_state_changed_event", .body = 83},
-    {.name = "logos.runtime_control.failure_code", .body = 87},
+    {.name = "logos.runtime_control.execution_state", .body = 77},
+    {.name = "logos.runtime_control.execution_state_changed_event", .body = 84},
+    {.name = "logos.runtime_control.failure_code", .body = 88},
     {.name = "logos.runtime_control.get_configuration", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_configuration_request", .body = 88},
-    {.name = "logos.runtime_control.get_configuration_response", .body = 90},
+    {.name = "logos.runtime_control.get_configuration_request", .body = 89},
+    {.name = "logos.runtime_control.get_configuration_response", .body = 91},
     {.name = "logos.runtime_control.get_configuration_schema", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_configuration_schema_request", .body = 93},
-    {.name = "logos.runtime_control.get_configuration_schema_response", .body = 95},
+    {.name = "logos.runtime_control.get_configuration_schema_request", .body = 94},
+    {.name = "logos.runtime_control.get_configuration_schema_response", .body = 96},
     {.name = "logos.runtime_control.get_configuration_summary", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_configuration_summary_request", .body = 99},
-    {.name = "logos.runtime_control.get_configuration_summary_response", .body = 101},
+    {.name = "logos.runtime_control.get_configuration_summary_request", .body = 100},
+    {.name = "logos.runtime_control.get_configuration_summary_response", .body = 102},
     {.name = "logos.runtime_control.get_execution_permissions", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_execution_permissions_request", .body = 104},
-    {.name = "logos.runtime_control.get_execution_permissions_response", .body = 105},
+    {.name = "logos.runtime_control.get_execution_permissions_request", .body = 105},
+    {.name = "logos.runtime_control.get_execution_permissions_response", .body = 106},
     {.name = "logos.runtime_control.get_execution_summary", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_execution_summary_request", .body = 112},
-    {.name = "logos.runtime_control.get_execution_summary_response", .body = 114},
+    {.name = "logos.runtime_control.get_execution_summary_request", .body = 113},
+    {.name = "logos.runtime_control.get_execution_summary_response", .body = 115},
     {.name = "logos.runtime_control.get_permission_settings", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_permission_settings_request", .body = 124},
-    {.name = "logos.runtime_control.get_permission_settings_response", .body = 126},
+    {.name = "logos.runtime_control.get_permission_settings_request", .body = 125},
+    {.name = "logos.runtime_control.get_permission_settings_response", .body = 127},
     {.name = "logos.runtime_control.get_readiness", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_readiness_request", .body = 129},
-    {.name = "logos.runtime_control.get_readiness_response", .body = 133},
+    {.name = "logos.runtime_control.get_readiness_request", .body = 130},
+    {.name = "logos.runtime_control.get_readiness_response", .body = 134},
     {.name = "logos.runtime_control.get_self", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.get_self_request", .body = 141},
-    {.name = "logos.runtime_control.get_self_response", .body = 142},
-    {.name = "logos.runtime_control.host_name", .body = 144},
-    {.name = "logos.runtime_control.inventory_changed_event", .body = 145},
-    {.name = "logos.runtime_control.inventory_collection", .body = 147},
-    {.name = "logos.runtime_control.invocation_descriptor", .body = 152},
+    {.name = "logos.runtime_control.get_self_request", .body = 142},
+    {.name = "logos.runtime_control.get_self_response", .body = 143},
+    {.name = "logos.runtime_control.host_name", .body = 145},
+    {.name = "logos.runtime_control.inventory_changed_event", .body = 146},
+    {.name = "logos.runtime_control.inventory_collection", .body = 148},
+    {.name = "logos.runtime_control.invocation_descriptor", .body = 153},
     {.name = "logos.runtime_control.list_modules", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.list_modules_request", .body = 164},
-    {.name = "logos.runtime_control.list_modules_response", .body = 169},
+    {.name = "logos.runtime_control.list_modules_request", .body = 165},
+    {.name = "logos.runtime_control.list_modules_response", .body = 170},
     {.name = "logos.runtime_control.list_provider_exports", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.list_provider_exports_request", .body = 173},
-    {.name = "logos.runtime_control.list_provider_exports_response", .body = 178},
+    {.name = "logos.runtime_control.list_provider_exports_request", .body = 174},
+    {.name = "logos.runtime_control.list_provider_exports_response", .body = 179},
     {.name = "logos.runtime_control.list_remote_listeners", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.list_remote_listeners_request", .body = 182},
-    {.name = "logos.runtime_control.list_remote_listeners_response", .body = 185},
+    {.name = "logos.runtime_control.list_remote_listeners_request", .body = 183},
+    {.name = "logos.runtime_control.list_remote_listeners_response", .body = 186},
     {.name = "logos.runtime_control.list_routes", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.list_routes_request", .body = 189},
-    {.name = "logos.runtime_control.list_routes_response", .body = 194},
-    {.name = "logos.runtime_control.mode", .body = 198},
-    {.name = "logos.runtime_control.module_record", .body = 202},
-    {.name = "logos.runtime_control.module_state_changed_event", .body = 218},
-    {.name = "logos.runtime_control.path", .body = 226},
-    {.name = "logos.runtime_control.permission_setting", .body = 227},
-    {.name = "logos.runtime_control.permission_settings_changed_event", .body = 230},
-    {.name = "logos.runtime_control.permission_settings_state", .body = 233},
-    {.name = "logos.runtime_control.port", .body = 242},
-    {.name = "logos.runtime_control.provider_export_record", .body = 243},
-    {.name = "logos.runtime_control.provider_requirement_cardinality", .body = 247},
-    {.name = "logos.runtime_control.quic_runtime_address", .body = 250},
-    {.name = "logos.runtime_control.reason", .body = 257},
+    {.name = "logos.runtime_control.list_routes_request", .body = 190},
+    {.name = "logos.runtime_control.list_routes_response", .body = 195},
+    {.name = "logos.runtime_control.mode", .body = 199},
+    {.name = "logos.runtime_control.module_record", .body = 203},
+    {.name = "logos.runtime_control.module_state_changed_event", .body = 219},
+    {.name = "logos.runtime_control.path", .body = 227},
+    {.name = "logos.runtime_control.permission_setting", .body = 228},
+    {.name = "logos.runtime_control.permission_settings_changed_event", .body = 231},
+    {.name = "logos.runtime_control.permission_settings_state", .body = 234},
+    {.name = "logos.runtime_control.port", .body = 243},
+    {.name = "logos.runtime_control.provider_export_record", .body = 244},
+    {.name = "logos.runtime_control.provider_requirement_cardinality", .body = 248},
+    {.name = "logos.runtime_control.quic_runtime_address", .body = 251},
+    {.name = "logos.runtime_control.reason", .body = 258},
     {.name = "logos.runtime_control.recover_module", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.recover_module_request", .body = 258},
-    {.name = "logos.runtime_control.recover_module_response", .body = 262},
-    {.name = "logos.runtime_control.remote_listener_address", .body = 269},
-    {.name = "logos.runtime_control.remote_listener_record", .body = 272},
-    {.name = "logos.runtime_control.remote_provider_target", .body = 276},
+    {.name = "logos.runtime_control.recover_module_request", .body = 259},
+    {.name = "logos.runtime_control.recover_module_response", .body = 263},
+    {.name = "logos.runtime_control.remote_listener_address", .body = 270},
+    {.name = "logos.runtime_control.remote_listener_record", .body = 273},
+    {.name = "logos.runtime_control.remote_provider_target", .body = 277},
     {.name = "logos.runtime_control.renew_route", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.renew_route_request", .body = 280},
-    {.name = "logos.runtime_control.renew_route_response", .body = 283},
+    {.name = "logos.runtime_control.renew_route_request", .body = 281},
+    {.name = "logos.runtime_control.renew_route_response", .body = 284},
     {.name = "logos.runtime_control.report_failure", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.report_failure_request", .body = 285},
-    {.name = "logos.runtime_control.report_failure_response", .body = 287},
+    {.name = "logos.runtime_control.report_failure_request", .body = 286},
+    {.name = "logos.runtime_control.report_failure_response", .body = 288},
     {.name = "logos.runtime_control.retire_module", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.retire_module_request", .body = 288},
-    {.name = "logos.runtime_control.retire_module_response", .body = 291},
-    {.name = "logos.runtime_control.route_access", .body = 295},
-    {.name = "logos.runtime_control.route_continuation", .body = 302},
-    {.name = "logos.runtime_control.route_failure", .body = 305},
-    {.name = "logos.runtime_control.route_record", .body = 308},
-    {.name = "logos.runtime_control.route_state", .body = 321},
-    {.name = "logos.runtime_control.route_state_changed_event", .body = 327},
-    {.name = "logos.runtime_control.runtime_address", .body = 334},
-    {.name = "logos.runtime_control.runtime_endpoint", .body = 338},
-    {.name = "logos.runtime_control.server_name", .body = 341},
+    {.name = "logos.runtime_control.retire_module_request", .body = 289},
+    {.name = "logos.runtime_control.retire_module_response", .body = 292},
+    {.name = "logos.runtime_control.route_access", .body = 296},
+    {.name = "logos.runtime_control.route_continuation", .body = 303},
+    {.name = "logos.runtime_control.route_failure", .body = 306},
+    {.name = "logos.runtime_control.route_record", .body = 309},
+    {.name = "logos.runtime_control.route_state", .body = 322},
+    {.name = "logos.runtime_control.route_state_changed_event", .body = 328},
+    {.name = "logos.runtime_control.runtime_address", .body = 335},
+    {.name = "logos.runtime_control.runtime_endpoint", .body = 339},
+    {.name = "logos.runtime_control.server_name", .body = 342},
     {.name = "logos.runtime_control.set_provider_export", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.set_provider_export_request", .body = 342},
-    {.name = "logos.runtime_control.set_provider_export_response", .body = 344},
+    {.name = "logos.runtime_control.set_provider_export_request", .body = 343},
+    {.name = "logos.runtime_control.set_provider_export_response", .body = 345},
     {.name = "logos.runtime_control.set_remote_listener", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.set_remote_listener_request", .body = 346},
-    {.name = "logos.runtime_control.set_remote_listener_response", .body = 348},
+    {.name = "logos.runtime_control.set_remote_listener_request", .body = 347},
+    {.name = "logos.runtime_control.set_remote_listener_response", .body = 349},
     {.name = "logos.runtime_control.shutdown_runtime", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.shutdown_runtime_request", .body = 350},
-    {.name = "logos.runtime_control.shutdown_runtime_response", .body = 351},
+    {.name = "logos.runtime_control.shutdown_runtime_request", .body = 351},
+    {.name = "logos.runtime_control.shutdown_runtime_response", .body = 352},
     {.name = "logos.runtime_control.start_module", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.start_module_request", .body = 352},
-    {.name = "logos.runtime_control.start_module_response", .body = 357},
-    {.name = "logos.runtime_control.state", .body = 365},
+    {.name = "logos.runtime_control.start_module_request", .body = 353},
+    {.name = "logos.runtime_control.start_module_response", .body = 358},
+    {.name = "logos.runtime_control.state", .body = 366},
     {.name = "logos.runtime_control.stop_module", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.stop_module_request", .body = 371},
-    {.name = "logos.runtime_control.stop_module_response", .body = 376},
-    {.name = "logos.runtime_control.tls_tcp_runtime_address", .body = 384},
-    {.name = "logos.runtime_control.unix_stream_runtime_address", .body = 390},
+    {.name = "logos.runtime_control.stop_module_request", .body = 372},
+    {.name = "logos.runtime_control.stop_module_response", .body = 377},
+    {.name = "logos.runtime_control.tls_tcp_runtime_address", .body = 385},
+    {.name = "logos.runtime_control.unix_stream_runtime_address", .body = 391},
     {.name = "logos.runtime_control.update_configuration", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.update_configuration_request", .body = 394},
-    {.name = "logos.runtime_control.update_configuration_response", .body = 406},
+    {.name = "logos.runtime_control.update_configuration_request", .body = 395},
+    {.name = "logos.runtime_control.update_configuration_response", .body = 407},
     {.name = "logos.runtime_control.update_permission_settings", .body = ::logos::sdk::schema::kNone},
-    {.name = "logos.runtime_control.update_permission_settings_request", .body = 413},
-    {.name = "logos.runtime_control.update_permission_settings_response", .body = 418},
+    {.name = "logos.runtime_control.update_permission_settings_request", .body = 414},
+    {.name = "logos.runtime_control.update_permission_settings_response", .body = 419},
 }};
 inline constexpr std::array<const ::logos::sdk::schema::Document*, 3> imports{{
     &::logos::sdk::gen::doc_logos_NS_module_configuration::document,
@@ -3038,7 +3042,7 @@ inline constexpr std::array<const ::logos::sdk::schema::Document*, 3> imports{{
 }};
 inline constexpr ::logos::sdk::schema::Document document{
     .name_space = "logos.runtime_control",
-    .root = {0x24, 0x06, 0x60, 0x54, 0x0d, 0x02, 0x53, 0xe6, 0x30, 0x48, 0x45, 0x94, 0xbb, 0x55, 0xe1, 0xff, 0x61, 0x80, 0x00, 0x86, 0x33, 0xa1, 0xcf, 0x46, 0xac, 0xd3, 0x7c, 0x81, 0x43, 0x42, 0xb0, 0xd3},
+    .root = {0xa3, 0xa8, 0x69, 0x33, 0x2f, 0x3e, 0xf4, 0xe7, 0xe2, 0xdb, 0x40, 0x18, 0xb9, 0xf1, 0xf3, 0x1d, 0xdd, 0x4b, 0xc2, 0x99, 0x52, 0x7b, 0x19, 0x4d, 0xc5, 0x72, 0xdb, 0xba, 0xa6, 0x6a, 0xdd, 0x92},
     .nodes = nodes,
     .fields = fields,
     .indices = indices,
@@ -3547,7 +3551,7 @@ struct Codec<::logos::runtime_control::Execution_selection_Implementation_AR_Hos
 template <>
 struct Codec<::logos::runtime_control::Execution_selection_Package> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 70}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 71}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_selection_Package& x);
     static void write(EncWork& w, const ::logos::runtime_control::Execution_selection_Package& x);
 };
@@ -3555,7 +3559,7 @@ struct Codec<::logos::runtime_control::Execution_selection_Package> {
 template <>
 struct Codec<::logos::runtime_control::Execution_selection_Signer> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 73}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 74}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_selection_Signer& x);
     static void write(EncWork& w, const ::logos::runtime_control::Execution_selection_Signer& x);
 };
@@ -3563,7 +3567,7 @@ struct Codec<::logos::runtime_control::Execution_selection_Signer> {
 template <>
 struct Codec<::logos::runtime_control::Execution_state> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 76}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 77}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Execution_state& x);
 };
@@ -3571,7 +3575,7 @@ struct Codec<::logos::runtime_control::Execution_state> {
 template <>
 struct Codec<::logos::runtime_control::Execution_state_Intent> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 77}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 78}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_state_Intent& x);
     static void write(EncWork& w, const ::logos::runtime_control::Execution_state_Intent& x);
 };
@@ -3579,7 +3583,7 @@ struct Codec<::logos::runtime_control::Execution_state_Intent> {
 template <>
 struct Codec<::logos::runtime_control::Execution_state_changed_event> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 83}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 84}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_state_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Execution_state_changed_event& x);
 };
@@ -3587,7 +3591,7 @@ struct Codec<::logos::runtime_control::Execution_state_changed_event> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 88}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 89}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_request& x);
 };
@@ -3595,7 +3599,7 @@ struct Codec<::logos::runtime_control::Get_configuration_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 90}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 91}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_response& x);
 };
@@ -3603,7 +3607,7 @@ struct Codec<::logos::runtime_control::Get_configuration_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_schema_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 93}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 94}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_request& x);
 };
@@ -3611,7 +3615,7 @@ struct Codec<::logos::runtime_control::Get_configuration_schema_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_schema_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 95}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 96}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_schema_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_schema_response& x);
 };
@@ -3619,7 +3623,7 @@ struct Codec<::logos::runtime_control::Get_configuration_schema_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_summary_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 99}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 100}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_request& x);
 };
@@ -3627,7 +3631,7 @@ struct Codec<::logos::runtime_control::Get_configuration_summary_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_configuration_summary_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 101}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 102}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_configuration_summary_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_configuration_summary_response& x);
 };
@@ -3635,7 +3639,7 @@ struct Codec<::logos::runtime_control::Get_configuration_summary_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_execution_permissions_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 104}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_request& x);
 };
@@ -3643,7 +3647,7 @@ struct Codec<::logos::runtime_control::Get_execution_permissions_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_execution_permissions_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 105}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 106}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_response& x);
 };
@@ -3651,7 +3655,7 @@ struct Codec<::logos::runtime_control::Get_execution_permissions_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Unavailable> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 106}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 107}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response_AR_Unavailable& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_response_AR_Unavailable& x);
 };
@@ -3659,7 +3663,7 @@ struct Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Una
 template <>
 struct Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Available> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 108}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 109}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response_AR_Available& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_permissions_response_AR_Available& x);
 };
@@ -3667,7 +3671,7 @@ struct Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Ava
 template <>
 struct Codec<::logos::runtime_control::Get_execution_summary_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 112}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 113}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_request& x);
 };
@@ -3675,7 +3679,7 @@ struct Codec<::logos::runtime_control::Get_execution_summary_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_execution_summary_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 114}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 115}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response& x);
 };
@@ -3683,7 +3687,7 @@ struct Codec<::logos::runtime_control::Get_execution_summary_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_execution_summary_response_Realization> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 117}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 118}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_response_Realization& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response_Realization& x);
 };
@@ -3691,7 +3695,7 @@ struct Codec<::logos::runtime_control::Get_execution_summary_response_Realizatio
 template <>
 struct Codec<::logos::runtime_control::Get_permission_settings_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 124}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 125}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_request& x);
 };
@@ -3699,7 +3703,7 @@ struct Codec<::logos::runtime_control::Get_permission_settings_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_permission_settings_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 126}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 127}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_permission_settings_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_permission_settings_response& x);
 };
@@ -3707,7 +3711,7 @@ struct Codec<::logos::runtime_control::Get_permission_settings_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_readiness_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 129}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 130}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_readiness_request& x);
 };
@@ -3715,7 +3719,7 @@ struct Codec<::logos::runtime_control::Get_readiness_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_readiness_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 133}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 134}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_readiness_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_readiness_response& x);
 };
@@ -3723,7 +3727,7 @@ struct Codec<::logos::runtime_control::Get_readiness_response> {
 template <>
 struct Codec<::logos::runtime_control::Get_self_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 141}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_self_request& x);
 };
@@ -3731,7 +3735,7 @@ struct Codec<::logos::runtime_control::Get_self_request> {
 template <>
 struct Codec<::logos::runtime_control::Get_self_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 142}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 143}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_self_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Get_self_response& x);
 };
@@ -3739,7 +3743,7 @@ struct Codec<::logos::runtime_control::Get_self_response> {
 template <>
 struct Codec<::logos::runtime_control::Inventory_changed_event> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 145}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 146}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Inventory_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Inventory_changed_event& x);
 };
@@ -3747,7 +3751,7 @@ struct Codec<::logos::runtime_control::Inventory_changed_event> {
 template <>
 struct Codec<::logos::runtime_control::Inventory_collection> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 147}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 148}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Inventory_collection& x);
     static void write(EncWork& w, const ::logos::runtime_control::Inventory_collection& x);
 };
@@ -3755,7 +3759,7 @@ struct Codec<::logos::runtime_control::Inventory_collection> {
 template <>
 struct Codec<::logos::runtime_control::Invocation_descriptor> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 152}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 153}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Invocation_descriptor& x);
     static void write(EncWork& w, const ::logos::runtime_control::Invocation_descriptor& x);
 };
@@ -3763,7 +3767,7 @@ struct Codec<::logos::runtime_control::Invocation_descriptor> {
 template <>
 struct Codec<::logos::runtime_control::Invocation_descriptor_AR0> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 153}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 154}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Invocation_descriptor_AR0& x);
     static void write(EncWork& w, const ::logos::runtime_control::Invocation_descriptor_AR0& x);
 };
@@ -3771,7 +3775,7 @@ struct Codec<::logos::runtime_control::Invocation_descriptor_AR0> {
 template <>
 struct Codec<::logos::runtime_control::Invocation_descriptor_AR1> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 158}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 159}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Invocation_descriptor_AR1& x);
     static void write(EncWork& w, const ::logos::runtime_control::Invocation_descriptor_AR1& x);
 };
@@ -3779,7 +3783,7 @@ struct Codec<::logos::runtime_control::Invocation_descriptor_AR1> {
 template <>
 struct Codec<::logos::runtime_control::List_modules_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 164}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 165}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_modules_request& x);
 };
@@ -3787,7 +3791,7 @@ struct Codec<::logos::runtime_control::List_modules_request> {
 template <>
 struct Codec<::logos::runtime_control::List_modules_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 169}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 170}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_modules_response& x);
 };
@@ -3795,7 +3799,7 @@ struct Codec<::logos::runtime_control::List_modules_response> {
 template <>
 struct Codec<::logos::runtime_control::List_provider_exports_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 173}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 174}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_provider_exports_request& x);
 };
@@ -3803,7 +3807,7 @@ struct Codec<::logos::runtime_control::List_provider_exports_request> {
 template <>
 struct Codec<::logos::runtime_control::List_provider_exports_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 178}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 179}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_provider_exports_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_provider_exports_response& x);
 };
@@ -3811,7 +3815,7 @@ struct Codec<::logos::runtime_control::List_provider_exports_response> {
 template <>
 struct Codec<::logos::runtime_control::List_remote_listeners_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 182}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 183}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_request& x);
 };
@@ -3819,7 +3823,7 @@ struct Codec<::logos::runtime_control::List_remote_listeners_request> {
 template <>
 struct Codec<::logos::runtime_control::List_remote_listeners_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 185}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 186}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_remote_listeners_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_remote_listeners_response& x);
 };
@@ -3827,7 +3831,7 @@ struct Codec<::logos::runtime_control::List_remote_listeners_response> {
 template <>
 struct Codec<::logos::runtime_control::List_routes_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 189}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 190}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_routes_request& x);
 };
@@ -3835,7 +3839,7 @@ struct Codec<::logos::runtime_control::List_routes_request> {
 template <>
 struct Codec<::logos::runtime_control::List_routes_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 194}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 195}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_routes_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::List_routes_response& x);
 };
@@ -3843,7 +3847,7 @@ struct Codec<::logos::runtime_control::List_routes_response> {
 template <>
 struct Codec<::logos::runtime_control::Mode> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 198}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 199}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Mode& x);
     static void write(EncWork& w, const ::logos::runtime_control::Mode& x);
 };
@@ -3851,7 +3855,7 @@ struct Codec<::logos::runtime_control::Mode> {
 template <>
 struct Codec<::logos::runtime_control::Module_record> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 202}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 203}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Module_record& x);
     static void write(EncWork& w, const ::logos::runtime_control::Module_record& x);
 };
@@ -3859,7 +3863,7 @@ struct Codec<::logos::runtime_control::Module_record> {
 template <>
 struct Codec<::logos::runtime_control::Module_state_changed_event> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 218}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 219}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Module_state_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Module_state_changed_event& x);
 };
@@ -3867,7 +3871,7 @@ struct Codec<::logos::runtime_control::Module_state_changed_event> {
 template <>
 struct Codec<::logos::runtime_control::Permission_setting> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 227}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 228}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Permission_setting& x);
     static void write(EncWork& w, const ::logos::runtime_control::Permission_setting& x);
 };
@@ -3875,7 +3879,7 @@ struct Codec<::logos::runtime_control::Permission_setting> {
 template <>
 struct Codec<::logos::runtime_control::Permission_settings_changed_event> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 230}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 231}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Permission_settings_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Permission_settings_changed_event& x);
 };
@@ -3883,7 +3887,7 @@ struct Codec<::logos::runtime_control::Permission_settings_changed_event> {
 template <>
 struct Codec<::logos::runtime_control::Permission_settings_state> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 233}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 234}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Permission_settings_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Permission_settings_state& x);
 };
@@ -3891,7 +3895,7 @@ struct Codec<::logos::runtime_control::Permission_settings_state> {
 template <>
 struct Codec<::logos::runtime_control::Permission_settings_state_Application> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 234}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 235}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Permission_settings_state_Application& x);
     static void write(EncWork& w, const ::logos::runtime_control::Permission_settings_state_Application& x);
 };
@@ -3899,7 +3903,7 @@ struct Codec<::logos::runtime_control::Permission_settings_state_Application> {
 template <>
 struct Codec<::logos::runtime_control::Provider_export_record> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 243}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 244}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Provider_export_record& x);
     static void write(EncWork& w, const ::logos::runtime_control::Provider_export_record& x);
 };
@@ -3907,7 +3911,7 @@ struct Codec<::logos::runtime_control::Provider_export_record> {
 template <>
 struct Codec<::logos::runtime_control::Provider_requirement_cardinality> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 247}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 248}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Provider_requirement_cardinality& x);
     static void write(EncWork& w, const ::logos::runtime_control::Provider_requirement_cardinality& x);
 };
@@ -3915,7 +3919,7 @@ struct Codec<::logos::runtime_control::Provider_requirement_cardinality> {
 template <>
 struct Codec<::logos::runtime_control::Quic_runtime_address> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 250}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 251}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Quic_runtime_address& x);
     static void write(EncWork& w, const ::logos::runtime_control::Quic_runtime_address& x);
 };
@@ -3923,7 +3927,7 @@ struct Codec<::logos::runtime_control::Quic_runtime_address> {
 template <>
 struct Codec<::logos::runtime_control::Recover_module_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 258}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 259}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Recover_module_request& x);
 };
@@ -3931,7 +3935,7 @@ struct Codec<::logos::runtime_control::Recover_module_request> {
 template <>
 struct Codec<::logos::runtime_control::Recover_module_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 262}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 263}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Recover_module_response& x);
 };
@@ -3939,7 +3943,7 @@ struct Codec<::logos::runtime_control::Recover_module_response> {
 template <>
 struct Codec<::logos::runtime_control::Recover_module_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 263}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 264}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Recover_module_response_AR_Map_error& x);
 };
@@ -3947,7 +3951,7 @@ struct Codec<::logos::runtime_control::Recover_module_response_AR_Map_error> {
 template <>
 struct Codec<::logos::runtime_control::Recover_module_response_AR_Map_instance_module_state> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 265}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 266}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Recover_module_response_AR_Map_instance_module_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Recover_module_response_AR_Map_instance_module_state& x);
 };
@@ -3955,7 +3959,7 @@ struct Codec<::logos::runtime_control::Recover_module_response_AR_Map_instance_m
 template <>
 struct Codec<::logos::runtime_control::Remote_listener_address> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 269}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 270}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Remote_listener_address& x);
     static void write(EncWork& w, const ::logos::runtime_control::Remote_listener_address& x);
 };
@@ -3963,7 +3967,7 @@ struct Codec<::logos::runtime_control::Remote_listener_address> {
 template <>
 struct Codec<::logos::runtime_control::Remote_listener_record> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 272}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 273}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Remote_listener_record& x);
     static void write(EncWork& w, const ::logos::runtime_control::Remote_listener_record& x);
 };
@@ -3971,7 +3975,7 @@ struct Codec<::logos::runtime_control::Remote_listener_record> {
 template <>
 struct Codec<::logos::runtime_control::Remote_provider_target> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 276}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 277}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Remote_provider_target& x);
     static void write(EncWork& w, const ::logos::runtime_control::Remote_provider_target& x);
 };
@@ -3979,7 +3983,7 @@ struct Codec<::logos::runtime_control::Remote_provider_target> {
 template <>
 struct Codec<::logos::runtime_control::Renew_route_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 280}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 281}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Renew_route_request& x);
 };
@@ -3987,7 +3991,7 @@ struct Codec<::logos::runtime_control::Renew_route_request> {
 template <>
 struct Codec<::logos::runtime_control::Renew_route_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 283}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 284}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Renew_route_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Renew_route_response& x);
 };
@@ -3995,7 +3999,7 @@ struct Codec<::logos::runtime_control::Renew_route_response> {
 template <>
 struct Codec<::logos::runtime_control::Report_failure_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 285}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 286}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Report_failure_request& x);
 };
@@ -4003,7 +4007,7 @@ struct Codec<::logos::runtime_control::Report_failure_request> {
 template <>
 struct Codec<::logos::runtime_control::Report_failure_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 287}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 288}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Report_failure_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Report_failure_response& x);
 };
@@ -4011,7 +4015,7 @@ struct Codec<::logos::runtime_control::Report_failure_response> {
 template <>
 struct Codec<::logos::runtime_control::Retire_module_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 288}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 289}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Retire_module_request& x);
 };
@@ -4019,7 +4023,7 @@ struct Codec<::logos::runtime_control::Retire_module_request> {
 template <>
 struct Codec<::logos::runtime_control::Retire_module_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 291}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 292}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Retire_module_response& x);
 };
@@ -4027,7 +4031,7 @@ struct Codec<::logos::runtime_control::Retire_module_response> {
 template <>
 struct Codec<::logos::runtime_control::Retire_module_response_AR_Map> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 292}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 293}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_response_AR_Map& x);
     static void write(EncWork& w, const ::logos::runtime_control::Retire_module_response_AR_Map& x);
 };
@@ -4035,7 +4039,7 @@ struct Codec<::logos::runtime_control::Retire_module_response_AR_Map> {
 template <>
 struct Codec<::logos::runtime_control::Retire_module_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 293}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 294}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Retire_module_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Retire_module_response_AR_Map_error& x);
 };
@@ -4043,7 +4047,7 @@ struct Codec<::logos::runtime_control::Retire_module_response_AR_Map_error> {
 template <>
 struct Codec<::logos::runtime_control::Route_access> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 295}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 296}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_access& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_access& x);
 };
@@ -4051,7 +4055,7 @@ struct Codec<::logos::runtime_control::Route_access> {
 template <>
 struct Codec<::logos::runtime_control::Route_continuation> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 302}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 303}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_continuation& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_continuation& x);
 };
@@ -4059,7 +4063,7 @@ struct Codec<::logos::runtime_control::Route_continuation> {
 template <>
 struct Codec<::logos::runtime_control::Route_failure> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 305}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 306}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_failure& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_failure& x);
 };
@@ -4067,7 +4071,7 @@ struct Codec<::logos::runtime_control::Route_failure> {
 template <>
 struct Codec<::logos::runtime_control::Route_record> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 308}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 309}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_record& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_record& x);
 };
@@ -4075,7 +4079,7 @@ struct Codec<::logos::runtime_control::Route_record> {
 template <>
 struct Codec<::logos::runtime_control::Route_state> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 321}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 322}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_state& x);
 };
@@ -4083,7 +4087,7 @@ struct Codec<::logos::runtime_control::Route_state> {
 template <>
 struct Codec<::logos::runtime_control::Route_state_changed_event> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 327}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 328}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Route_state_changed_event& x);
     static void write(EncWork& w, const ::logos::runtime_control::Route_state_changed_event& x);
 };
@@ -4091,7 +4095,7 @@ struct Codec<::logos::runtime_control::Route_state_changed_event> {
 template <>
 struct Codec<::logos::runtime_control::Runtime_address> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 334}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 335}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Runtime_address& x);
     static void write(EncWork& w, const ::logos::runtime_control::Runtime_address& x);
 };
@@ -4099,7 +4103,7 @@ struct Codec<::logos::runtime_control::Runtime_address> {
 template <>
 struct Codec<::logos::runtime_control::Runtime_endpoint> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 338}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 339}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Runtime_endpoint& x);
     static void write(EncWork& w, const ::logos::runtime_control::Runtime_endpoint& x);
 };
@@ -4107,7 +4111,7 @@ struct Codec<::logos::runtime_control::Runtime_endpoint> {
 template <>
 struct Codec<::logos::runtime_control::Set_provider_export_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 342}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 343}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Set_provider_export_request& x);
 };
@@ -4115,7 +4119,7 @@ struct Codec<::logos::runtime_control::Set_provider_export_request> {
 template <>
 struct Codec<::logos::runtime_control::Set_provider_export_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 344}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 345}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_provider_export_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Set_provider_export_response& x);
 };
@@ -4123,7 +4127,7 @@ struct Codec<::logos::runtime_control::Set_provider_export_response> {
 template <>
 struct Codec<::logos::runtime_control::Set_remote_listener_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 346}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 347}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_request& x);
 };
@@ -4131,7 +4135,7 @@ struct Codec<::logos::runtime_control::Set_remote_listener_request> {
 template <>
 struct Codec<::logos::runtime_control::Set_remote_listener_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 348}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 349}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Set_remote_listener_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Set_remote_listener_response& x);
 };
@@ -4139,7 +4143,7 @@ struct Codec<::logos::runtime_control::Set_remote_listener_response> {
 template <>
 struct Codec<::logos::runtime_control::Shutdown_runtime_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 350}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_request& x);
 };
@@ -4147,7 +4151,7 @@ struct Codec<::logos::runtime_control::Shutdown_runtime_request> {
 template <>
 struct Codec<::logos::runtime_control::Shutdown_runtime_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 351}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 352}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Shutdown_runtime_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Shutdown_runtime_response& x);
 };
@@ -4155,7 +4159,7 @@ struct Codec<::logos::runtime_control::Shutdown_runtime_response> {
 template <>
 struct Codec<::logos::runtime_control::Start_module_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 352}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 353}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Start_module_request& x);
 };
@@ -4163,7 +4167,7 @@ struct Codec<::logos::runtime_control::Start_module_request> {
 template <>
 struct Codec<::logos::runtime_control::Start_module_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 357}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 358}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Start_module_response& x);
 };
@@ -4171,7 +4175,7 @@ struct Codec<::logos::runtime_control::Start_module_response> {
 template <>
 struct Codec<::logos::runtime_control::Start_module_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 358}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 359}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Start_module_response_AR_Map_error& x);
 };
@@ -4179,7 +4183,7 @@ struct Codec<::logos::runtime_control::Start_module_response_AR_Map_error> {
 template <>
 struct Codec<::logos::runtime_control::Start_module_response_AR_Map_module_state> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 360}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 361}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Start_module_response_AR_Map_module_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Start_module_response_AR_Map_module_state& x);
 };
@@ -4187,7 +4191,7 @@ struct Codec<::logos::runtime_control::Start_module_response_AR_Map_module_state
 template <>
 struct Codec<::logos::runtime_control::State> {
     static constexpr bool scalar = true;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 365}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 366}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::State& x);
     static void write(EncWork& w, const ::logos::runtime_control::State& x);
 };
@@ -4195,7 +4199,7 @@ struct Codec<::logos::runtime_control::State> {
 template <>
 struct Codec<::logos::runtime_control::Stop_module_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 371}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 372}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Stop_module_request& x);
 };
@@ -4203,7 +4207,7 @@ struct Codec<::logos::runtime_control::Stop_module_request> {
 template <>
 struct Codec<::logos::runtime_control::Stop_module_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 376}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 377}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Stop_module_response& x);
 };
@@ -4211,7 +4215,7 @@ struct Codec<::logos::runtime_control::Stop_module_response> {
 template <>
 struct Codec<::logos::runtime_control::Stop_module_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 377}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 378}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Stop_module_response_AR_Map_error& x);
 };
@@ -4219,7 +4223,7 @@ struct Codec<::logos::runtime_control::Stop_module_response_AR_Map_error> {
 template <>
 struct Codec<::logos::runtime_control::Stop_module_response_AR_Map_module_state> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 379}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 380}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Stop_module_response_AR_Map_module_state& x);
     static void write(EncWork& w, const ::logos::runtime_control::Stop_module_response_AR_Map_module_state& x);
 };
@@ -4227,7 +4231,7 @@ struct Codec<::logos::runtime_control::Stop_module_response_AR_Map_module_state>
 template <>
 struct Codec<::logos::runtime_control::Tls_tcp_runtime_address> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 384}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 385}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Tls_tcp_runtime_address& x);
     static void write(EncWork& w, const ::logos::runtime_control::Tls_tcp_runtime_address& x);
 };
@@ -4235,7 +4239,7 @@ struct Codec<::logos::runtime_control::Tls_tcp_runtime_address> {
 template <>
 struct Codec<::logos::runtime_control::Unix_stream_runtime_address> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 390}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 391}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Unix_stream_runtime_address& x);
     static void write(EncWork& w, const ::logos::runtime_control::Unix_stream_runtime_address& x);
 };
@@ -4243,7 +4247,7 @@ struct Codec<::logos::runtime_control::Unix_stream_runtime_address> {
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 394}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 395}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_request& x);
 };
@@ -4251,7 +4255,7 @@ struct Codec<::logos::runtime_control::Update_configuration_request> {
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_request_AR_Discard> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 395}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 396}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_request_AR_Discard& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_request_AR_Discard& x);
 };
@@ -4259,7 +4263,7 @@ struct Codec<::logos::runtime_control::Update_configuration_request_AR_Discard> 
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_request_AR_Stage> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 400}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 401}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_request_AR_Stage& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_request_AR_Stage& x);
 };
@@ -4267,7 +4271,7 @@ struct Codec<::logos::runtime_control::Update_configuration_request_AR_Stage> {
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 406}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 407}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_response& x);
 };
@@ -4275,7 +4279,7 @@ struct Codec<::logos::runtime_control::Update_configuration_response> {
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 407}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 408}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_response_AR_Map_error& x);
 };
@@ -4283,7 +4287,7 @@ struct Codec<::logos::runtime_control::Update_configuration_response_AR_Map_erro
 template <>
 struct Codec<::logos::runtime_control::Update_configuration_response_AR_Map_state_revision_target> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 409}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 410}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_response_AR_Map_state_revision_target& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_configuration_response_AR_Map_state_revision_target& x);
 };
@@ -4291,7 +4295,7 @@ struct Codec<::logos::runtime_control::Update_configuration_response_AR_Map_stat
 template <>
 struct Codec<::logos::runtime_control::Update_permission_settings_request> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 413}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 414}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_request& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_request& x);
 };
@@ -4299,7 +4303,7 @@ struct Codec<::logos::runtime_control::Update_permission_settings_request> {
 template <>
 struct Codec<::logos::runtime_control::Update_permission_settings_response> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 418}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 419}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_response& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_response& x);
 };
@@ -4307,7 +4311,7 @@ struct Codec<::logos::runtime_control::Update_permission_settings_response> {
 template <>
 struct Codec<::logos::runtime_control::Update_permission_settings_response_AR_Map_error> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 419}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 420}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_response_AR_Map_error& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_response_AR_Map_error& x);
 };
@@ -4315,7 +4319,7 @@ struct Codec<::logos::runtime_control::Update_permission_settings_response_AR_Ma
 template <>
 struct Codec<::logos::runtime_control::Update_permission_settings_response_AR_Map_state_target> {
     static constexpr bool scalar = false;
-    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 421}; }
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos_NS_runtime_control::document, 422}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_permission_settings_response_AR_Map_state_target& x);
     static void write(EncWork& w, const ::logos::runtime_control::Update_permission_settings_response_AR_Map_state_target& x);
 };
@@ -4623,13 +4627,16 @@ inline void Codec<::logos::runtime_control::Execution_selection_Implementation_A
 
 inline void Codec<::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic& x) {
     read_member<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic_Placement>>(w, *field(v, "placement"), x.placement);
+    x.shared_host = field(v, "shared_host") != nullptr;
 }
 
 inline void Codec<::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic>::write(EncWork& w, const ::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic& x) {
     std::uint64_t n = 2;
+    if (x.shared_host) ++n;
     w.w.map(n);
+    if (x.shared_host) write_literal_field(w, "shared_host", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[69].literal);
     write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic_Placement>>(w, "placement", x.placement);
-    write_literal_field(w, "strategy", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[69].literal);
+    write_literal_field(w, "strategy", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[70].literal);
 }
 
 inline void Codec<::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic_Placement>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_selection_Implementation_AR_Hosted_dynamic_Placement& x) {
@@ -4671,7 +4678,7 @@ inline void Codec<::logos::runtime_control::Execution_selection_Signer>::write(E
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::BstrN<48>>(w, "public_key", x.public_key);
-    write_literal_field(w, "profile", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[74].literal);
+    write_literal_field(w, "profile", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[75].literal);
 }
 
 inline void Codec<::logos::runtime_control::Execution_state>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Execution_state& x) {
@@ -4701,9 +4708,9 @@ inline void Codec<::logos::runtime_control::Execution_state_Intent>::read(DecWor
 
 inline void Codec<::logos::runtime_control::Execution_state_Intent>::write(EncWork& w, const ::logos::runtime_control::Execution_state_Intent& x) {
     switch (x) {
-        case ::logos::runtime_control::Execution_state_Intent::Requested: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[79].literal); break;
-        case ::logos::runtime_control::Execution_state_Intent::Stopped: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[78].literal); break;
-        case ::logos::runtime_control::Execution_state_Intent::Uninitialized: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[80].literal); break;
+        case ::logos::runtime_control::Execution_state_Intent::Requested: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[80].literal); break;
+        case ::logos::runtime_control::Execution_state_Intent::Stopped: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[79].literal); break;
+        case ::logos::runtime_control::Execution_state_Intent::Uninitialized: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[81].literal); break;
         default: break;
     }
 }
@@ -4828,7 +4835,7 @@ inline void Codec<::logos::runtime_control::Get_execution_permissions_response_A
     (void)x;
     std::uint64_t n = 1;
     w.w.map(n);
-    write_literal_field(w, "status", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[107].literal);
+    write_literal_field(w, "status", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[108].literal);
 }
 
 inline void Codec<::logos::runtime_control::Get_execution_permissions_response_AR_Available>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_permissions_response_AR_Available& x) {
@@ -4839,7 +4846,7 @@ inline void Codec<::logos::runtime_control::Get_execution_permissions_response_A
     std::uint64_t n = 2;
     w.w.map(n);
     write_field<::logos::sdk::gen::List<::logos::sdk::gen::Ref<::logos::runtime_control::Permission_setting>>>(w, "permissions", x.permissions);
-    write_literal_field(w, "status", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[111].literal);
+    write_literal_field(w, "status", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[112].literal);
 }
 
 inline void Codec<::logos::runtime_control::Get_execution_summary_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Get_execution_summary_request& x) {
@@ -4886,9 +4893,9 @@ inline void Codec<::logos::runtime_control::Get_execution_summary_response_Reali
 
 inline void Codec<::logos::runtime_control::Get_execution_summary_response_Realization>::write(EncWork& w, const ::logos::runtime_control::Get_execution_summary_response_Realization& x) {
     switch (x) {
-        case ::logos::runtime_control::Get_execution_summary_response_Realization::Absent: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[118].literal); break;
-        case ::logos::runtime_control::Get_execution_summary_response_Realization::Current: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[119].literal); break;
-        case ::logos::runtime_control::Get_execution_summary_response_Realization::Unknown: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[120].literal); break;
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Absent: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[119].literal); break;
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Current: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[120].literal); break;
+        case ::logos::runtime_control::Get_execution_summary_response_Realization::Unknown: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[121].literal); break;
         default: break;
     }
 }
@@ -5003,10 +5010,10 @@ inline void Codec<::logos::runtime_control::Inventory_collection>::read(DecWork&
 
 inline void Codec<::logos::runtime_control::Inventory_collection>::write(EncWork& w, const ::logos::runtime_control::Inventory_collection& x) {
     switch (x) {
-        case ::logos::runtime_control::Inventory_collection::Modules: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[149].literal); break;
-        case ::logos::runtime_control::Inventory_collection::Provider_exports: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[150].literal); break;
-        case ::logos::runtime_control::Inventory_collection::Remote_listeners: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[151].literal); break;
-        case ::logos::runtime_control::Inventory_collection::Routes: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[148].literal); break;
+        case ::logos::runtime_control::Inventory_collection::Modules: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[150].literal); break;
+        case ::logos::runtime_control::Inventory_collection::Provider_exports: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[151].literal); break;
+        case ::logos::runtime_control::Inventory_collection::Remote_listeners: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[152].literal); break;
+        case ::logos::runtime_control::Inventory_collection::Routes: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[149].literal); break;
         default: break;
     }
 }
@@ -5035,10 +5042,10 @@ inline void Codec<::logos::runtime_control::Invocation_descriptor_AR0>::read(Dec
 inline void Codec<::logos::runtime_control::Invocation_descriptor_AR0>::write(EncWork& w, const ::logos::runtime_control::Invocation_descriptor_AR0& x) {
     std::uint64_t n = 4;
     w.w.map(n);
-    write_literal_field(w, "profile", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[156].literal);
+    write_literal_field(w, "profile", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[157].literal);
     write_field<::logos::sdk::gen::BstrN<32>>(w, "ticket", x.ticket);
     write_field<::logos::sdk::gen::Tstr>(w, "path", x.path);
-    write_literal_field(w, "kind", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[154].literal);
+    write_literal_field(w, "kind", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[155].literal);
 }
 
 inline void Codec<::logos::runtime_control::Invocation_descriptor_AR1>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Invocation_descriptor_AR1& x) {
@@ -5055,7 +5062,7 @@ inline void Codec<::logos::runtime_control::Invocation_descriptor_AR1>::write(En
     write_field<::logos::sdk::gen::Ref<::logos::runtime_control::Remote_listener_address>>(w, "endpoint", x.endpoint);
     write_field<::logos::sdk::gen::Tstr>(w, "runtime", x.runtime);
     write_field<::logos::sdk::gen::BstrN<32>>(w, "ticket", x.ticket);
-    write_literal_field(w, "kind", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[160].literal);
+    write_literal_field(w, "kind", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[161].literal);
 }
 
 inline void Codec<::logos::runtime_control::List_modules_request>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::List_modules_request& x) {
@@ -5196,9 +5203,9 @@ inline void Codec<::logos::runtime_control::Mode>::read(DecWork& w, const ::logo
 
 inline void Codec<::logos::runtime_control::Mode>::write(EncWork& w, const ::logos::runtime_control::Mode& x) {
     switch (x) {
-        case ::logos::runtime_control::Mode::Direct: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[199].literal); break;
-        case ::logos::runtime_control::Mode::Local_transport: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[200].literal); break;
-        case ::logos::runtime_control::Mode::Remote_transport: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[201].literal); break;
+        case ::logos::runtime_control::Mode::Direct: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[200].literal); break;
+        case ::logos::runtime_control::Mode::Local_transport: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[201].literal); break;
+        case ::logos::runtime_control::Mode::Remote_transport: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[202].literal); break;
         default: break;
     }
 }
@@ -5326,9 +5333,9 @@ inline void Codec<::logos::runtime_control::Permission_settings_state_Applicatio
 
 inline void Codec<::logos::runtime_control::Permission_settings_state_Application>::write(EncWork& w, const ::logos::runtime_control::Permission_settings_state_Application& x) {
     switch (x) {
-        case ::logos::runtime_control::Permission_settings_state_Application::Applied: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[236].literal); break;
-        case ::logos::runtime_control::Permission_settings_state_Application::Failed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[235].literal); break;
-        case ::logos::runtime_control::Permission_settings_state_Application::Pending: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[237].literal); break;
+        case ::logos::runtime_control::Permission_settings_state_Application::Applied: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[237].literal); break;
+        case ::logos::runtime_control::Permission_settings_state_Application::Failed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[236].literal); break;
+        case ::logos::runtime_control::Permission_settings_state_Application::Pending: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[238].literal); break;
         default: break;
     }
 }
@@ -5358,8 +5365,8 @@ inline void Codec<::logos::runtime_control::Provider_requirement_cardinality>::r
 
 inline void Codec<::logos::runtime_control::Provider_requirement_cardinality>::write(EncWork& w, const ::logos::runtime_control::Provider_requirement_cardinality& x) {
     switch (x) {
-        case ::logos::runtime_control::Provider_requirement_cardinality::All_runtime_visible: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[249].literal); break;
-        case ::logos::runtime_control::Provider_requirement_cardinality::Single: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[248].literal); break;
+        case ::logos::runtime_control::Provider_requirement_cardinality::All_runtime_visible: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[250].literal); break;
+        case ::logos::runtime_control::Provider_requirement_cardinality::Single: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[249].literal); break;
         default: break;
     }
 }
@@ -5379,7 +5386,7 @@ inline void Codec<::logos::runtime_control::Quic_runtime_address>::write(EncWork
     if (x.server_name) ++n;
     w.w.map(n);
     if (x.server_name) write_field<::logos::sdk::gen::Tstr>(w, "server_name", *x.server_name);
-    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[256].literal);
+    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[257].literal);
     if (x.profile) write_field<::logos::sdk::gen::Tstr>(w, "profile", *x.profile);
     write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "port", x.port);
     write_field<::logos::sdk::gen::Tstr>(w, "host", x.host);
@@ -5675,11 +5682,11 @@ inline void Codec<::logos::runtime_control::Route_state>::read(DecWork& w, const
 
 inline void Codec<::logos::runtime_control::Route_state>::write(EncWork& w, const ::logos::runtime_control::Route_state& x) {
     switch (x) {
-        case ::logos::runtime_control::Route_state::Closed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[323].literal); break;
-        case ::logos::runtime_control::Route_state::Establishing: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[326].literal); break;
-        case ::logos::runtime_control::Route_state::Failed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[324].literal); break;
-        case ::logos::runtime_control::Route_state::Ready: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[322].literal); break;
-        case ::logos::runtime_control::Route_state::Revoked: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[325].literal); break;
+        case ::logos::runtime_control::Route_state::Closed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[324].literal); break;
+        case ::logos::runtime_control::Route_state::Establishing: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[327].literal); break;
+        case ::logos::runtime_control::Route_state::Failed: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[325].literal); break;
+        case ::logos::runtime_control::Route_state::Ready: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[323].literal); break;
+        case ::logos::runtime_control::Route_state::Revoked: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[326].literal); break;
         default: break;
     }
 }
@@ -5879,11 +5886,11 @@ inline void Codec<::logos::runtime_control::State>::read(DecWork& w, const ::log
 
 inline void Codec<::logos::runtime_control::State>::write(EncWork& w, const ::logos::runtime_control::State& x) {
     switch (x) {
-        case ::logos::runtime_control::State::Error: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[366].literal); break;
-        case ::logos::runtime_control::State::Loaded: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[368].literal); break;
-        case ::logos::runtime_control::State::Ready: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[367].literal); break;
-        case ::logos::runtime_control::State::Stopping: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[369].literal); break;
-        case ::logos::runtime_control::State::Unloaded: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[370].literal); break;
+        case ::logos::runtime_control::State::Error: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[367].literal); break;
+        case ::logos::runtime_control::State::Loaded: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[369].literal); break;
+        case ::logos::runtime_control::State::Ready: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[368].literal); break;
+        case ::logos::runtime_control::State::Stopping: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[370].literal); break;
+        case ::logos::runtime_control::State::Unloaded: write_literal(w, ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[371].literal); break;
         default: break;
     }
 }
@@ -5964,7 +5971,7 @@ inline void Codec<::logos::runtime_control::Tls_tcp_runtime_address>::write(EncW
     if (x.server_name) ++n;
     w.w.map(n);
     if (x.server_name) write_field<::logos::sdk::gen::Tstr>(w, "server_name", *x.server_name);
-    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[389].literal);
+    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[390].literal);
     if (x.profile) write_field<::logos::sdk::gen::Tstr>(w, "profile", *x.profile);
     write_field<::logos::sdk::gen::Uint<std::uint16_t>>(w, "port", x.port);
     write_field<::logos::sdk::gen::Tstr>(w, "host", x.host);
@@ -5979,7 +5986,7 @@ inline void Codec<::logos::runtime_control::Unix_stream_runtime_address>::write(
     std::uint64_t n = 2;
     if (x.profile) ++n;
     w.w.map(n);
-    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[393].literal);
+    write_literal_field(w, "transport", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[394].literal);
     if (x.profile) write_field<::logos::sdk::gen::Tstr>(w, "profile", *x.profile);
     write_field<::logos::sdk::gen::Tstr>(w, "path", x.path);
 }
@@ -6012,7 +6019,7 @@ inline void Codec<::logos::runtime_control::Update_configuration_request_AR_Disc
     write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Schema_commitment>>(w, "expected_schema_commitment", x.expected_schema_commitment);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_state_revision", x.expected_state_revision);
     write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
-    write_literal_field(w, "action", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[396].literal);
+    write_literal_field(w, "action", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[397].literal);
 }
 
 inline void Codec<::logos::runtime_control::Update_configuration_request_AR_Stage>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::runtime_control::Update_configuration_request_AR_Stage& x) {
@@ -6028,7 +6035,7 @@ inline void Codec<::logos::runtime_control::Update_configuration_request_AR_Stag
     write_field<::logos::sdk::gen::Ref<::logos::module_configuration::Schema_commitment>>(w, "expected_schema_commitment", x.expected_schema_commitment);
     write_field<::logos::sdk::gen::Uint<std::uint64_t>>(w, "expected_state_revision", x.expected_state_revision);
     write_field<::logos::sdk::gen::Ref<::logos::runtime::Module_instance_address>>(w, "target", x.target);
-    write_literal_field(w, "action", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[401].literal);
+    write_literal_field(w, "action", ::logos::sdk::gen::doc_logos_NS_runtime_control::nodes[402].literal);
     write_field<::logos::sdk::gen::Bstr>(w, "value", x.value);
 }
 
