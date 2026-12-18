@@ -500,9 +500,16 @@ public:
     void close() noexcept {
         std::unique_lock<std::mutex> lock(mu_);
         closed_ = true;
+        if (running_ == 0) {
+            done_.store(true, std::memory_order_release);
+            return;
+        }
         if (thread_->runs_on_this_thread()) return;
         cv_.wait(lock, [this] { return running_ == 0; });
+        done_.store(true, std::memory_order_release);
     }
+
+    bool is_done() const noexcept { return done_.load(std::memory_order_acquire); }
 
 private:
     bool enter() noexcept {
@@ -514,6 +521,7 @@ private:
     void leave() noexcept {
         std::lock_guard<std::mutex> lock(mu_);
         --running_;
+        if (closed_ && running_ == 0) done_.store(true, std::memory_order_release);
         cv_.notify_all();
     }
 
@@ -522,6 +530,7 @@ private:
     std::condition_variable cv_;
     std::size_t running_ = 0;
     bool closed_ = false;
+    std::atomic<bool> done_{false};
 };
 
 // The calls that a route's or a route set's release must still release.
@@ -982,20 +991,24 @@ public:
 
     class Scope {
     public:
-        Scope() noexcept = default;
-        Scope(TokenRegistry* reg, std::uintptr_t tok, std::shared_ptr<T> obj) noexcept
-            : reg_(reg), tok_(tok), obj_(std::move(obj)), prev_tok_(current_token_) {
-            current_token_ = tok_;
+        explicit Scope(TokenRegistry& reg, std::uintptr_t tok) noexcept : reg_(nullptr), tok_(0) {
+            if (tok == 0) return;
+            std::shared_ptr<T> obj = reg.acquire(tok);
+            if (!obj) return;
+            reg_ = &reg;
+            tok_ = tok;
+            obj_ = std::move(obj);
+            active_stack().push(tok_);
         }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
         ~Scope() {
             if (reg_ == nullptr) return;
-            // Drop the `shared_ptr` BEFORE decrementing `active`, while `current_token_ == tok_`,
+            // Drop the `shared_ptr` BEFORE popping `tok_` and decrementing `active`,
             // so if this scope held the last reference and `~T()` calls `unregister(tok_)`,
-            // `unregister` detects the self-drain and does not deadlock waiting for `active == 0`.
+            // `unregister` detects the self-drain (even across nested scopes of `T`) and does not deadlock.
             obj_.reset();
-            current_token_ = prev_tok_;
+            active_stack().pop();
             reg_->leave(tok_);
         }
         T* get() const noexcept { return obj_.get(); }
@@ -1006,21 +1019,11 @@ public:
         TokenRegistry* reg_ = nullptr;
         std::uintptr_t tok_ = 0;
         std::shared_ptr<T> obj_;
-        std::uintptr_t prev_tok_ = 0;
     };
 
-    Scope enter(std::uintptr_t tok) noexcept {
-        if (tok == 0) return {};
-        std::shared_ptr<T> obj;
-        {
-            std::lock_guard<std::mutex> lock(mu_);
-            auto it = slots_.find(tok);
-            if (it == slots_.end() || it->second.erased) return {};
-            obj = it->second.weak.lock();
-            if (!obj) return {};
-            ++it->second.active;
-        }
-        return Scope(this, tok, std::move(obj));
+    bool is_active_on_this_thread(std::uintptr_t tok) const noexcept {
+        if (tok == 0) return false;
+        return active_stack().contains(tok);
     }
 
     void unregister(std::uintptr_t tok) noexcept {
@@ -1033,7 +1036,7 @@ public:
             slots_.erase(it);
             return;
         }
-        if (current_token_ == tok) return;  // self-drain: `leave()` erases when `active` hits 0
+        if (is_active_on_this_thread(tok)) return;  // self-drain: `leave()` erases when `active` hits 0
         cv_.wait(lock, [&] {
             auto cur = slots_.find(tok);
             return cur == slots_.end() || cur->second.active == 0;
@@ -1042,11 +1045,55 @@ public:
     }
 
 private:
+    struct ActiveStack {
+        std::array<std::uintptr_t, 16> inline_toks{};
+        std::size_t depth = 0;
+        std::vector<std::uintptr_t> overflow;
+        void push(std::uintptr_t t) noexcept {
+            if (depth < inline_toks.size()) {
+                inline_toks[depth] = t;
+            } else {
+                catch_all([&] { overflow.push_back(t); });
+            }
+            ++depth;
+        }
+        void pop() noexcept {
+            if (depth == 0) return;
+            --depth;
+            if (depth >= inline_toks.size() && !overflow.empty()) overflow.pop_back();
+        }
+        bool contains(std::uintptr_t t) const noexcept {
+            const std::size_t n_in = depth < inline_toks.size() ? depth : inline_toks.size();
+            for (std::size_t i = 0; i < n_in; ++i) {
+                if (inline_toks[i] == t) return true;
+            }
+            for (std::uintptr_t v : overflow) {
+                if (v == t) return true;
+            }
+            return false;
+        }
+    };
+
+    static ActiveStack& active_stack() noexcept {
+        static thread_local ActiveStack s;
+        return s;
+    }
+
     struct Slot {
         std::weak_ptr<T> weak;
         std::size_t active = 0;
         bool erased = false;
     };
+
+    std::shared_ptr<T> acquire(std::uintptr_t tok) noexcept {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto it = slots_.find(tok);
+        if (it == slots_.end() || it->second.erased) return {};
+        auto obj = it->second.weak.lock();
+        if (!obj) return {};
+        ++it->second.active;
+        return obj;
+    }
 
     void leave(std::uintptr_t tok) noexcept {
         std::lock_guard<std::mutex> lock(mu_);
@@ -1059,7 +1106,6 @@ private:
         }
     }
 
-    static inline thread_local std::uintptr_t current_token_ = 0;
     std::mutex mu_;
     std::condition_variable cv_;
     std::uintptr_t next_ = 1;
@@ -1222,7 +1268,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     static void rc_event_trampoline(const char*, const std::uint8_t* cbor_data, std::size_t cbor_data_len,
                                     void* user_data) noexcept {
         const auto tok = reinterpret_cast<std::uintptr_t>(user_data);
-        auto scope = TokenRegistry<SubShared>::instance().enter(tok);
+        const TokenRegistry<SubShared>::Scope scope(TokenRegistry<SubShared>::instance(), tok);
         if (!scope) return;
         SubShared* sub = scope.get();
         if (cbor_data == nullptr || cbor_data_len == 0) return sub->overflow();
@@ -1239,14 +1285,14 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     }
 
     bool worker_done() const noexcept {
-        if (callbacks) return true;
+        if (callbacks) return callbacks->is_done();
         return worker_finished.load(std::memory_order_acquire);
     }
 
     void clear_callbacks_if_stopped() noexcept {
         bool safe = false;
         if (callbacks) {
-            safe = true;
+            safe = callbacks->is_done();
         } else {
             std::lock_guard<std::mutex> lock(worker_mu);
             safe = worker_joined || loop_over;
@@ -1590,7 +1636,9 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
                 pending_sub_ends.clear();
             }
             // Retry any subscriptions whose earlier `rc->vtable->unsubscribe` failed (`INTERFACE l.1960`).
-            if (rc != nullptr && rc->vtable != nullptr && rc->vtable->unsubscribe != nullptr) {
+            // [SPEC INTERFACE §2.5 l.1478; S1-R3] Never invoke `unsubscribe` on the end-observer trampoline thread.
+            if (rc != nullptr && rc->vtable != nullptr && rc->vtable->unsubscribe != nullptr &&
+                !TokenRegistry<RcSubHub>::instance().is_active_on_this_thread(tok)) {
                 for (auto& sub : retries) {
                     if (sub && sub->subscribed.load(std::memory_order_acquire) &&
                         !sub->unsubscribed.load(std::memory_order_acquire)) {
@@ -1611,7 +1659,7 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
                                    void* user_data) noexcept {
         const GuardedScope guarded;
         const auto tok = reinterpret_cast<std::uintptr_t>(user_data);
-        auto scope = TokenRegistry<RcSubHub>::instance().enter(tok);
+        const TokenRegistry<RcSubHub>::Scope scope(TokenRegistry<RcSubHub>::instance(), tok);
         if (!scope) return;
         RcSubHub* self = scope.get();
         // [SPEC INTERFACE l.1478] Nonzero reason required; map `LOGOS_OK` or unknown to `Module`.
@@ -3322,9 +3370,15 @@ public:
                                       schema_cbor = std::move(effective.schema_cbor), on_end = std::move(on_end),
                                       on_sub_end = std::move(on_sub_end)](
                                          Result<std::vector<std::uint8_t>> raw) mutable {
-            const auto entry = shared_entry->lock();
-            Result<OpenedRoutes> res = materialize_established_if_open(
-                state, gen, entry.get(), std::move(raw), contract_root, schema_cbor, on_end, on_sub_end);
+            // [S1-R2] Always settle `cell` even if materialization throws (e.g. `std::bad_alloc`).
+            Result<OpenedRoutes> res = unexpected(module_error("out of memory"));
+            if (!catch_all([&] {
+                    const auto entry = shared_entry->lock();
+                    res = materialize_established_if_open(
+                        state, gen, entry.get(), std::move(raw), contract_root, schema_cbor, on_end, on_sub_end);
+                })) {
+                if (state->core != nullptr) state->core->mark_failed_and_report("open_route_async", /*deferred=*/true);
+            }
             (void)cell->complete(detail::UnconsumedRoutes(std::move(res), state));
         });
         // Waiter fallback only when released without completing or on failed instance.

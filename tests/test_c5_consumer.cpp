@@ -4809,4 +4809,135 @@ TEST(c5_s1_sensitive_rc_calls_and_events_wiped) {
     CHECK_EQ(secret_scan::stop(), 0);
 }
 
+TEST(c5_s1_r1_confined_rc_sub_self_close_and_failed_unsub_no_uaf) {
+    // [S1-R1] Confined-mode RC subscriptions:
+    //  1) Self `routes.close()` inside confined `on_event` on `ModuleThread` while a concurrent
+    //     external `routes.close()` runs MUST NOT allow the external `close()` to return before
+    //     `on_event` finishes (`ModuleCallbacks::is_done()`).
+    //  2) Dropping `Subscription` inside confined `on_event` on `ModuleThread` when
+    //     `rc->vtable->unsubscribe` fails MUST NOT destroy `on_event`'s captures mid-call.
+    {
+        // Part 1: confined self-close + concurrent external `routes.close()`.
+        S1MockRc rc;
+        logos_module_init_input_t init{};
+        init.runtime_control = &rc.binding;
+        auto core = std::make_shared<detail::InstanceCore>(init, /*is_confined=*/true);
+        CHECK(core->start_confined());
+        Services sv(core.get());
+        RouteSet routes = RouteSet::create(sv);
+
+        std::atomic<bool> on_mod{false};
+        std::atomic<bool> in_cb{false};
+        std::atomic<bool> release_cb{false};
+        std::atomic<bool> cb_finished{false};
+        std::atomic<bool> ext_close_done{false};
+
+        auto sub = routes.subscribe_rc_raw_bounded(
+            "ev", 16,
+            [&](std::vector<std::uint8_t>) {
+                on_mod.store(logos::sdk::is_on_module_thread(), std::memory_order_release);
+                // Self-close from inside confined `on_event`.
+                routes.close();
+                in_cb.store(true, std::memory_order_release);
+                while (!release_cb.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                cb_finished.store(true, std::memory_order_release);
+            },
+            {});
+        CHECK(sub.has_value());
+        const std::uint8_t ev1[] = {0x01};
+        rc.fire_event(0, ev1);
+        CHECK(eventually([&] { return in_cb.load(std::memory_order_acquire); }));
+        CHECK(on_mod.load(std::memory_order_acquire));
+
+        // Launch concurrent external `routes.close()` while `on_event` is still blocked on ModuleThread.
+        std::thread ext([&] {
+            routes.close();
+            ext_close_done.store(true, std::memory_order_release);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        // External `routes.close()` MUST still be waiting because `on_event` has not returned yet!
+        CHECK(!ext_close_done.load(std::memory_order_acquire));
+        CHECK(!cb_finished.load(std::memory_order_acquire));
+
+        release_cb.store(true, std::memory_order_release);
+        ext.join();
+        CHECK(cb_finished.load(std::memory_order_acquire));
+        CHECK(ext_close_done.load(std::memory_order_acquire));
+
+        sub.value() = Subscription{};
+        core->release_set->sweep_all();
+        core->publisher->drain_and_close();
+        core->module_thread->close();
+        core->service_thread.close();
+        core->end_bindings();
+        core->release_set->sweep_all();
+        core->close_rc_sub_hub();
+        core->task_tracker.destroy_all();
+    }
+
+    {
+        // Part 2: confined `on_event` drops `Subscription` while `rc->vtable->unsubscribe` fails.
+        // Captures owned by the lambda MUST remain alive until `on_event` returns (no mid-call UAF).
+        S1MockRc rc;
+        rc.fail_next_unsub.store(true);
+        logos_module_init_input_t init{};
+        init.runtime_control = &rc.binding;
+        auto core = std::make_shared<detail::InstanceCore>(init, /*is_confined=*/true);
+        CHECK(core->start_confined());
+        Services sv(core.get());
+        RouteSet routes = RouteSet::create(sv);
+
+        struct LiveGuard {
+            std::atomic<bool>* destroyed;
+            std::string payload = "still-alive-inside-confined-on-event";
+            explicit LiveGuard(std::atomic<bool>* d) noexcept : destroyed(d) {}
+            LiveGuard(const LiveGuard&) = delete;
+            LiveGuard& operator=(const LiveGuard&) = delete;
+            ~LiveGuard() { destroyed->store(true, std::memory_order_release); }
+        };
+        std::atomic<bool> on_mod{false};
+        std::atomic<bool> capture_destroyed{false};
+        std::atomic<bool> capture_intact_after_drop{false};
+        std::atomic<bool> cb_done{false};
+        std::optional<Subscription> held_sub;
+
+        auto guard = std::make_shared<LiveGuard>(&capture_destroyed);
+        auto sub = routes.subscribe_rc_raw_bounded(
+            "ev", 16,
+            [guard = std::move(guard), &on_mod, &held_sub, &capture_destroyed, &capture_intact_after_drop,
+             &cb_done](std::vector<std::uint8_t>) {
+                on_mod.store(logos::sdk::is_on_module_thread(), std::memory_order_release);
+                // Drop the Subscription handle inside `on_event` while `unsubscribe` fails.
+                held_sub.reset();
+                // The lambda's own capture MUST NOT have been destroyed mid-call!
+                if (!capture_destroyed.load(std::memory_order_acquire) &&
+                    guard->payload == "still-alive-inside-confined-on-event") {
+                    capture_intact_after_drop.store(true, std::memory_order_release);
+                }
+                cb_done.store(true, std::memory_order_release);
+            },
+            {});
+        CHECK(sub.has_value());
+        held_sub.emplace(std::move(*sub));
+        const std::uint8_t ev2[] = {0x02};
+        rc.fire_event(0, ev2);
+        CHECK(eventually([&] { return cb_done.load(std::memory_order_acquire); }));
+        CHECK(on_mod.load(std::memory_order_acquire));
+        CHECK(capture_intact_after_drop.load(std::memory_order_acquire));
+
+        routes.close();
+        core->release_set->sweep_all();
+        core->publisher->drain_and_close();
+        core->module_thread->close();
+        core->service_thread.close();
+        core->end_bindings();
+        core->release_set->sweep_all();
+        core->close_rc_sub_hub();
+        core->task_tracker.destroy_all();
+        CHECK(capture_destroyed.load(std::memory_order_acquire));
+    }
+}
+
 }  // namespace
