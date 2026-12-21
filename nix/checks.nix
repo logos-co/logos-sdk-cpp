@@ -278,7 +278,7 @@ in
     // c6.checks
     // mobile.checks
     // {
-      inherit (c2) cppGen described goldens schemaResponses accessRoots aliasCycle;
+      inherit (c2) cppGen described goldens schemaResponses accessRoots aliasCycle acceptsAdmission;
     };
   inherit (mobile) apps;
   devShell = pkgs.mkShell {

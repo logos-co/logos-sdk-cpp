@@ -83,55 +83,73 @@ std::vector<std::uint8_t> valid_tuner_config_bytes(std::string station = "jazz",
 
 struct FakeRc {
     int dummy = 1;
+    int any_op_calls = 0;
 };
 
-logos_result_t rc_call(const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t,
+logos_result_t rc_call(const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
                        std::uint8_t**, std::size_t*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
-void rc_release_resp(const logos_runtime_control_binding_t*, std::uint8_t*, std::size_t) {}
-logos_result_t rc_subscribe(const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
+void rc_release_resp(const logos_runtime_control_binding_t* b, std::uint8_t*, std::size_t) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
+}
+logos_result_t rc_subscribe(const logos_runtime_control_binding_t* b, const char*, logos_event_handler_t, void*,
                             logos_subscription_id_t*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
-logos_result_t rc_unsubscribe(const logos_runtime_control_binding_t*, logos_subscription_id_t) {
+logos_result_t rc_unsubscribe(const logos_runtime_control_binding_t* b, logos_subscription_id_t) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
 }
-logos_result_t rc_materialize(const logos_runtime_control_binding_t*, const char*, const std::uint8_t[32],
+logos_result_t rc_materialize(const logos_runtime_control_binding_t* b, const char*, const std::uint8_t[32],
                               const std::uint8_t*, std::size_t, logos_route_handle_t*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
-logos_result_t rc_connect_remote(const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
-                                 const std::uint8_t[32], logos_runtime_control_binding_t*) {
+logos_result_t rc_connect_remote(const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
+                                 const std::uint8_t[32], logos_runtime_control_binding_t*, std::uint64_t*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
-void rc_release(logos_runtime_control_binding_t*) {}
-logos_result_t rc_prepare_call(const logos_runtime_control_binding_t*, const char*, const std::uint8_t*, std::size_t,
+void rc_release(logos_runtime_control_binding_t* b) { ++static_cast<FakeRc*>(b->state)->any_op_calls; }
+logos_result_t rc_prepare_call(const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
                                const logos_async_options_t*, const logos_async_callbacks_t*, logos_async_call_t*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
-logos_result_t rc_observe_sub_end(const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) {
+logos_result_t rc_observe_sub_end(const logos_runtime_control_binding_t* b, logos_subscription_end_handler_t, void*) {
+    ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 
-static const logos_runtime_control_vtable_t kRcVtable = {
-    kRuntimeControlVtableAbiVersion,
-    sizeof(logos_runtime_control_vtable_t),
-    rc_call,
-    rc_release_resp,
-    rc_subscribe,
-    rc_unsubscribe,
-    rc_materialize,
-    rc_connect_remote,
-    rc_release,
-    rc_prepare_call,
-    rc_observe_sub_end,
-};
+logos_runtime_control_vtable_t make_rc_vtable(const std::array<std::uint8_t, 32>& root) {
+    logos_runtime_control_vtable_t v{};
+    v.abi_version = kRuntimeControlVtableAbiVersion;
+    v.struct_size = sizeof(logos_runtime_control_vtable_t);
+    std::memcpy(v.schema_root, root.data(), 32);
+    v.call = rc_call;
+    v.release_response = rc_release_resp;
+    v.subscribe = rc_subscribe;
+    v.unsubscribe = rc_unsubscribe;
+    v.materialize_route = rc_materialize;
+    v.connect_remote = rc_connect_remote;
+    v.release = rc_release;
+    v.prepare_call = rc_prepare_call;
+    v.observe_subscription_end = rc_observe_sub_end;
+    return v;
+}
+
+static const logos_runtime_control_vtable_t kRcVtable =
+    make_rc_vtable(gen::desc_meter_module::expected_rc_schema_root);
 
 struct FakeHost {
     FakeRc rc_state;
-    logos_runtime_control_binding_t rc{&kRcVtable, &rc_state};
+    logos_runtime_control_vtable_t rc_vtable = kRcVtable;
+    logos_runtime_control_binding_t rc{&rc_vtable, &rc_state};
     bool cancelled = false;
+    bool admission_caller = false;
     int pub_count = 0;
     std::string last_pub_event;
     std::vector<std::uint8_t> last_pub_data;
@@ -141,12 +159,22 @@ struct FakeHost {
     logos_invocation_context_t inv_ctx{};
 };
 
-logos_result_t fake_inv_caller(const logos_invocation_context_t*, logos_caller_view_t* out) {
+logos_result_t fake_inv_caller(const logos_invocation_context_t* c, logos_caller_view_t* out) {
+    const auto* h = static_cast<const FakeHost*>(c->state);
     static const char kRt[] = "rt-test";
     static const char kMod[] = "caller-mod";
+    if (h->admission_caller) {
+        out->kind = LOGOS_CALLER_ADMISSION;
+        out->value.admission.target_runtime =
+            logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1};
+        for (std::size_t i = 0; i < 32; ++i) out->value.admission.admission_id[i] = static_cast<std::uint8_t>(0xa0 + i);
+        return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
+    }
     out->kind = LOGOS_CALLER_MODULE;
-    out->runtime_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1};
-    out->module_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kMod), sizeof(kMod) - 1};
+    out->value.module.runtime_instance_id =
+        logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), sizeof(kRt) - 1};
+    out->value.module.module_instance_id =
+        logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kMod), sizeof(kMod) - 1};
     return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
 }
 
@@ -241,6 +269,19 @@ void test_tuner(const char* path) {
         auto in = make_init(host, nullptr, nullptr);
         auto r = init_fn(&in, &ctx);
         check(r.code == LOGOS_ERR_INVALID_PARAMS && ctx == nullptr, "tuner init without config");
+    }
+
+    // 1b. Flipped byte in RC vtable schema_root -> VERSION_MISMATCH, null ctx, zero RC calls (INTERFACE §5.2)
+    {
+        FakeHost bad_rc_host;
+        bad_rc_host.rc_vtable.schema_root[0] ^= 0x01;
+        auto bytes = valid_tuner_config_bytes();
+        auto in = make_init(bad_rc_host, nullptr, &bytes);
+        ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+        auto r = init_fn(&in, &ctx);
+        check(r.code == LOGOS_ERR_VERSION_MISMATCH && ctx == nullptr && bad_rc_host.rc_state.any_op_calls == 0,
+              "tuner init flipped rc schema_root");
+        ctx = nullptr;
     }
 
     // 2. Wrong schema_root -> VERSION_MISMATCH
@@ -415,6 +456,18 @@ void test_meter(const char* path) {
         check(r.code == LOGOS_ERR_MODULE && ctx == nullptr, "meter init /refuse");
     }
 
+    // 2b. Flipped byte in RC vtable schema_root -> VERSION_MISMATCH, null ctx, zero RC calls (INTERFACE §5.2)
+    {
+        FakeHost bad_rc_host;
+        bad_rc_host.rc_vtable.schema_root[31] ^= 0x80;
+        auto in = make_init(bad_rc_host, "/tmp/alpha", nullptr);
+        ctx = reinterpret_cast<logos_module_context_t*>(0x1);
+        auto r = init_fn(&in, &ctx);
+        check(r.code == LOGOS_ERR_VERSION_MISMATCH && ctx == nullptr && bad_rc_host.rc_state.any_op_calls == 0,
+              "meter init flipped rc schema_root");
+        ctx = nullptr;
+    }
+
     // 3. Valid init with state_dir "/tmp/alpha"
     {
         auto in = make_init(host, "/tmp/alpha", nullptr);
@@ -476,6 +529,12 @@ void test_meter(const char* path) {
         // ch 20 -> state_dir basename
         check(call_read(20, &resp).code == LOGOS_OK && resp.label == "alpha" && resp.reading.value >= 1,
               "meter ch 20 state_dir basename");
+
+        // Non-opting provider rejects LOGOS_CALLER_ADMISSION with MODULE_ERROR (INTERFACE §2.6)
+        host.admission_caller = true;
+        check(call_read(4, &resp).code == LOGOS_ERR_MODULE, "meter rejects LOGOS_CALLER_ADMISSION on ordinary method");
+        check(call_read(17, &resp).code == LOGOS_ERR_MODULE, "meter rejects LOGOS_CALLER_ADMISSION on caller() method");
+        host.admission_caller = false;
 
         // free(ctx, nullptr) is a safe no-op
         free_fn(ctx, nullptr);

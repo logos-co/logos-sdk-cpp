@@ -37,7 +37,9 @@ awk -v header="$hdr/logos_types.h" '
       if (body ~ /^struct logos_[a-z0-9_]*$/) { rec = body; sub(/^struct /, "", rec) }
       else if (body ~ /^struct \(unnamed at .*logos_types\.h:[0-9]+:[0-9]+\)$/) {
         at = body; sub(/.*logos_types\.h:/, "", at); sub(/:.*/, "", at)
-        for (i = at + 0; i <= nh; i++) if (hl[i] ~ /^} *[a-z0-9_]+;/) { rec = hl[i]; gsub(/^} *|;.*$/, "", rec); break }
+        if (hl[at + 0] ~ /^typedef struct/) {
+          for (i = at + 0; i <= nh; i++) if (hl[i] ~ /^} *[a-z0-9_]+;/) { rec = hl[i]; gsub(/^} *|;.*$/, "", rec); break }
+        }
       }
       next
     }

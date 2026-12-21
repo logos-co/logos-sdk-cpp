@@ -192,8 +192,12 @@ const logos_route_vtable_t kRouteVtable = {
 
 // --- The Runtime Control mock ----------------------------------------------------------------------
 
-void write_record(cbor::Writer& w, const std::string& id, std::optional<std::uint64_t> expires_at) {
-    w.map(expires_at.has_value() ? 4u : 3u);  // deterministic order: shorter keys first
+void write_record(cbor::Writer& w, const std::string& id, std::optional<std::uint64_t> expires_at,
+                  bool include_invocation = false) {
+    std::uint64_t n = 3u;
+    if (expires_at.has_value()) ++n;
+    if (include_invocation) ++n;
+    w.map(n);  // deterministic order: shorter keys first ("route"(5), "state"(5), "module"(6), "expires_at"(10), "invocation"(10))
     w.text("route");
     w.text(id);
     w.text("state");
@@ -203,6 +207,37 @@ void write_record(cbor::Writer& w, const std::string& id, std::optional<std::uin
     if (expires_at.has_value()) {
         w.text("expires_at");
         w.uint(*expires_at);
+    }
+    if (include_invocation) {
+        w.text("invocation");
+        w.map(0);
+    }
+}
+
+void write_renewal_session(cbor::Writer& w, const RenewalSession& sess) {
+    switch (sess.outcome) {
+        case RenewalSessionOutcome::Continued:
+            // Deterministic order: "outcome"(7), "revision"(8), "expires_at"(10), "valid_for_ms"(12).
+            w.map(4);
+            w.text("outcome");
+            w.text("continued");
+            w.text("revision");
+            w.uint(sess.revision);
+            w.text("expires_at");
+            w.uint(sess.expires_at);
+            w.text("valid_for_ms");
+            w.uint(sess.valid_for_ms);
+            break;
+        case RenewalSessionOutcome::NotContinued:
+            w.map(1);
+            w.text("outcome");
+            w.text("not-continued");
+            break;
+        case RenewalSessionOutcome::Unconfirmed:
+            w.map(1);
+            w.text("outcome");
+            w.text("unconfirmed");
+            break;
     }
 }
 
@@ -223,6 +258,15 @@ struct MockRc {
     std::atomic<int> closes{0};
 
     std::function<void(std::string_view)> before_blocking;  // runs before a blocking call is answered
+
+    struct RenewConfig {
+        bool active = false;
+        bool include_invocation = false;
+        std::optional<RenewalSession> session;
+        std::optional<std::optional<std::uint64_t>> override_route_expires_at;
+        std::uint64_t advance_clock_ms = 0;
+    };
+    RenewConfig renew_cfg;
 
     std::mutex mu;
     std::vector<std::string> keys;                 // of each establish_route
@@ -271,14 +315,27 @@ struct MockRc {
             const auto e = expiry.find(id);
             if (revoked[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
             if (closed[id]) return {LOGOS_ERR_NOT_READY, {}};
+            if (renew_cfg.active && renew_cfg.advance_clock_ms > 0) {
+                clock->fetch_add(renew_cfg.advance_clock_ms);
+            }
             std::optional<std::uint64_t> exp;
-            if (validity > 0) {
+            if (renew_cfg.active && renew_cfg.override_route_expires_at.has_value()) {
+                exp = *renew_cfg.override_route_expires_at;
+                if (exp.has_value()) expiry[id] = *exp;
+            } else if (validity > 0) {
                 exp = now() + validity;
                 expiry[id] = *exp;
             }
-            w.map(1);
+            const bool has_sess = renew_cfg.active && renew_cfg.session.has_value();
+            const bool has_inv = renew_cfg.active && renew_cfg.include_invocation;
+            // Deterministic order: "route"(5), "session"(7).
+            w.map(has_sess ? 2u : 1u);
             w.text("route");
-            write_record(w, id, exp);
+            write_record(w, id, exp, has_inv);
+            if (has_sess) {
+                w.text("session");
+                write_renewal_session(w, *renew_cfg.session);
+            }
             return {LOGOS_OK, out};
         }
         if (method == "close_route") {
@@ -339,6 +396,7 @@ struct MockRc {
         static const logos_runtime_control_vtable_t v = {
             kRuntimeControlVtableAbiVersion,
             sizeof(logos_runtime_control_vtable_t),
+            {},
             [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
                std::uint8_t** out, std::size_t* out_n) {
                 auto* self = static_cast<MockRc*>(b->state);
@@ -364,7 +422,7 @@ struct MockRc {
                 return answer_ok();
             },
             [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
+               logos_runtime_control_binding_t*, std::uint64_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
             [](logos_runtime_control_binding_t*) {},
             [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
                const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
@@ -1380,6 +1438,229 @@ TEST(lease_non_blocking_thread_guard_qt_main_thread) {
         CHECK_EQ(f.rc.closes.load(), 0);  // no blocking close_route on non-blocking thread
     }
     CHECK(!logos::sdk::is_non_blocking_thread());
+}
+
+// --- RUNTIME §9.3.16: renew_route_response.session outcome & effective expiry bounds -------------
+
+TEST(lease_renewal_session_continued_caps_expiry_and_tracks_revision) {
+    // 1. `session.expires_at` earlier than `route.expires_at` caps lease expiry.
+    {
+        Fixture f;
+        RouteLease lease = f.lease();
+        CHECK(lease.route().has_value());
+        CHECK(lease.expires_at() == kT0 + kValidity);
+
+        const std::uint64_t t_renew = kT0 + kValidity - 1000u;
+        f.now = t_renew;
+        f.rc.renew_cfg = MockRc::RenewConfig{
+            .active = true,
+            .include_invocation = false,
+            .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
+                                      /*expires_at=*/t_renew + 20'000u, /*valid_for_ms=*/50'000u},
+            .override_route_expires_at = std::optional<std::uint64_t>(t_renew + 60'000u),
+            .advance_clock_ms = 0u,
+        };
+        CHECK(lease.renew_if_due().has_value());
+        CHECK(lease.expires_at() == t_renew + 20'000u);
+
+        // 2. `attempt_start_ms + session.valid_for_ms` earlier than both `session.expires_at` and `route.expires_at`
+        //    caps lease expiry, even when the clock advances during `renew_route`.
+        const std::uint64_t t_renew2 = t_renew + 19'000u;
+        f.now = t_renew2;
+        f.rc.renew_cfg = MockRc::RenewConfig{
+            .active = true,
+            .include_invocation = false,
+            .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/2u,
+                                      /*expires_at=*/t_renew2 + 40'000u, /*valid_for_ms=*/15'000u},
+            .override_route_expires_at = std::optional<std::uint64_t>(t_renew2 + 60'000u),
+            .advance_clock_ms = 2'000u,  // attempt_start is t_renew2, finish is t_renew2 + 2s
+        };
+        CHECK(lease.renew_if_due().has_value());
+        CHECK(lease.expires_at() == t_renew2 + 15'000u);
+
+        // 3. Non-advancing `session.revision` (equal or lower) is rejected without advancing `expires_at`.
+        const std::uint64_t t_renew3 = t_renew2 + 14'000u;
+        f.now = t_renew3;
+        f.rc.renew_cfg = MockRc::RenewConfig{
+            .active = true,
+            .include_invocation = false,
+            .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/2u,
+                                      /*expires_at=*/t_renew3 + 30'000u, /*valid_for_ms=*/30'000u},
+            .override_route_expires_at = std::optional<std::uint64_t>(t_renew3 + 60'000u),
+            .advance_clock_ms = 0u,
+        };
+        auto stale_res = lease.renew_if_due();
+        CHECK(!stale_res && stale_res.error().code == ErrorCode::Transport);
+        CHECK(lease.expires_at() == t_renew2 + 15'000u);  // predecessor bound preserved!
+
+        // 4. `valid_for_ms == 0` is rejected without advancing `expires_at`.
+        f.rc.renew_cfg.session->revision = 3u;
+        f.rc.renew_cfg.session->valid_for_ms = 0u;
+        auto zero_res = lease.renew_if_due();
+        CHECK(!zero_res && zero_res.error().code == ErrorCode::Transport);
+        CHECK(lease.expires_at() == t_renew2 + 15'000u);
+
+        // 5. Already-elapsed bound (`bound <= now()`) is rejected without advancing `expires_at`.
+        f.rc.renew_cfg.session->valid_for_ms = 30'000u;
+        f.rc.renew_cfg.session->expires_at = t_renew3;  // == now()
+        auto elapsed_res = lease.renew_if_due();
+        CHECK(!elapsed_res && elapsed_res.error().code == ErrorCode::Transport);
+        CHECK(lease.expires_at() == t_renew2 + 15'000u);
+
+        // 6. Saturating addition on huge `valid_for_ms` does not overflow and uses `min(session.expires_at, route.expires_at)`.
+        f.rc.renew_cfg.session->revision = 3u;
+        f.rc.renew_cfg.session->expires_at = t_renew3 + 25'000u;
+        f.rc.renew_cfg.session->valid_for_ms = (std::numeric_limits<std::uint64_t>::max)();
+        CHECK(lease.renew_if_due().has_value());
+        CHECK(lease.expires_at() == t_renew3 + 25'000u);
+    }
+
+    // 7. When `route.expires_at` is absent on `renew_route`, `continued` still installs finite session expiry.
+    {
+        Fixture f;
+        RouteLease lease = f.lease();
+        CHECK(lease.route().has_value());
+        const std::uint64_t t_renew = kT0 + kValidity - 1000u;
+        f.now = t_renew;
+        f.rc.renew_cfg = MockRc::RenewConfig{
+            .active = true,
+            .include_invocation = false,
+            .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
+                                      /*expires_at=*/t_renew + 12'000u, /*valid_for_ms=*/20'000u},
+            .override_route_expires_at = std::optional<std::uint64_t>(std::nullopt),
+            .advance_clock_ms = 0u,
+        };
+        CHECK(lease.renew_if_due().has_value());
+        CHECK(lease.expires_at() == t_renew + 12'000u);
+    }
+}
+
+TEST(lease_renewal_session_not_continued_and_unconfirmed) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto h0 = lease.route();
+    CHECK(h0.has_value());
+    const std::uint64_t initial_exp = kT0 + kValidity;
+    CHECK(lease.expires_at() == initial_exp);
+
+    // First establish session revision = 5 via `continued`.
+    const std::uint64_t t1 = kT0 + kValidity - 2000u;
+    f.now = t1;
+    f.rc.renew_cfg = MockRc::RenewConfig{
+        .active = true,
+        .include_invocation = false,
+        .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/5u,
+                                  /*expires_at=*/t1 + 30'000u, /*valid_for_ms=*/30'000u},
+        .override_route_expires_at = std::optional<std::uint64_t>(t1 + 60'000u),
+        .advance_clock_ms = 0u,
+    };
+    auto h1 = lease.route();
+    CHECK(h1.has_value());
+    const std::uint64_t pred_exp = t1 + 30'000u;
+    CHECK(lease.expires_at() == pred_exp);
+    const std::size_t handles_after_h1 = f.rc.handle_count();
+
+    // 1. `unconfirmed`: MUST NOT materialize or advance `expires_at`; keeps live `current` under predecessor bound.
+    const std::uint64_t t2 = pred_exp - 2000u;
+    f.now = t2;
+    f.rc.renew_cfg = MockRc::RenewConfig{
+        .active = true,
+        .include_invocation = false,
+        .session = RenewalSession{RenewalSessionOutcome::Unconfirmed, 0u, 0u, 0u},
+        .override_route_expires_at = std::optional<std::uint64_t>(t2 + 60'000u),
+        .advance_clock_ms = 0u,
+    };
+    auto r_unc = lease.renew_if_due();
+    CHECK(!r_unc && r_unc.error().code == ErrorCode::Transport);
+    CHECK(lease.expires_at() == pred_exp);
+    CHECK_EQ(f.rc.handle_count(), handles_after_h1);  // did NOT materialize!
+    auto live_handle = lease.route(1000u);  // 2s left fits 1s deadline: returns live predecessor handle
+    CHECK(live_handle.has_value() && live_handle->route_id() == h1->route_id());
+
+    // 2. `not-continued` WITHOUT `invocation`: MUST NOT materialize or advance `expires_at`.
+    f.rc.renew_cfg.session = RenewalSession{RenewalSessionOutcome::NotContinued, 0u, 0u, 0u};
+    f.rc.renew_cfg.include_invocation = false;
+    auto r_nc_no_inv = lease.renew_if_due();
+    CHECK(!r_nc_no_inv && r_nc_no_inv.error().code == ErrorCode::Transport);
+    CHECK(lease.expires_at() == pred_exp);
+    CHECK_EQ(f.rc.handle_count(), handles_after_h1);
+
+    // 3. `not-continued` WITH `invocation`: materializes replacement handle, advances to `route.expires_at`,
+    //    AND resets `session_revision` so a later `continued` starting at revision 1 succeeds.
+    f.rc.renew_cfg.include_invocation = true;
+    CHECK(lease.renew_if_due().has_value());
+    CHECK(lease.expires_at() == t2 + 60'000u);
+    CHECK_EQ(f.rc.handle_count(), handles_after_h1 + 1u);
+
+    const std::uint64_t t3 = t2 + 59'000u;
+    f.now = t3;
+    f.rc.renew_cfg = MockRc::RenewConfig{
+        .active = true,
+        .include_invocation = false,
+        .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
+                                  /*expires_at=*/t3 + 25'000u, /*valid_for_ms=*/25'000u},
+        .override_route_expires_at = std::optional<std::uint64_t>(t3 + 60'000u),
+        .advance_clock_ms = 0u,
+    };
+    CHECK(lease.renew_if_due().has_value());
+    CHECK(lease.expires_at() == t3 + 25'000u);
+}
+
+TEST(lease_confined_renewal_session_bounds_and_unconfirmed) {
+    Confined c;
+    LeaseOptions o;
+    o.clock = [&] { return c.now.load(); };
+    auto lease = c.routes->lease(request(), o);
+    CHECK(lease.has_value());
+    CHECK(lease->route().has_value());  // initial open off module thread
+
+    const std::uint64_t t_start = kT0 + kValidity - 2000u;
+    c.now = t_start;
+    c.rc.renew_cfg = MockRc::RenewConfig{
+        .active = true,
+        .include_invocation = false,
+        .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
+                                  /*expires_at=*/t_start + 50'000u, /*valid_for_ms=*/18'000u},
+        .override_route_expires_at = std::optional<std::uint64_t>(t_start + 60'000u),
+        .advance_clock_ms = 1'000u,
+    };
+    std::atomic<int> answered{0};
+    Result<Route> got = unexpected(Failure(ErrorCode::Module));
+    c.on_module_thread([&] {
+        lease->route_async(3000u, [&](Result<Route> r) {
+            got = std::move(r);
+            answered.fetch_add(1);
+        });
+    });
+    CHECK_EQ(c.rc.prepared_count(), 1u);
+    std::thread([&] { c.rc.complete(0); }).join();
+    CHECK(eventually([&] { return answered.load() == 1; }));
+    CHECK(got.has_value());
+    CHECK(lease->expires_at() == t_start + 18'000u);
+
+    // Async `unconfirmed` must NOT advance `expires_at` and answers waiting deadline callback with Transport.
+    const std::uint64_t t2 = t_start + 17'000u;
+    c.now = t2;
+    c.rc.renew_cfg = MockRc::RenewConfig{
+        .active = true,
+        .include_invocation = false,
+        .session = RenewalSession{RenewalSessionOutcome::Unconfirmed, 0u, 0u, 0u},
+        .override_route_expires_at = std::optional<std::uint64_t>(t2 + 60'000u),
+        .advance_clock_ms = 0u,
+    };
+    Result<Route> got2 = unexpected(Failure(ErrorCode::Module));
+    c.on_module_thread([&] {
+        lease->route_async(3000u, [&](Result<Route> r) {
+            got2 = std::move(r);
+            answered.fetch_add(1);
+        });
+    });
+    CHECK_EQ(c.rc.prepared_count(), 2u);
+    std::thread([&] { c.rc.complete(1); }).join();
+    CHECK(eventually([&] { return answered.load() == 2; }));
+    CHECK(!got2 && got2.error().code == ErrorCode::Transport);
+    CHECK(lease->expires_at() == t_start + 18'000u);  // predecessor bound preserved!
+    c.on_module_thread([&] { lease->close(); });
 }
 
 }  // namespace

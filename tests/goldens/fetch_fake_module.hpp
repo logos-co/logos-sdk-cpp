@@ -19,7 +19,7 @@
 #include <variant>
 #include <vector>
 
-#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 4u
+#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 7u
 #error "Incompatible Logos C mapping"
 #endif
 
@@ -877,6 +877,9 @@ inline constexpr std::array<const ::logos::sdk::schema::Document*, 2> documents{
     &::logos::sdk::gen::doc_fetch_fake::document,
     &::logos::sdk::gen::doc_lcn_NS_storage_fetch::document,
 }};
+
+inline constexpr bool accepts_admission_reference = false;
+inline constexpr std::array<std::uint8_t, 32> expected_rc_schema_root{0x7c, 0xef, 0x50, 0x97, 0xfe, 0x2d, 0xf5, 0x34, 0x02, 0xf4, 0xcc, 0x77, 0xd0, 0x16, 0x40, 0x22, 0xa6, 0x24, 0x84, 0xb4, 0xed, 0xcf, 0x41, 0x0e, 0x25, 0xf6, 0x7e, 0x93, 0x6c, 0x4d, 0xf8, 0x30};
 
 // Each rendered document: its index, its tables, and a visitor of its declarations.
 template <class F>

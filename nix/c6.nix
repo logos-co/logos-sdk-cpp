@@ -276,7 +276,7 @@ let
     buildPhase = ''
       set -euo pipefail
       c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
-        -I${headers}/include \
+        -Iinclude -I${headers}/include -I${c2.described}/include \
         -o test_p5_dual_coload tests/c6/test_p5_dual_coload.cpp -ldl
 
       preload="${sharedCppPreload}/lib/libshared_cpp_preload.so"

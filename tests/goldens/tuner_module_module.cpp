@@ -168,7 +168,8 @@ LOGOS_MODULE_EXPORT logos_result_t logos_tuner_module_MODULE_init(
     logos_module_context_t** out_context
 ) {
     return ::logos::sdk::provider::shared_init_configured<ModuleBase, ::logos::sdk::gen::desc_tuner_module::ConfigurationType>(
-        input, out_context, false, ::logos::sdk::gen::desc_tuner_module::configuration_roots, ::logos::sdk::gen::desc_tuner_module::configuration_root,
+        input, out_context, false, ::logos::sdk::gen::desc_tuner_module::expected_rc_schema_root, ::logos::sdk::gen::desc_tuner_module::accepts_admission_reference,
+        ::logos::sdk::gen::desc_tuner_module::configuration_roots, ::logos::sdk::gen::desc_tuner_module::configuration_root,
         [](const ::logos::sdk::ModuleInit& init, const ::logos::sdk::gen::desc_tuner_module::ConfigurationType& cfg) { return ::logos::module::create_tuner_module(init, cfg); });
 }
 

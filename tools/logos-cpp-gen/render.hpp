@@ -1181,6 +1181,17 @@ private:
             b += "    " + (rendered ? "&" + tables_ns(di) + "::document" : std::string("nullptr")) + ",\n";
         }
         b += "}};\n\n";
+        if (d_.binding) {
+            b += "inline constexpr bool accepts_admission_reference = " +
+                 std::string(d_.binding->accepts_admission_reference ? "true" : "false") + ";\n";
+            b += "inline constexpr std::array<std::uint8_t, 32> expected_rc_schema_root" +
+                 bytes_init(d_.context.rc_schema_root) + ";\n";
+            if (!d_.documents.empty() && d_.documents[0].name_space == "logos.runtime_control") {
+                b += "static_assert(expected_rc_schema_root == ::logos::sdk::gen::doc_logos_NS_runtime_control::document.root,\n"
+                     "              \"expected Runtime Control schema_root disagrees with logos.runtime_control\");\n";
+            }
+            b += "\n";
+        }
         if (d_.configuration && config_doc_) {
             const Document& cfg_doc = doc(*config_doc_);
             const std::uint32_t ridx = decl_index_.at({*config_doc_, d_.configuration->root});
@@ -1432,9 +1443,10 @@ private:
     }
 
     static bool is_common_c_struct(std::string_view ct) {
-        return ct == "logos_schema_commitment_t" || ct == "logos_error_detail_t" || ct == "logos_bstr_size_0_t" ||
-               ct == "logos_tuple_size_0_t" || ct == "logos_invalid_params_reason_t" ||
-               ct == "logos_invalid_params_path_segment_t" || ct == "logos_invalid_params_detail_t";
+        return ct == "logos_schema_commitment_t" || ct == "logos_value_commitment_t" ||
+               ct == "logos_error_detail_t" || ct == "logos_bstr_size_0_t" || ct == "logos_tuple_size_0_t" ||
+               ct == "logos_invalid_params_reason_t" || ct == "logos_invalid_params_path_segment_t" ||
+               ct == "logos_invalid_params_detail_t";
     }
 
     bool is_c_aggregate(const std::string& ct) const {
@@ -2727,15 +2739,17 @@ private:
                     s += "    return ::logos::sdk::provider::" + init_prefix + "configured<ModuleBase, " + desc_ns +
                          "::ConfigurationType>(\n"
                          "        input, out_context, " +
-                         std::string(declares_events ? "true" : "false") + ", " + desc_ns + "::configuration_roots, " +
-                         desc_ns + "::configuration_root,\n"
-                         "        [](const ::logos::sdk::ModuleInit& init, const " +
-                         desc_ns + "::ConfigurationType& cfg) { return ::logos::module::" + factory_name() +
+                         std::string(declares_events ? "true" : "false") + ", " + desc_ns +
+                         "::expected_rc_schema_root, " + desc_ns + "::accepts_admission_reference,\n"
+                         "        " + desc_ns + "::configuration_roots, " + desc_ns + "::configuration_root,\n"
+                         "        [](const ::logos::sdk::ModuleInit& init, const " + desc_ns +
+                         "::ConfigurationType& cfg) { return ::logos::module::" + factory_name() +
                          "(init, cfg); });\n}\n";
                 } else {
                     s += "    return ::logos::sdk::provider::" + init_prefix + "unconfigured<ModuleBase>(\n"
                          "        input, out_context, " +
-                         std::string(declares_events ? "true" : "false") + ",\n"
+                         std::string(declares_events ? "true" : "false") + ", " + desc_ns +
+                         "::expected_rc_schema_root, " + desc_ns + "::accepts_admission_reference,\n"
                          "        [](const ::logos::sdk::ModuleInit& init) { return ::logos::module::" +
                          factory_name() + "(init); });\n}\n";
                 }

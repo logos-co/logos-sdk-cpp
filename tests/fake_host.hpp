@@ -6,9 +6,11 @@
 
 #include <logos/sdk/abi.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -81,6 +83,7 @@ struct Host {
     std::atomic<int> publishes{0};
     std::function<void()> on_publish;  // inside the callback
     std::atomic<const logos_invocation_context_t*> current{nullptr};  // what `current` gives
+    logos_runtime_control_vtable_t rc_vtable{};
     logos_runtime_control_binding_t rc{};
     ReportCall report{&report_releases};
     FakeRoute* route = nullptr;  // what `materialize_route` gives
@@ -98,6 +101,7 @@ inline const logos_async_call_vtable_t kReportVtable = {
 inline const logos_runtime_control_vtable_t kRcVtable = {
     kRuntimeControlVtableAbiVersion,
     sizeof(logos_runtime_control_vtable_t),
+    {},
     [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
        std::size_t*) {
         static_cast<Host*>(b->state)->calls.fetch_add(1);
@@ -116,7 +120,9 @@ inline const logos_runtime_control_vtable_t kRcVtable = {
         return ok_result();
     },
     [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-       logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+       logos_runtime_control_binding_t*, std::uint64_t*) {
+        return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+    },
     [](logos_runtime_control_binding_t*) {},
     [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
        const logos_async_options_t*, const logos_async_callbacks_t*, logos_async_call_t* out) {
@@ -129,8 +135,11 @@ inline const logos_runtime_control_vtable_t kRcVtable = {
     [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
 };
 
-inline logos_module_init_input_t make_input(Host& h, bool publishes = false) {
-    h.rc = logos_runtime_control_binding_t{&kRcVtable, &h};
+inline logos_module_init_input_t make_input(Host& h, bool publishes = false,
+                                            std::array<std::uint8_t, 32> rc_schema_root = {}) {
+    h.rc_vtable = kRcVtable;
+    std::memcpy(h.rc_vtable.schema_root, rc_schema_root.data(), 32);
+    h.rc = logos_runtime_control_binding_t{&h.rc_vtable, &h};
     logos_module_init_input_t in{};
     in.abi_version = kModuleInitAbiVersion;
     in.struct_size = sizeof(in);

@@ -71,7 +71,9 @@ inline Result<void> versioned(std::string_view what, std::uint32_t version, std:
     return {};
 }
 
-inline Result<void> check_runtime_control(const logos_runtime_control_binding_t* b) {
+inline Result<void> check_runtime_control(
+    const logos_runtime_control_binding_t* b,
+    std::optional<std::array<std::uint8_t, 32>> expected_schema_root = std::nullopt) {
     constexpr std::string_view what = "Runtime Control binding";
     if (b == nullptr || b->vtable == nullptr) return unexpected(module_error("Runtime Control binding: null vtable"));
     if (b->state == nullptr) return unexpected(module_error("Runtime Control binding: null state"));
@@ -80,6 +82,9 @@ inline Result<void> check_runtime_control(const logos_runtime_control_binding_t*
         offsetof(logos_runtime_control_vtable_t, observe_subscription_end) + sizeof(v->observe_subscription_end);
     if (auto r = versioned(what, v->abi_version, v->struct_size, kRuntimeControlVtableAbiVersion, kExtent); !r)
         return r;
+    if (expected_schema_root.has_value() && std::memcmp(v->schema_root, expected_schema_root->data(), 32) != 0) {
+        return unexpected(Failure(ErrorCode::VersionMismatch, "Runtime Control binding: schema_root mismatch"));
+    }
     if (v->call == nullptr || v->release_response == nullptr || v->subscribe == nullptr ||
         v->unsubscribe == nullptr || v->materialize_route == nullptr || v->connect_remote == nullptr ||
         v->release == nullptr || v->prepare_call == nullptr || v->observe_subscription_end == nullptr) {
@@ -117,7 +122,9 @@ inline Result<void> check_configuration_bytes(const std::uint8_t* p, std::size_t
     return {};
 }
 
-inline Result<void> check_init_input(const logos_module_init_input_t* input, bool declares_events) {
+inline Result<void> check_init_input(
+    const logos_module_init_input_t* input, bool declares_events,
+    std::optional<std::array<std::uint8_t, 32>> expected_rc_schema_root = std::nullopt) {
     constexpr std::string_view what = "initialization input";
     if (input == nullptr) return unexpected(module_error("initialization input: null"));
     constexpr std::size_t kExtent =
@@ -125,7 +132,7 @@ inline Result<void> check_init_input(const logos_module_init_input_t* input, boo
     if (auto r = versioned(what, input->abi_version, input->struct_size, kModuleInitAbiVersion, kExtent); !r)
         return r;
     if (input->runtime_control == nullptr) return unexpected(module_error("initialization input: null runtime_control"));
-    if (auto r = check_runtime_control(input->runtime_control); !r) return r;
+    if (auto r = check_runtime_control(input->runtime_control, expected_rc_schema_root); !r) return r;
     if (input->invocation_access.state == nullptr)
         return unexpected(module_error("initialization input: null invocation_access.state"));
     if (input->invocation_access.current == nullptr)
@@ -146,18 +153,40 @@ inline bool check_utf8_view(logos_utf8_view_t v, bool present) noexcept {
     return v.data != nullptr && v.len > 0 && is_valid_utf8(std::span<const std::uint8_t>(v.data, v.len));
 }
 
-inline Result<void> check_caller_view(const logos_caller_view_t& v) {
+inline Result<void> check_caller_view(const logos_caller_view_t& v, bool allow_admission = true) {
     if (v.kind == LOGOS_CALLER_MODULE) {
-        if (!check_utf8_view(v.runtime_instance_id, true) || !check_utf8_view(v.module_instance_id, true))
+        if (!check_utf8_view(v.value.module.runtime_instance_id, true) ||
+            !check_utf8_view(v.value.module.module_instance_id, true))
             return unexpected(module_error("caller view: a module caller needs both identifiers"));
         return {};
     }
     if (v.kind == LOGOS_CALLER_SYSTEM_SERVICE) {
-        if (!check_utf8_view(v.runtime_instance_id, true) || !check_utf8_view(v.module_instance_id, false))
-            return unexpected(module_error("caller view: invalid system-service caller view"));
+        if (!check_utf8_view(v.value.system_service, true))
+            return unexpected(module_error("caller view: a system-service caller needs a Runtime identifier"));
+        return {};
+    }
+    if (v.kind == LOGOS_CALLER_ADMISSION) {
+        if (!check_utf8_view(v.value.admission.target_runtime, true))
+            return unexpected(module_error("caller view: an admission caller needs a target Runtime identifier"));
+        if (!allow_admission)
+            return unexpected(module_error("caller view: provider does not accept admission caller references"));
         return {};
     }
     return unexpected(module_error("caller view: unknown kind"));
+}
+
+// [SPEC INTERFACE §2.6, §2.9.3] Rejects an admission-scoped caller on a provider that has not
+// opted into `accepts_admission_reference: true`.
+inline Result<void> check_admission_caller_allowed(const logos_invocation_context_t* c,
+                                                   bool accepts_admission_reference) {
+    if (accepts_admission_reference || c == nullptr) return {};
+    if (!check_invocation_context(c)) return {};
+    logos_caller_view_t view{};
+    const logos_result_t r = c->vtable->caller(c, &view);
+    if (r.code == LOGOS_OK && view.kind == LOGOS_CALLER_ADMISSION) {
+        return unexpected(module_error("provider does not accept admission caller references"));
+    }
+    return {};
 }
 
 // [SPEC INTERFACE §5.1, §5.2] Checks a returned `logos_result_t`, copying valid diagnostics.
@@ -223,12 +252,14 @@ inline void check_provider_invocation(const logos_provider_invocation_t* inv) no
 enum class CallerKind : std::uint8_t {
     Module,
     SystemService,
+    Admission,
 };
 
 struct Caller {
     CallerKind kind = CallerKind::Module;
     std::string runtime_instance;
     std::optional<std::string> module_instance;
+    std::optional<std::array<std::uint8_t, 32>> admission_id;
 };
 
 struct ConfigurationRoots {
@@ -321,6 +352,7 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
     void* publish_user_data = nullptr;
     logos_invocation_access_t invocation_access{};
     bool confined = false;
+    bool accepts_admission_reference = false;
 
     FailedState failed;
     std::shared_ptr<ReleaseSet> release_set = std::make_shared<ReleaseSet>();
@@ -365,12 +397,13 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
     std::atomic<std::uint64_t> shared_publish_refusals{0};
     std::atomic<std::uint32_t> shared_last_publish_refusal_code{0};
 
-    InstanceCore(const logos_module_init_input_t& input, bool is_confined)
+    InstanceCore(const logos_module_init_input_t& input, bool is_confined, bool accepts_admission = false)
         : runtime_control(input.runtime_control),
           publish_fn(input.publish),
           publish_user_data(input.publish_user_data),
           invocation_access(input.invocation_access),
           confined(is_confined),
+          accepts_admission_reference(accepts_admission),
           service_thread(&failed, &InstanceCore::panic_hook, this) {}
 
     static void panic_hook(void* ctx, std::string_view method) noexcept {
@@ -545,17 +578,30 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
         return invocation_access.current(invocation_access.state);
     }
 
-    static Result<Caller> read_caller_from_ctx(const logos_invocation_context_t* c) {
+    static Result<Caller> read_caller_from_ctx(const logos_invocation_context_t* c,
+                                               bool accepts_admission_reference = false) {
         if (c == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no active provider entry on this thread"));
         if (auto chk = abi_check::check_invocation_context(c); !chk) return unexpected(std::move(chk).error());
         logos_caller_view_t view{};
         const logos_result_t r = c->vtable->caller(c, &view);
         if (auto st = abi_check::read_status(r); !st) return unexpected(std::move(st).error());
-        if (auto chk = abi_check::check_caller_view(view); !chk) return unexpected(std::move(chk).error());
+        if (auto chk = abi_check::check_caller_view(view, accepts_admission_reference); !chk)
+            return unexpected(std::move(chk).error());
         Caller out;
-        out.kind = view.kind == LOGOS_CALLER_MODULE ? CallerKind::Module : CallerKind::SystemService;
-        out.runtime_instance.assign(text_view(view.runtime_instance_id));
-        if (view.kind == LOGOS_CALLER_MODULE) out.module_instance.emplace(text_view(view.module_instance_id));
+        if (view.kind == LOGOS_CALLER_MODULE) {
+            out.kind = CallerKind::Module;
+            out.runtime_instance.assign(text_view(view.value.module.runtime_instance_id));
+            out.module_instance.emplace(text_view(view.value.module.module_instance_id));
+        } else if (view.kind == LOGOS_CALLER_SYSTEM_SERVICE) {
+            out.kind = CallerKind::SystemService;
+            out.runtime_instance.assign(text_view(view.value.system_service));
+        } else {
+            out.kind = CallerKind::Admission;
+            out.runtime_instance.assign(text_view(view.value.admission.target_runtime));
+            std::array<std::uint8_t, 32> aid{};
+            std::memcpy(aid.data(), view.value.admission.admission_id, 32);
+            out.admission_id.emplace(aid);
+        }
         return out;
     }
 
@@ -1099,7 +1145,8 @@ public:
 
     Result<Caller> caller() const {
         if (core_ == nullptr) return unexpected(Failure(ErrorCode::NotReady, "no instance core"));
-        return detail::InstanceCore::read_caller_from_ctx(core_->current_invocation_sync());
+        return detail::InstanceCore::read_caller_from_ctx(core_->current_invocation_sync(),
+                                                          core_->accepts_admission_reference);
     }
 
     bool is_cancelled() const noexcept {
@@ -1194,7 +1241,8 @@ public:
     Result<Caller> caller() const {
         if (!state_) return services_.caller();
         const detail::InvocationState::ContextUse use(*state_);
-        return detail::InstanceCore::read_caller_from_ctx(use.get());
+        const bool allow_admission = state_->core != nullptr && state_->core->accepts_admission_reference;
+        return detail::InstanceCore::read_caller_from_ctx(use.get(), allow_admission);
     }
 
     bool is_cancelled() const noexcept { return state_ ? state_->is_cancelled() : services_.is_cancelled(); }
@@ -1541,37 +1589,39 @@ inline logos_result_t create_instance(std::shared_ptr<detail::InstanceCore> core
 }
 
 template <class Base, class CreateFn>
-inline logos_result_t init_unconfigured_impl(const logos_module_init_input_t* input,
-                                             logos_module_context_t** out_context, bool declares_events, bool confined,
-                                             CreateFn&& create_fn) noexcept {
+inline logos_result_t init_unconfigured_impl(
+    const logos_module_init_input_t* input, logos_module_context_t** out_context, bool declares_events, bool confined,
+    CreateFn&& create_fn, std::optional<std::array<std::uint8_t, 32>> expected_rc_schema_root = std::nullopt,
+    bool accepts_admission_reference = false) noexcept {
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
     (void)install_terminate_handler();
     return guarded_init([&]() -> logos_result_t {
-        if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
+        if (auto chk = abi_check::check_init_input(input, declares_events, expected_rc_schema_root); !chk)
             return failure_result(std::move(chk).error());
         if (input->configuration_cbor != nullptr)
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares no configuration"));
-        auto core = std::make_shared<detail::InstanceCore>(*input, confined);
+        auto core = std::make_shared<detail::InstanceCore>(*input, confined, accepts_admission_reference);
         const ModuleInit init = copy_init_input(*input, core.get());
         return create_instance<Base>(std::move(core), out_context, [&] { return create_fn(init); });
     });
 }
 
 template <class Base, class ConfigT, class CreateFn>
-inline logos_result_t init_configured_impl(const logos_module_init_input_t* input,
-                                           logos_module_context_t** out_context, bool declares_events, bool confined,
-                                           const ConfigurationRoots& roots, schema::At root_at,
-                                           CreateFn&& create_fn) noexcept {
+inline logos_result_t init_configured_impl(
+    const logos_module_init_input_t* input, logos_module_context_t** out_context, bool declares_events, bool confined,
+    const ConfigurationRoots& roots, schema::At root_at, CreateFn&& create_fn,
+    std::optional<std::array<std::uint8_t, 32>> expected_rc_schema_root = std::nullopt,
+    bool accepts_admission_reference = false) noexcept {
     clear_last_failure();
     if (out_context == nullptr) return failure_result(module_error("null out_context"));
     *out_context = nullptr;
     (void)install_terminate_handler();
     return guarded_init([&]() -> logos_result_t {
-        if (auto chk = abi_check::check_init_input(input, declares_events); !chk)
+        if (auto chk = abi_check::check_init_input(input, declares_events, expected_rc_schema_root); !chk)
             return failure_result(std::move(chk).error());
-        auto core = std::make_shared<detail::InstanceCore>(*input, confined);
+        auto core = std::make_shared<detail::InstanceCore>(*input, confined, accepts_admission_reference);
         ModuleInit init = copy_init_input(*input, core.get());
         if (!init.configuration.has_value())
             return failure_result(Failure(ErrorCode::InvalidParams, "the module declares a configuration"));
@@ -1590,35 +1640,43 @@ inline logos_result_t init_configured_impl(const logos_module_init_input_t* inpu
 template <class Base, class CreateFn>
 inline logos_result_t shared_init_unconfigured(const logos_module_init_input_t* input,
                                                logos_module_context_t** out_context, bool declares_events,
-                                               CreateFn&& create_fn) noexcept {
+                                               const std::array<std::uint8_t, 32>& expected_rc_schema_root,
+                                               bool accepts_admission_reference, CreateFn&& create_fn) noexcept {
     return init_unconfigured_impl<Base>(input, out_context, declares_events, /*confined=*/false,
-                                        std::forward<CreateFn>(create_fn));
+                                        std::forward<CreateFn>(create_fn), expected_rc_schema_root,
+                                        accepts_admission_reference);
 }
 
 template <class Base, class ConfigT, class CreateFn>
 inline logos_result_t shared_init_configured(const logos_module_init_input_t* input,
                                              logos_module_context_t** out_context, bool declares_events,
-                                             const ConfigurationRoots& roots, schema::At root_at,
-                                             CreateFn&& create_fn) noexcept {
+                                             const std::array<std::uint8_t, 32>& expected_rc_schema_root,
+                                             bool accepts_admission_reference, const ConfigurationRoots& roots,
+                                             schema::At root_at, CreateFn&& create_fn) noexcept {
     return init_configured_impl<Base, ConfigT>(input, out_context, declares_events, /*confined=*/false, roots, root_at,
-                                               std::forward<CreateFn>(create_fn));
+                                               std::forward<CreateFn>(create_fn), expected_rc_schema_root,
+                                               accepts_admission_reference);
 }
 
 template <class Base, class CreateFn>
 inline logos_result_t confined_init_unconfigured(const logos_module_init_input_t* input,
                                                  logos_module_context_t** out_context, bool declares_events,
-                                                 CreateFn&& create_fn) noexcept {
+                                                 const std::array<std::uint8_t, 32>& expected_rc_schema_root,
+                                                 bool accepts_admission_reference, CreateFn&& create_fn) noexcept {
     return init_unconfigured_impl<Base>(input, out_context, declares_events, /*confined=*/true,
-                                        std::forward<CreateFn>(create_fn));
+                                        std::forward<CreateFn>(create_fn), expected_rc_schema_root,
+                                        accepts_admission_reference);
 }
 
 template <class Base, class ConfigT, class CreateFn>
 inline logos_result_t confined_init_configured(const logos_module_init_input_t* input,
                                                logos_module_context_t** out_context, bool declares_events,
-                                               const ConfigurationRoots& roots, schema::At root_at,
-                                               CreateFn&& create_fn) noexcept {
+                                               const std::array<std::uint8_t, 32>& expected_rc_schema_root,
+                                               bool accepts_admission_reference, const ConfigurationRoots& roots,
+                                               schema::At root_at, CreateFn&& create_fn) noexcept {
     return init_configured_impl<Base, ConfigT>(input, out_context, declares_events, /*confined=*/true, roots, root_at,
-                                               std::forward<CreateFn>(create_fn));
+                                               std::forward<CreateFn>(create_fn), expected_rc_schema_root,
+                                               accepts_admission_reference);
 }
 
 // What a call answers whose handler never ran on the module thread: the instance failed before its
@@ -1736,8 +1794,10 @@ inline Result<Resp> invoke_sync_handler(ProviderContext<Base>& ctx, std::string_
         const WipeAtEnd<Result<Resp>> wipe_r(r, sensitive_resp);
         resp = std::move(r);
     };
-    const auto st = std::make_shared<detail::InvocationState>(
-        ctx.core.get(), nullptr, ctx.core->current_invocation_sync(), std::string(method));
+    const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    if (auto adm = abi_check::check_admission_caller_allowed(cap, ctx.core->accepts_admission_reference); !adm)
+        return unexpected(std::move(adm).error());
+    const auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap, std::string(method));
     const detail::EntryEnd end(*st);
     if (ctx.core->confined && ctx.core->module_thread) {
         bool panicked = false;
@@ -1932,6 +1992,8 @@ inline Result<Resp> sync_call_async_handler(ProviderContext<Base>& ctx, std::str
     Executor* ex = ctx.core->resume_executor_ensure_started();
     if (ex == nullptr) return unexpected(Failure(ErrorCode::NotReady, "module instance is stopping"));
     const logos_invocation_context_t* cap = ctx.core->current_invocation_sync();
+    if (auto adm = abi_check::check_admission_caller_allowed(cap, ctx.core->accepts_admission_reference); !adm)
+        return unexpected(std::move(adm).error());
     auto st = std::make_shared<detail::InvocationState>(ctx.core.get(), nullptr, cap, std::string(method));
     st->sync_wait = std::make_shared<detail::SyncWait>();
     const detail::EntryEnd end(*st);
@@ -2004,6 +2066,11 @@ inline void async_submit(logos_module_context_t* module, logos_provider_invocati
     }
     if (st->is_runtime_cancelled()) {
         st->complete_err(Failure(ErrorCode::Cancelled, "invocation was already cancelled"));
+        return;
+    }
+    if (auto adm = abi_check::check_admission_caller_allowed(raw_inv->context, ctx->core->accepts_admission_reference);
+        !adm) {
+        st->complete_err(std::move(adm).error());
         return;
     }
     const std::string_view bare(raw_inv->method);
@@ -2250,6 +2317,26 @@ inline Result<bool> c_out_logos_schema_commitment_t(CallArena& arena, COutFrame&
     d.hash_profile = *hp;
     d.hash_suite = *hs;
     std::memcpy(d.schema_root, f.v->find("schema_root")->data().data(), 32);
+    return false;
+}
+
+inline Result<bool> c_in_logos_value_commitment_t(CInFrame& f, CInFrame&) {
+    if (auto d = check_convert_depth(f.depth); !d) return unexpected(std::move(d).error());
+    const auto& s = *static_cast<const logos_value_commitment_t*>(f.src);
+    *f.dst = cbor::Value::map({});
+    auto& es = f.dst->entries();
+    es.reserve(2);
+    es.push_back(
+        cbor::Entry{cbor::Value::text("value_root"), cbor::Value::bytes(std::span<const std::uint8_t>(s.value_root, 32))});
+    es.push_back(cbor::Entry{cbor::Value::text("schema_subtree_root"),
+                             cbor::Value::bytes(std::span<const std::uint8_t>(s.schema_subtree_root, 32))});
+    return false;
+}
+
+inline Result<bool> c_out_logos_value_commitment_t(CallArena&, COutFrame& f, COutFrame&) {
+    auto& d = *static_cast<logos_value_commitment_t*>(f.dst);
+    std::memcpy(d.schema_subtree_root, f.v->find("schema_subtree_root")->data().data(), 32);
+    std::memcpy(d.value_root, f.v->find("value_root")->data().data(), 32);
     return false;
 }
 

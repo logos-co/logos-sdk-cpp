@@ -97,20 +97,30 @@ let
   # hidden as a module library does; gcc warns otherwise (-Wattributes).
   toolflags = "${cxxflags} -fvisibility=hidden";
 
+  # The pinned `logos.runtime_control` schema root, recomputed from logos-sdk-common's description
+  # (never hand-typed).
+  rcSchemaRootHex = pkgs.runCommand "c2-rc-schema-root" { } ''
+    ${schemaResponseRef}/bin/c5-schema-response ${descriptions}/logos_runtime_control.lcnbd | awk '{print $1}' > $out
+    test "$(wc -c < $out)" -eq 65
+  '';
+
   # The renderer, the refusal of every other format version, and the reader's name rules (G1072).
   cppGen = pkgs.stdenv.mkDerivation {
     name = "logos-cpp-gen";
     inherit src;
     dontConfigure = true;
     # [IMPL] The renderer's pins (read.hpp `sdk_pins`): the context of the pinned logos-sdk-common's
-    # common schema description, compiled in as bytes.
+    # common schema description and `logos.runtime_control` schema_root, compiled in as bytes.
     buildPhase = ''
       mkdir pins
       {
-        echo "// The pinned logos-sdk-common's logos_common.lcnbd, written by nix/c2.nix."
+        echo "// The pinned logos-sdk-common's logos_common.lcnbd and logos.runtime_control root, written by nix/c2.nix."
         echo "namespace lcg {"
         echo "inline constexpr unsigned char kSdkCommonDescription[] = {"
         od -An -v -tx1 ${descriptions}/logos_common.lcnbd | sed 's/[0-9a-f][0-9a-f]/0x&,/g'
+        echo "};"
+        echo "inline constexpr unsigned char kSdkRuntimeControlRoot[32] = {"
+        sed 's/../0x&,/g' ${rcSchemaRootHex}
         echo "};"
         echo "}  // namespace lcg"
       } > pins/sdk_common_description.inc
@@ -402,9 +412,31 @@ let
     mkdir -p $out
     cp alias_cycle.lcnbd err.txt $out/
   '';
+
+  # [SPEC INTERFACE §2.6] Round-trip `accepts_admission_reference: true` through `lcn-common describe`,
+  # `logos-cpp-gen render`, `logos-cpp-gen sources`, and re-describe.
+  acceptsAdmission = pkgs.runCommand "c2-accepts-admission" { nativeBuildInputs = [ lcnCommon cppGen ]; } ''
+    set -euo pipefail
+    mkdir -p src d1 r1 s2 d2
+    logos-cpp-gen sources ${descriptions}/meter_module.lcnbd --out:src
+    mapfile -t args < src/describe.args
+    (cd src && lcn-common describe --out:../d1 --accepts-admission-reference "''${args[@]}")
+    lcn-common describe --check:d1/meter_module.lcnbd
+    logos-cpp-gen render d1/meter_module.lcnbd --out:r1
+    grep -q 'inline constexpr bool accepts_admission_reference = true;' r1/meter_module.hpp
+    grep -q '::logos::sdk::gen::desc_meter_module::accepts_admission_reference' r1/meter_module_module.cpp
+    logos-cpp-gen sources d1/meter_module.lcnbd --out:s2
+    grep -qx -- '--accepts-admission-reference' s2/describe.args
+    mapfile -t args2 < s2/describe.args
+    (cd s2 && lcn-common describe --out:../d2 "''${args2[@]}")
+    cmp d1/meter_module.lcnbd d2/meter_module.lcnbd
+    mkdir -p $out
+    echo "ok   accepts_admission_reference round-trips through describe, render, and sources" | tee $out/report.txt
+  '';
 in
 {
   inherit
+    acceptsAdmission
     aliasCycle
     aliasCycleGen
     badNames

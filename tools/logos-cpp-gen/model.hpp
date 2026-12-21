@@ -111,6 +111,7 @@ struct Context {
     Bytes common_root;
     std::uint64_t c_mapping_revision = 0;
     std::vector<std::string> c_context_markers;
+    Bytes rc_schema_root;  // pinned logos.runtime_control schema_root (INTERFACE §5.2)
 };
 
 struct Symbol {
@@ -123,6 +124,7 @@ struct Binding {
     std::vector<Symbol> exports;
     std::optional<std::string> async_api;
     std::optional<Bytes> call_surface;
+    bool accepts_admission_reference = false;
 };
 
 struct Configuration {

@@ -190,7 +190,7 @@ LOGOS_MODULE_EXPORT logos_result_t logos_sensor_module_MODULE_init(
     logos_module_context_t** out_context
 ) {
     return ::logos::sdk::provider::shared_init_unconfigured<ModuleBase>(
-        input, out_context, false,
+        input, out_context, false, ::logos::sdk::gen::desc_sensor_module::expected_rc_schema_root, ::logos::sdk::gen::desc_sensor_module::accepts_admission_reference,
         [](const ::logos::sdk::ModuleInit& init) { return ::logos::module::create_sensor_module(init); });
 }
 

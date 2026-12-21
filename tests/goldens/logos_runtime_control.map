@@ -21,6 +21,7 @@
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_permission_settings;
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_readiness;
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_self;
+    logos_logos_runtime_control_CALL_logos_NS_runtime_control_Get_start_receipt;
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_modules;
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_provider_exports;
     logos_logos_runtime_control_CALL_logos_NS_runtime_control_List_remote_listeners;

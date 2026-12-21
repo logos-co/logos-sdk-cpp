@@ -153,6 +153,37 @@ inline bool is_in_sub_handler(const void* sub) noexcept {
     return false;
 }
 
+// [SPEC INTERFACE §2.5, IFC-0506] This thread is inside a callback belonging to the remote Runtime Control
+// binding `remote_rc_id` (prepared call completion, subscription event handler, subscription end observer,
+// or an in-flight vtable operation). Releasing that remote binding from here MUST be handed off to
+// `handoff_exec`, never invoked inline.
+struct ActiveRemoteRcCallbackGuard {
+    static inline thread_local const ActiveRemoteRcCallbackGuard* top = nullptr;
+    const ActiveRemoteRcCallbackGuard* prev;
+    std::uint64_t id;
+    explicit ActiveRemoteRcCallbackGuard(std::uint64_t remote_rc_id) noexcept : prev(top), id(remote_rc_id) {
+        top = this;
+    }
+    ~ActiveRemoteRcCallbackGuard() { top = prev; }
+    ActiveRemoteRcCallbackGuard(const ActiveRemoteRcCallbackGuard&) = delete;
+    ActiveRemoteRcCallbackGuard& operator=(const ActiveRemoteRcCallbackGuard&) = delete;
+};
+
+inline bool is_in_remote_rc_callback(std::uint64_t id) noexcept {
+    if (id == 0) return false;
+    for (const ActiveRemoteRcCallbackGuard* g = ActiveRemoteRcCallbackGuard::top; g != nullptr; g = g->prev) {
+        if (g->id == id) return true;
+    }
+    return false;
+}
+
+inline bool has_active_remote_rc_callback() noexcept {
+    for (const ActiveRemoteRcCallbackGuard* g = ActiveRemoteRcCallbackGuard::top; g != nullptr; g = g->prev) {
+        if (g->id != 0) return true;
+    }
+    return false;
+}
+
 // This thread is somewhere else where a release, a close or destroy may be waiting for it: in a use of the Runtime's
 // bindings, an operation on a prepared call, a release up to the end of what it drops, a subscription's worker, a
 // callback on the module thread, or any work of a service thread.
@@ -168,7 +199,7 @@ struct InOperation {
 // for may be making another one, which waits for this thread.
 inline bool may_be_waited_for() noexcept {
     return ActiveCompletionGuard::top != nullptr || ActiveRouteHandlerGuard::top != nullptr ||
-           OnHandleGuard::top != nullptr || InOperation::depth > 0;
+           OnHandleGuard::top != nullptr || has_active_remote_rc_callback() || InOperation::depth > 0;
 }
 
 }  // namespace detail
@@ -754,10 +785,12 @@ private:
 // --- Release Set (Fable S7: one releaser per entry) & General PreparedCallEntry (S4/P6/S10) ------
 
 // Sweep phases in `ReleaseSet::sweep_all()`: prepared calls are released BEFORE subscriptions,
-// and subscriptions BEFORE routes, guaranteeing safe teardown even for forgotten handles (IF l.2005).
+// subscriptions BEFORE routes, and routes BEFORE remote Runtime Control bindings, guaranteeing
+// safe teardown even for forgotten handles (IF l.2005, IFC-0503/0504).
 inline constexpr int kReleasePhaseCall = 0;
 inline constexpr int kReleasePhaseSubscription = 1;
 inline constexpr int kReleasePhaseRoute = 2;
+inline constexpr int kReleasePhaseRemoteRc = 3;
 
 struct ReleaseEntry {
     virtual ~ReleaseEntry() = default;

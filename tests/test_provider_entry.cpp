@@ -176,6 +176,7 @@ struct FakeInvocation {
     std::function<void()> in_release;
     std::atomic<int> in_context_op{0};
     std::atomic<int> released_during_op{0};
+    bool admission_caller = false;
 
     explicit FakeInvocation(const char* method);
 
@@ -190,11 +191,18 @@ const logos_invocation_context_vtable_t kFakeContextVtable = {
     kInvocationContextAbiVersion,
     sizeof(logos_invocation_context_vtable_t),
     [](const logos_invocation_context_t* c, logos_caller_view_t* out) {
-        fake(c).use();
+        FakeInvocation& f = fake(c);
+        f.use();
         static const char kRt[] = "rt";
+        if (f.admission_caller) {
+            out->kind = LOGOS_CALLER_ADMISSION;
+            out->value.admission.target_runtime = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), 2};
+            for (std::size_t i = 0; i < 32; ++i)
+                out->value.admission.admission_id[i] = static_cast<std::uint8_t>(0xd0 + i);
+            return ok_result();
+        }
         out->kind = LOGOS_CALLER_SYSTEM_SERVICE;
-        out->runtime_instance_id = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), 2};
-        out->module_instance_id = logos_utf8_view_t{nullptr, 0};
+        out->value.system_service = logos_utf8_view_t{reinterpret_cast<const std::uint8_t*>(kRt), 2};
         return ok_result();
     },
     [](const logos_invocation_context_t* c) {
@@ -1571,6 +1579,372 @@ TEST(entry_frame_destroyed_while_it_waits_for_its_cancel) {
                 [&] { inv.state_ptr()->signal_cancel(/*is_teardown=*/false); }));
         }
     }
+}
+
+// --- RC v5 schema_root verification in _MODULE_init (INTERFACE §2.5, §5.2) -----------------------
+
+TEST(entry_init_verifies_rc_schema_root_before_any_rc_call) {
+    std::array<std::uint8_t, 32> expected{};
+    for (std::size_t i = 0; i < 32; ++i) expected[i] = static_cast<std::uint8_t>(0x30 + i);
+
+    // Matching schema_root -> OK
+    {
+        Host host;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false, expected);
+        logos_module_context_t* raw = nullptr;
+        const logos_result_t r = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, /*confined=*/false,
+            [](const ModuleInit&) -> Result<std::unique_ptr<Base>> { return std::make_unique<Base>(); }, expected,
+            /*accepts_admission_reference=*/false);
+        CHECK(r.code == LOGOS_OK && raw != nullptr);
+        provider::shared_destroy<Base>(raw);
+    }
+
+    // Flipped byte in rc_vtable.schema_root -> VERSION_MISMATCH, *out_context == nullptr, factory & RC untouched
+    {
+        Host host;
+        auto flipped = expected;
+        flipped[17] ^= 0x04;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false, flipped);
+        logos_module_context_t* raw = reinterpret_cast<logos_module_context_t*>(0x1);
+        bool factory_called = false;
+        const logos_result_t r = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, /*confined=*/false,
+            [&](const ModuleInit&) -> Result<std::unique_ptr<Base>> {
+                factory_called = true;
+                return std::make_unique<Base>();
+            },
+            expected, /*accepts_admission_reference=*/false);
+        CHECK(r.code == LOGOS_ERR_VERSION_MISMATCH);
+        CHECK(raw == nullptr);
+        CHECK(!factory_called);
+        CHECK_EQ(host.calls.load(), 0);
+        CHECK_EQ(host.reports.load(), 0);
+    }
+}
+
+// --- IC v2 union logos_caller_view_t & LOGOS_CALLER_ADMISSION gating (INTERFACE §2.6, §2.9.3) ----
+
+struct AdmissionCtxHost {
+    std::string target_runtime = "rt-open-target";
+    std::array<std::uint8_t, 32> admission_id{};
+    bool invalid_utf8 = false;
+    logos_invocation_context_t ctx{};
+
+    AdmissionCtxHost() {
+        for (std::size_t i = 0; i < 32; ++i) admission_id[i] = static_cast<std::uint8_t>(0xc0 + i);
+        ctx = logos_invocation_context_t{&vtable(), this};
+    }
+
+    static const logos_invocation_context_vtable_t& vtable() {
+        static const logos_invocation_context_vtable_t v = {
+            kInvocationContextAbiVersion,
+            sizeof(logos_invocation_context_vtable_t),
+            [](const logos_invocation_context_t* c, logos_caller_view_t* out) {
+                const auto* self = static_cast<const AdmissionCtxHost*>(c->state);
+                out->kind = LOGOS_CALLER_ADMISSION;
+                if (self->invalid_utf8) {
+                    static const std::uint8_t kBad[] = {0xff, 0xfe};
+                    out->value.admission.target_runtime = logos_utf8_view_t{kBad, sizeof(kBad)};
+                } else {
+                    out->value.admission.target_runtime = logos_utf8_view_t{
+                        reinterpret_cast<const std::uint8_t*>(self->target_runtime.data()),
+                        self->target_runtime.size()};
+                }
+                std::memcpy(out->value.admission.admission_id, self->admission_id.data(), 32);
+                return ok_result();
+            },
+            [](const logos_invocation_context_t*) { return false; },
+            [](const logos_invocation_context_t*, const char*, const std::uint8_t*, std::size_t) {
+                return ok_result();
+            },
+        };
+        return v;
+    }
+};
+
+TEST(entry_admission_caller_rejected_on_non_opting_provider) {
+    AdmissionCtxHost adm;
+    for (const bool confined : {false, true}) {
+        Host host;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false);
+        logos_module_context_t* raw = nullptr;
+        const logos_result_t ir = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, confined,
+            [](const ModuleInit&) -> Result<std::unique_ptr<Base>> { return std::make_unique<Base>(); },
+            std::nullopt, /*accepts_admission_reference=*/false);
+        CHECK(ir.code == LOGOS_OK && raw != nullptr);
+        auto& ctx = *reinterpret_cast<Ctx*>(raw);
+        host.current.store(&adm.ctx);
+
+        // 1. Direct Services::caller() rejects LOGOS_CALLER_ADMISSION with MODULE_ERROR.
+        auto who = ctx.services.caller();
+        CHECK(!who && who.error().code == ErrorCode::Module);
+
+        // 2. Sync dispatch rejects LOGOS_CALLER_ADMISSION before calling the handler.
+        bool handler_called = false;
+        auto sync_res = provider::invoke_sync_handler<int, int>(
+            ctx, "op", 1, [&](Invocation&, const int& x) -> Result<int> {
+                handler_called = true;
+                return x;
+            });
+        CHECK(!sync_res && sync_res.error().code == ErrorCode::Module);
+        CHECK(!handler_called);
+
+        // 3. Async provider submit rejects LOGOS_CALLER_ADMISSION before invoking route_fn.
+        FakeInvocation async_inv("op");
+        async_inv.admission_caller = true;
+        bool async_called = false;
+        provider::async_submit<Base>(
+            raw, &async_inv.raw,
+            [&](Ctx&, const std::shared_ptr<detail::InvocationState>& st, std::string_view,
+                std::span<const std::uint8_t>) {
+                async_called = true;
+                st->complete_ok({0xa0});
+            });
+        CHECK(async_inv.released.wait());
+        CHECK_EQ(async_inv.code.load(), static_cast<int>(LOGOS_ERR_MODULE));
+        CHECK(!async_called);
+
+        host.current.store(nullptr);
+        provider::shared_destroy<Base>(raw);
+    }
+}
+
+TEST(entry_admission_caller_accepted_on_opting_provider) {
+    AdmissionCtxHost adm;
+    for (const bool confined : {false, true}) {
+        Host host;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false);
+        logos_module_context_t* raw = nullptr;
+        const logos_result_t ir = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, confined,
+            [](const ModuleInit&) -> Result<std::unique_ptr<Base>> { return std::make_unique<Base>(); },
+            std::nullopt, /*accepts_admission_reference=*/true);
+        CHECK(ir.code == LOGOS_OK && raw != nullptr);
+        auto& ctx = *reinterpret_cast<Ctx*>(raw);
+        host.current.store(&adm.ctx);
+
+        // Sync dispatch succeeds and surfaces exact CallerKind::Admission fields.
+        auto sync_res = provider::invoke_sync_handler<int, int>(
+            ctx, "op", 7, [&](Invocation& inv, const int& x) -> Result<int> {
+                auto who = inv.caller();
+                CHECK(who.has_value());
+                if (!who) return unexpected(std::move(who).error());
+                CHECK(who->kind == CallerKind::Admission);
+                CHECK_EQ(who->runtime_instance, adm.target_runtime);
+                CHECK(!who->module_instance.has_value());
+                CHECK(who->admission_id.has_value() && *who->admission_id == adm.admission_id);
+                return x + 1;
+            });
+        CHECK(sync_res.has_value() && *sync_res == 8);
+
+        // Invalid UTF-8 target_runtime in LOGOS_CALLER_ADMISSION is still rejected with MODULE_ERROR.
+        adm.invalid_utf8 = true;
+        auto bad_who = ctx.services.caller();
+        CHECK(!bad_who && bad_who.error().code == ErrorCode::Module);
+        adm.invalid_utf8 = false;
+
+        host.current.store(nullptr);
+        provider::shared_destroy<Base>(raw);
+    }
+}
+
+// [SPEC INTERFACE §2.5, §5.2; IFC-0503/0504/0507] A forgotten `RemoteRuntimeControl` and child handles
+// (prepared call, RC subscription, materialized route) opened through its `route_set()` MUST be swept
+// in strict phase order (`call -> sub -> route -> remote_rc`) during both `_MODULE_destroy()` and
+// failed `_MODULE_init()`, with subsequent C++ wrapper destruction acting as a safe no-op.
+TEST(entry_forgotten_remote_rc_swept_in_phase_order_on_destroy_and_failed_init) {
+    struct RemoteTeardownMock {
+        std::array<std::uint8_t, 32> root{};
+        logos_runtime_control_vtable_t remote_vt{};
+        std::mutex mu;
+        std::vector<std::string> order;
+        std::atomic<int> remote_releases{0};
+        logos_subscription_id_t next_sub = 1;
+
+        void note(const char* what) {
+            std::lock_guard<std::mutex> lock(mu);
+            order.emplace_back(what);
+        }
+
+        static logos_async_call_vtable_t* call_vt() {
+            static logos_async_call_vtable_t vt = {
+                kAsyncCallAbiVersion,
+                sizeof(logos_async_call_vtable_t),
+                [](logos_async_call_t*) {},
+                [](logos_async_call_t*) {},
+                [](logos_async_call_t* c) { static_cast<RemoteTeardownMock*>(c->state)->note("call"); },
+            };
+            return &vt;
+        }
+
+        static logos_route_vtable_t* route_vt() {
+            static logos_route_vtable_t vt = {
+                kRouteVtableAbiVersion,
+                sizeof(logos_route_vtable_t),
+                [](logos_route_handle_t*, const char*, const std::uint8_t*, std::size_t, std::uint8_t**,
+                   std::size_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+                [](logos_route_handle_t*, std::uint8_t*, std::size_t) {},
+                [](logos_route_handle_t*, const char*, logos_event_handler_t, void*, logos_subscription_id_t*) {
+                    return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+                },
+                [](logos_route_handle_t*, logos_subscription_id_t) { return ok_result(); },
+                [](logos_route_handle_t* r) { static_cast<RemoteTeardownMock*>(r->state)->note("route"); },
+                [](logos_route_handle_t*, const char*, const std::uint8_t*, std::size_t,
+                   const logos_async_options_t*, const logos_async_callbacks_t*, logos_async_call_t*) {
+                    return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+                },
+                [](logos_route_handle_t*, logos_route_end_handler_t, void*) { return ok_result(); },
+                [](logos_route_handle_t*, logos_subscription_end_handler_t, void*) { return ok_result(); },
+            };
+            return &vt;
+        }
+
+        RemoteTeardownMock() {
+            for (std::size_t i = 0; i < 32; ++i) root[i] = static_cast<std::uint8_t>(0x70 + i);
+            remote_vt = kRcVtable;
+            std::memcpy(remote_vt.schema_root, root.data(), 32);
+            remote_vt.subscribe = [](const logos_runtime_control_binding_t* b, const char*, logos_event_handler_t,
+                                     void*, logos_subscription_id_t* out_id) -> logos_result_t {
+                auto* self = static_cast<RemoteTeardownMock*>(b->state);
+                *out_id = self->next_sub++;
+                return ok_result();
+            };
+            remote_vt.unsubscribe = [](const logos_runtime_control_binding_t* b,
+                                       logos_subscription_id_t) -> logos_result_t {
+                static_cast<RemoteTeardownMock*>(b->state)->note("sub");
+                return ok_result();
+            };
+            remote_vt.materialize_route = [](const logos_runtime_control_binding_t* b, const char*,
+                                             const std::uint8_t[32], const std::uint8_t*, std::size_t,
+                                             logos_route_handle_t* out) -> logos_result_t {
+                *out = logos_route_handle_t{route_vt(), b->state};
+                return ok_result();
+            };
+            remote_vt.prepare_call = [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*,
+                                        std::size_t, const logos_async_options_t*, const logos_async_callbacks_t*,
+                                        logos_async_call_t* out) -> logos_result_t {
+                *out = logos_async_call_t{call_vt(), b->state};
+                return ok_result();
+            };
+            remote_vt.release = [](logos_runtime_control_binding_t* b) {
+                auto* self = static_cast<RemoteTeardownMock*>(b->state);
+                self->note("remote_rc");
+                self->remote_releases.fetch_add(1, std::memory_order_acq_rel);
+            };
+        }
+    };
+
+    struct HeldRemote {
+        RemoteRuntimeControl conn;
+        Result<PreparedCall> call = unexpected(Failure(ErrorCode::NotReady));
+        Result<Subscription> sub = unexpected(Failure(ErrorCode::NotReady));
+        Result<Route> route = unexpected(Failure(ErrorCode::NotReady));
+        bool ok = false;
+
+        void open_all(const Services& sv, const std::array<std::uint8_t, 32>& root) {
+            const std::uint8_t ep[] = {0xa0};
+            RouteSet local = RouteSet::create(sv);
+            auto c = local.connect_remote(ep, root);
+            if (!c) return;
+            conn = std::move(*c);
+            route = conn.route_set().materialize("r-1", std::array<std::uint8_t, 32>{}, kAnySchema);
+            sub = conn.route_set().subscribe_rc_raw("ev", [](std::vector<std::uint8_t>) {});
+            call = conn.route_set().prepare_rc_raw("m", ep, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+            ok = static_cast<bool>(conn) && route.has_value() && sub.has_value() && call.has_value();
+        }
+    };
+
+    struct ModWithForgottenRemote final : Base {
+        std::shared_ptr<HeldRemote> held;
+        explicit ModWithForgottenRemote(std::shared_ptr<HeldRemote> h) : held(std::move(h)) {}
+    };
+
+    static RemoteTeardownMock* g_cur_remote = nullptr;
+    auto wire_connect = [](Host& host, RemoteTeardownMock& rm) {
+        g_cur_remote = &rm;
+        host.rc_vtable.connect_remote = [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
+                                           const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
+                                           std::uint64_t* out_valid_until) -> logos_result_t {
+            out_binding->vtable = &g_cur_remote->remote_vt;
+            out_binding->state = g_cur_remote;
+            *out_valid_until = 0u;
+            return ok_result();
+        };
+    };
+
+    // 1. Forgotten RemoteRuntimeControl + child handles swept in strict phase order during `_MODULE_destroy()`.
+    for (const bool confined : {false, true}) {
+        Host host;
+        RemoteTeardownMock rm;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false);
+        wire_connect(host, rm);
+        auto leaked_outside = std::make_shared<HeldRemote>();
+        logos_module_context_t* raw = nullptr;
+        const logos_result_t ir = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, confined,
+            [&](const ModuleInit& init) -> Result<std::unique_ptr<Base>> {
+                if (!confined) {
+                    leaked_outside->open_all(init.services, rm.root);
+                }
+                return std::unique_ptr<Base>(std::make_unique<ModWithForgottenRemote>(leaked_outside));
+            });
+        CHECK(ir.code == LOGOS_OK && raw != nullptr);
+        if (confined) {
+            // In confined mode connect_remote is blocking, so invoke from a non-confined worker thread.
+            std::thread([&] { leaked_outside->open_all(reinterpret_cast<Ctx*>(raw)->services, rm.root); }).join();
+        }
+        CHECK(leaked_outside->ok);
+
+        // Even while `leaked_outside` still holds the C++ wrapper alive after `_MODULE_destroy()`,
+        // destroy step 4 MUST have swept all 4 resources in exact phase order!
+        provider::shared_destroy<Base>(raw);
+        CHECK_EQ(rm.remote_releases.load(), 1);
+        CHECK_EQ(rm.order.size(), 4u);
+        if (rm.order.size() == 4u) {
+            CHECK_EQ(rm.order[0], std::string("call"));
+            CHECK_EQ(rm.order[1], std::string("sub"));
+            CHECK_EQ(rm.order[2], std::string("route"));
+            CHECK_EQ(rm.order[3], std::string("remote_rc"));
+        }
+        // Subsequent destruction of the forgotten C++ wrapper is a safe no-op (no double release).
+        leaked_outside.reset();
+        CHECK_EQ(rm.remote_releases.load(), 1);
+    }
+
+    // 2. Forgotten RemoteRuntimeControl + child handles swept in strict phase order on failed `_MODULE_init()`.
+    for (const bool confined : {false, true}) {
+        Host host;
+        RemoteTeardownMock rm;
+        logos_module_init_input_t in = make_input(host, /*publishes=*/false);
+        wire_connect(host, rm);
+        auto leaked_from_failed_init = std::make_shared<HeldRemote>();
+        logos_module_context_t* raw = nullptr;
+        const logos_result_t ir = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, confined,
+            [&](const ModuleInit& init) -> Result<std::unique_ptr<Base>> {
+                if (confined) {
+                    std::thread([&] { leaked_from_failed_init->open_all(init.services, rm.root); }).join();
+                } else {
+                    leaked_from_failed_init->open_all(init.services, rm.root);
+                }
+                return unexpected(Failure(ErrorCode::NotReady, "init failed after connect_remote"));
+            });
+        CHECK(ir.code == LOGOS_ERR_NOT_READY && raw == nullptr);
+        CHECK(leaked_from_failed_init->ok);
+        CHECK_EQ(rm.remote_releases.load(), 1);
+        CHECK_EQ(rm.order.size(), 4u);
+        if (rm.order.size() == 4u) {
+            CHECK_EQ(rm.order[0], std::string("call"));
+            CHECK_EQ(rm.order[1], std::string("sub"));
+            CHECK_EQ(rm.order[2], std::string("route"));
+            CHECK_EQ(rm.order[3], std::string("remote_rc"));
+        }
+        leaked_from_failed_init.reset();
+        CHECK_EQ(rm.remote_releases.load(), 1);
+    }
+    g_cur_remote = nullptr;
 }
 
 }  // namespace

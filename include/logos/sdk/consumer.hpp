@@ -55,6 +55,7 @@
 #include <deque>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -415,11 +416,28 @@ struct RouteRequest {
     std::optional<RouteProviderAddress> provider;
 };
 
+enum class RenewalSessionOutcome : std::uint8_t {
+    Continued = 0,
+    NotContinued = 1,
+    Unconfirmed = 2,
+};
+
+// [SPEC RUNTIME §9.3.2] Decoded `logos.runtime_control.renewal_session_outcome` closed CBOR map.
+struct RenewalSession {
+    RenewalSessionOutcome outcome = RenewalSessionOutcome::Unconfirmed;
+    std::uint64_t revision = 0u;
+    std::uint64_t expires_at = 0u;
+    std::uint64_t valid_for_ms = 0u;
+    friend bool operator==(const RenewalSession&, const RenewalSession&) = default;
+};
+
 struct RouteRecordSummary {
     std::string route_id;
     std::string module;
     RouteState state = RouteState::Ready;
     std::optional<std::uint64_t> expires_at;
+    bool has_invocation = false;
+    std::optional<RenewalSession> session;
 };
 
 // --- PreparedCall & AsyncCall<Resp> (§3.5 Cases 1-4, Fable C1, S7) -------------------------------
@@ -560,7 +578,8 @@ private:
 
 struct ConsumerCallBox {
     std::uint64_t call_id = 0;
-    std::uint64_t route_id = 0;  // none for a Runtime Control call
+    std::uint64_t route_id = 0;      // none for a Runtime Control call
+    std::uint64_t remote_rc_id = 0;  // non-zero for a call on an acquired remote RC binding (IFC-0506)
     std::shared_ptr<OpenCalls> open;
     CompletionCallback on_done;
     // [S1-C1] Optional pre-post completion hook executed on the Runtime completion worker before
@@ -599,6 +618,7 @@ struct ConsumerCallBox {
         if (box == nullptr) return;
         // Outlives the callback, which may hold the last reference to the call, the route or the route set.
         const ActiveCompletionGuard comp_guard(box->call_id, box->route_id);
+        const ActiveRemoteRcCallbackGuard remote_guard(box->remote_rc_id);
         if (box->completed.exchange(true, std::memory_order_acq_rel)) return;
 
         Result<std::vector<std::uint8_t>> outcome = unexpected(Failure(ErrorCode::Module));
@@ -641,8 +661,10 @@ struct ConsumerCallBox {
         if (box->callbacks && !cb.answers_waiter()) {
             // It names its route: the route's release waits for it here too, so it is deferred inside it.
             ModuleCallbacks::post(box->callbacks, [core = box->core, id = box->call_id, route = box->route_id,
-                                                   cb = std::move(cb), out = std::move(out)]() mutable {
+                                                   remote_rc_id = box->remote_rc_id, cb = std::move(cb),
+                                                   out = std::move(out)]() mutable {
                 const ActiveCompletionGuard posted(id, route);
+                const ActiveRemoteRcCallbackGuard posted_remote(remote_rc_id);
                 run(core, cb, out);
             });
             return;
@@ -965,6 +987,44 @@ namespace detail {
 
 struct RouteShared;
 struct RcSubHub;
+struct RemoteRcShared;
+inline bool remote_rc_enter_op(RemoteRcShared& r, bool allow_during_closing) noexcept;
+inline void remote_rc_leave_op(RemoteRcShared& r) noexcept;
+inline std::uint64_t remote_rc_id_of(const RemoteRcShared& r) noexcept;
+
+// [SPEC INTERFACE §5.2, IFC-0507] Active-operation guard for an acquired remote Runtime Control binding.
+// Refuses new operations with `NOT_READY` once `release` has started, holds `RemoteRcShared` alive for the
+// duration of the vtable call, and marks the thread as inside an operation of that remote binding so a
+// re-entrant `RemoteRuntimeControl::release()` defers onto `handoff_exec` rather than deadlocking.
+struct RemoteBindingUse {
+    std::shared_ptr<RemoteRcShared> held;
+    std::optional<ActiveRemoteRcCallbackGuard> cb_guard;
+    bool ok = true;
+
+    RemoteBindingUse(const std::weak_ptr<RemoteRcShared>& weak, bool is_remote,
+                     bool allow_during_closing = false) noexcept {
+        if (!is_remote) return;
+        held = weak.lock();
+        if (!held) {
+            ok = false;
+            return;
+        }
+        if (!remote_rc_enter_op(*held, allow_during_closing)) {
+            held.reset();
+            ok = false;
+            return;
+        }
+        cb_guard.emplace(remote_rc_id_of(*held));
+    }
+    RemoteBindingUse(const RemoteBindingUse&) = delete;
+    RemoteBindingUse& operator=(const RemoteBindingUse&) = delete;
+    ~RemoteBindingUse() {
+        cb_guard.reset();
+        if (held) remote_rc_leave_op(*held);
+    }
+    explicit operator bool() const noexcept { return ok; }
+    static Failure refusal() { return Failure(ErrorCode::NotReady, "remote Runtime Control binding is released"); }
+};
 
 // [S1-C2, S1-C3] Process-local monotonic token -> `std::weak_ptr<T>` registry for C binding
 // callbacks (`observe_subscription_end` and Runtime Control `subscribe` event handlers) whose
@@ -1115,6 +1175,7 @@ private:
 // Shared state for one bounded event subscription (G339).
 struct SubShared : std::enable_shared_from_this<SubShared> {
     std::uint64_t route_id = 0;
+    std::uint64_t remote_rc_id = 0;  // non-zero for RC subscriptions on an acquired remote RC binding (IFC-0506)
     std::weak_ptr<RouteShared> route_weak;
     std::weak_ptr<RcSubHub> rc_hub_weak;  // set for Runtime Control subscriptions instead of `route_weak`
     std::atomic<std::uintptr_t> rc_event_token{0};  // [S1-C2] token passed to `rc->vtable->subscribe`
@@ -1172,6 +1233,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         if (cb && !instance_failed(core)) {
             const ActiveRouteHandlerGuard rg(route_id);
             const ActiveSubHandlerGuard sg(this);
+            const ActiveRemoteRcCallbackGuard rrc(remote_rc_id);
             if (!catch_all([&] { cb(reason); })) {
                 if (core != nullptr) core->mark_failed_and_report("subscription_end", /*deferred=*/true);
             }
@@ -1271,6 +1333,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         const TokenRegistry<SubShared>::Scope scope(TokenRegistry<SubShared>::instance(), tok);
         if (!scope) return;
         SubShared* sub = scope.get();
+        const ActiveRemoteRcCallbackGuard rrc(sub->remote_rc_id);
         if (cbor_data == nullptr || cbor_data_len == 0) return sub->overflow();
         std::vector<std::uint8_t> bytes;
         if (!catch_all([&] { bytes.assign(cbor_data, cbor_data + cbor_data_len); })) return sub->overflow();
@@ -1541,6 +1604,9 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
     const logos_runtime_control_binding_t* rc = nullptr;
     Executor* handoff_exec = nullptr;
     InstanceCore* core = nullptr;
+    std::weak_ptr<RemoteRcShared> remote_rc;
+    std::uint64_t remote_rc_id = 0;
+    bool is_remote = false;
 
     std::mutex op_mu;
     bool observer_installed = false;
@@ -1555,8 +1621,14 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
     // in `close()` during `_MODULE_destroy` Step 4 (`INTERFACE l.1960`).
     std::vector<std::shared_ptr<SubShared>> retry_unsubs;
 
-    RcSubHub(const logos_runtime_control_binding_t* binding, Executor* handoff, InstanceCore* c) noexcept
-        : rc(binding), handoff_exec(handoff), core(c) {}
+    RcSubHub(const logos_runtime_control_binding_t* binding, Executor* handoff, InstanceCore* c,
+             std::weak_ptr<RemoteRcShared> remote = {}, std::uint64_t rrc_id = 0, bool remote_flag = false) noexcept
+        : rc(binding),
+          handoff_exec(handoff),
+          core(c),
+          remote_rc(std::move(remote)),
+          remote_rc_id(rrc_id),
+          is_remote(remote_flag) {}
 
     ~RcSubHub() override { close(); }
 
@@ -1594,6 +1666,11 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
         if (!use) {
             asked = false;
             return unexpected(use.refusal());
+        }
+        const RemoteBindingUse ruse(remote_rc, is_remote, /*allow_during_closing=*/true);
+        if (!ruse) {
+            asked = false;
+            return unexpected(ruse.refusal());
         }
         logos_result_t r{LOGOS_OK, nullptr, nullptr, 0};
         catch_all([&] { r = rc->vtable->unsubscribe(rc, sub.id()); });
@@ -1639,11 +1716,14 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
             // [SPEC INTERFACE §2.5 l.1478; S1-R3] Never invoke `unsubscribe` on the end-observer trampoline thread.
             if (rc != nullptr && rc->vtable != nullptr && rc->vtable->unsubscribe != nullptr &&
                 !TokenRegistry<RcSubHub>::instance().is_active_on_this_thread(tok)) {
-                for (auto& sub : retries) {
-                    if (sub && sub->subscribed.load(std::memory_order_acquire) &&
-                        !sub->unsubscribed.load(std::memory_order_acquire)) {
-                        catch_all([&] { (void)rc->vtable->unsubscribe(rc, sub->id()); });
-                        sub->unsubscribed.store(true, std::memory_order_release);
+                const RemoteBindingUse ruse(remote_rc, is_remote, /*allow_during_closing=*/true);
+                if (ruse) {
+                    for (auto& sub : retries) {
+                        if (sub && sub->subscribed.load(std::memory_order_acquire) &&
+                            !sub->unsubscribed.load(std::memory_order_acquire)) {
+                            catch_all([&] { (void)rc->vtable->unsubscribe(rc, sub->id()); });
+                            sub->unsubscribed.store(true, std::memory_order_release);
+                        }
                     }
                 }
             }
@@ -1662,6 +1742,7 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
         const TokenRegistry<RcSubHub>::Scope scope(TokenRegistry<RcSubHub>::instance(), tok);
         if (!scope) return;
         RcSubHub* self = scope.get();
+        const ActiveRemoteRcCallbackGuard rrc(self->remote_rc_id);
         // [SPEC INTERFACE l.1478] Nonzero reason required; map `LOGOS_OK` or unknown to `Module`.
         const ErrorCode ec = (is_allocated(static_cast<int>(reason)) && reason != LOGOS_OK)
                                  ? from_c(reason)
@@ -1860,6 +1941,7 @@ inline bool SubShared::deliver_next() noexcept {
         {
             const ActiveRouteHandlerGuard rg(route_id);
             const ActiveSubHandlerGuard sg(this);
+            const ActiveRemoteRcCallbackGuard rrc(remote_rc_id);
             if (!catch_all([&] { decoded = on_event(std::move(ev)); })) {
                 if (core != nullptr) core->mark_failed_and_report("event_handler", /*deferred=*/true);
             }
@@ -2006,6 +2088,10 @@ inline Result<RouteRecordSummary> parse_route_record(const cbor::Value& v) {
         if (!exp->is(cbor::Kind::Uint)) return unexpected(module_error("invalid expires_at"));
         rec.expires_at = exp->arg();
     }
+    if (const cbor::Value* inv = v.find("invocation")) {
+        if (!inv->is(cbor::Kind::Map)) return unexpected(module_error("invalid route invocation"));
+        rec.has_invocation = true;
+    }
     return rec;
 }
 
@@ -2053,6 +2139,45 @@ inline Result<EstablishedRoutes> parse_establish_response(std::span<const std::u
     return out;
 }
 
+// [SPEC RUNTIME §9.3.2] `logos.runtime_control.renewal_session_outcome` is a closed CBOR map:
+// - `{ outcome: "continued", revision: uint64, expires_at: uint64, valid_for_ms: uint64 }` (4 keys)
+// - `{ outcome: "not-continued" }` (1 key)
+// - `{ outcome: "unconfirmed" }` (1 key)
+inline Result<RenewalSession> parse_renewal_session_outcome(const cbor::Value& v) {
+    if (!v.is(cbor::Kind::Map)) return unexpected(module_error("invalid renewal session outcome"));
+    const cbor::Value* ov = v.find("outcome");
+    if (ov == nullptr || !ov->is(cbor::Kind::Text) || !ov->valid_utf8()) {
+        return unexpected(module_error("invalid renewal session outcome"));
+    }
+    const std::string_view s = ov->text_view();
+    if (s == "continued") {
+        if (v.entries().size() != 4u) {
+            return unexpected(module_error("invalid continued renewal session outcome"));
+        }
+        const cbor::Value* rev = v.find("revision");
+        const cbor::Value* exp = v.find("expires_at");
+        const cbor::Value* valid = v.find("valid_for_ms");
+        if (rev == nullptr || !rev->is(cbor::Kind::Uint) || exp == nullptr || !exp->is(cbor::Kind::Uint) ||
+            valid == nullptr || !valid->is(cbor::Kind::Uint)) {
+            return unexpected(module_error("invalid continued renewal session fields"));
+        }
+        return RenewalSession{RenewalSessionOutcome::Continued, rev->arg(), exp->arg(), valid->arg()};
+    }
+    if (s == "not-continued") {
+        if (v.entries().size() != 1u) {
+            return unexpected(module_error("invalid not-continued renewal session outcome"));
+        }
+        return RenewalSession{RenewalSessionOutcome::NotContinued, 0u, 0u, 0u};
+    }
+    if (s == "unconfirmed") {
+        if (v.entries().size() != 1u) {
+            return unexpected(module_error("invalid unconfirmed renewal session outcome"));
+        }
+        return RenewalSession{RenewalSessionOutcome::Unconfirmed, 0u, 0u, 0u};
+    }
+    return unexpected(module_error("unknown renewal session outcome"));
+}
+
 inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint8_t> raw) {
     auto decoded = decode_payload(raw);
     if (!decoded || !decoded->is(cbor::Kind::Map)) {
@@ -2065,6 +2190,18 @@ inline Result<RouteRecordSummary> parse_renew_response(std::span<const std::uint
         return unexpected(module_error("renew_route response missing route"));
     }
     auto rec = parse_route_record(*rv);
+    if (!rec) {
+        decoded->wipe_tree();
+        return unexpected(std::move(rec).error());
+    }
+    if (const cbor::Value* sv = decoded->find("session")) {
+        auto sess = parse_renewal_session_outcome(*sv);
+        if (!sess) {
+            decoded->wipe_tree();
+            return unexpected(std::move(sess).error());
+        }
+        rec->session = *sess;
+    }
     decoded->wipe_tree();
     return rec;
 }
@@ -2895,8 +3032,46 @@ class RouteLease;
 
 namespace detail {
 struct LeaseShared;
+struct RemoteRcShared;
 inline void close_lease(LeaseShared& lease) noexcept;
+inline bool remote_rc_is_live(const RemoteRcShared& r) noexcept;
 }  // namespace detail
+
+// Move-only RAII wrapper for a remote Runtime Control binding acquired via `connect_remote`
+// (INTERFACE §2.5, §5.2; IFC-0503/0504/0506/0507). Backed by heap-allocated `detail::RemoteRcShared`
+// so moving the wrapper preserves the binding's stable address, registered in the parent `ReleaseSet`
+// at `kReleasePhaseRemoteRc` so `_MODULE_destroy()` and failed `_MODULE_init()` always tear it down
+// after all child calls, subscriptions, and routes.
+class RemoteRuntimeControl {
+public:
+    RemoteRuntimeControl() noexcept = default;
+    explicit RemoteRuntimeControl(std::shared_ptr<detail::RemoteRcShared> shared) noexcept
+        : shared_(std::move(shared)) {}
+
+    RemoteRuntimeControl(const RemoteRuntimeControl&) = delete;
+    RemoteRuntimeControl& operator=(const RemoteRuntimeControl&) = delete;
+
+    RemoteRuntimeControl(RemoteRuntimeControl&& o) noexcept = default;
+    inline RemoteRuntimeControl& operator=(RemoteRuntimeControl&& o) noexcept;
+    inline ~RemoteRuntimeControl();
+
+    // Releases child handles, drains active operations, and invokes `vtable->release(&binding)` once.
+    // When invoked from inside a callback belonging to this remote binding (IFC-0506) or any thread
+    // that may be waited for, marks the binding closed immediately and defers release onto `handoff_exec`.
+    inline void release() noexcept;
+
+    // Tracked consumer interface bound to this remote Runtime Control binding. All operations acquire
+    // `RemoteBindingUse` and return `NOT_READY` once `release()` has begun.
+    inline const RouteSet& route_set() const noexcept;
+
+    // Verified target admission expiry (Unix ms, > 0) for Open Admission, or 0 for Mutual Runtime Enrollment
+    // (or once empty/released).
+    inline std::uint64_t admission_valid_until() const noexcept;
+    inline explicit operator bool() const noexcept;
+
+private:
+    std::shared_ptr<detail::RemoteRcShared> shared_;
+};
 
 // --- RouteSet (Runtime Control client + route lifecycle container) -------------------------------
 
@@ -2931,7 +3106,14 @@ public:
 
     ~RouteSet() { close(); }
 
-    explicit operator bool() const noexcept { return state_ != nullptr && state_->rc != nullptr; }
+    explicit operator bool() const noexcept {
+        if (!state_ || state_->rc == nullptr) return false;
+        if (state_->is_remote) {
+            const auto r = state_->remote_rc.lock();
+            return r != nullptr && detail::remote_rc_is_live(*r);
+        }
+        return true;
+    }
     // The prepared Runtime Control calls of this route set that are not released yet.
     std::size_t open_calls() const noexcept { return state_ ? state_->open_rc_calls->size() : 0u; }
 
@@ -3067,6 +3249,8 @@ public:
         if (on_event.unallocated()) return unexpected(module_error("out of memory for the event callback"));
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         const auto hub = state->ensure_rc_sub_hub();
         if (!hub) return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
@@ -3074,6 +3258,7 @@ public:
         if (delivery_bound == 0) delivery_bound = 1;
         auto sub = std::make_shared<detail::SubShared>();
         sub->route_id = 0;
+        sub->remote_rc_id = state->remote_rc_id;
         sub->rc_hub_weak = hub;
         sub->release_set = state->release_set;
         sub->core = state->core;
@@ -3178,6 +3363,14 @@ public:
         });
         return subscribe_rc_raw_bounded(event_name, delivery_bound, std::move(raw_cb), std::move(on_end));
     }
+
+    // [SPEC INTERFACE §2.5, §5.2; IFC-0503/0504/0506/0507] Acquires a remote Runtime Control binding via the
+    // 6-argument `connect_remote` vtable operation. `endpoint_cbor` encodes
+    // `logos.capability_authority.remote_binding_input`. Zero-initializes outputs before the call, verifies
+    // `out_binding.vtable->schema_root == expected_contract_root` before returning, never invokes `release` on a
+    // rejected vtable, and registers the acquired binding in `ReleaseSet` at `kReleasePhaseRemoteRc`.
+    Result<RemoteRuntimeControl> connect_remote(std::span<const std::uint8_t> endpoint_cbor,
+                                                const std::array<std::uint8_t, 32>& expected_contract_root) const;
 
     // Materializes an already-established route id into a live `Route` handle. An empty schema is refused with
     // `INVALID_PARAMS` before the binding is asked, as the Nim kit and the Rust SDK refuse it.
@@ -3321,10 +3514,12 @@ public:
                 state, gen, entry.get(), std::move(raw), contract_root, schema_cbor, on_end, on_sub_end);
             auto guard = std::make_shared<detail::UnconsumedRoutes>(std::move(res), state);
             if (mod_cbs) {
-                detail::ModuleCallbacks::post(mod_cbs, [core = state->core, cid = *shared_call_id, guard,
+                detail::ModuleCallbacks::post(mod_cbs, [core = state->core, cid = *shared_call_id,
+                                                        rrc_id = state->remote_rc_id, guard,
                                                         user_fn = std::move(user_fn)]() mutable {
                     if (detail::instance_failed(core)) return;
                     const detail::ActiveCompletionGuard posted(cid, 0);
+                    const detail::ActiveRemoteRcCallbackGuard posted_remote(rrc_id);
                     Result<OpenedRoutes> delivered = guard->take();
                     if (!catch_all([&] { (*user_fn)(std::move(delivered)); })) {
                         if (core != nullptr) core->mark_failed_and_report("async_completion", /*deferred=*/true);
@@ -3487,6 +3682,7 @@ public:
 
 private:
     friend struct detail::LeaseShared;
+    friend struct detail::RemoteRcShared;
 
     struct State final : detail::RouteForgetter {
         const std::uint64_t id = ReleaseSet::alloc_id();
@@ -3495,21 +3691,41 @@ private:
         Executor* handoff_exec = nullptr;
         Executor* resume_exec = nullptr;
         detail::InstanceCore* core = nullptr;
+        std::weak_ptr<detail::RemoteRcShared> remote_rc;
+        std::uint64_t remote_rc_id = 0;
+        bool is_remote = false;
         std::mutex mu;
         const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
         std::vector<std::weak_ptr<detail::SubShared>> rc_subs;
-        std::shared_ptr<detail::RcSubHub> raw_rc_sub_hub;  // owned here only for `from_raw` (`core == nullptr`)
+        std::shared_ptr<detail::RcSubHub> raw_rc_sub_hub;  // owned here for `from_raw` (`core == nullptr`) or remote RC
+        std::shared_ptr<LazyServiceThread> raw_handoff;    // lazy fallback handoff for `from_raw` without `handoff_exec`
         std::vector<Route> routes;
         std::atomic<std::uint64_t> closes{0};  // how often `close` began: a lease made before is closed
         std::vector<std::weak_ptr<detail::LeaseShared>> leases;  // made on this set, closed by its `close`
 
         ~State() override {
-            // [S1-C3] For `RouteSet::from_raw`, unregister the hub when `State` ends (never in `close()`).
-            if (core == nullptr && raw_rc_sub_hub) raw_rc_sub_hub->close();
+            // [S1-C3] For `RouteSet::from_raw` or remote RC child sets, unregister the hub when `State` ends.
+            if ((core == nullptr || is_remote) && raw_rc_sub_hub) raw_rc_sub_hub->close();
+            if (raw_handoff) raw_handoff->close();
+        }
+
+        void close_raw_rc_sub_hub() noexcept {
+            std::shared_ptr<detail::RcSubHub> hub;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                hub = raw_rc_sub_hub;
+            }
+            if (hub) hub->close();
+        }
+
+        std::shared_ptr<LazyServiceThread> ensure_raw_handoff() {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!raw_handoff) raw_handoff = std::make_shared<LazyServiceThread>();
+            return raw_handoff;
         }
 
         std::shared_ptr<detail::RcSubHub> ensure_rc_sub_hub() {
-            if (core != nullptr) {
+            if (core != nullptr && !is_remote) {
                 std::lock_guard<std::mutex> lock(core->rc_sub_hub_mu);
                 if (!core->rc_sub_hub) {
                     core->rc_sub_hub = std::make_shared<detail::RcSubHub>(rc, &core->service_thread, core);
@@ -3518,7 +3734,8 @@ private:
             }
             std::lock_guard<std::mutex> lock(mu);
             if (!raw_rc_sub_hub) {
-                raw_rc_sub_hub = std::make_shared<detail::RcSubHub>(rc, handoff_exec, nullptr);
+                raw_rc_sub_hub = std::make_shared<detail::RcSubHub>(rc, effective_handoff_exec(), core, remote_rc,
+                                                                    remote_rc_id, is_remote);
             }
             return raw_rc_sub_hub;
         }
@@ -3601,6 +3818,8 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         std::string m(method);
         std::uint8_t* out_ptr = nullptr;
@@ -3645,11 +3864,14 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
 
         const std::uint64_t call_id = state->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
+        box->remote_rc_id = state->remote_rc_id;
         box->open = state->open_rc_calls;
         box->on_done = std::move(on_done);
         box->on_worker = std::move(on_worker);
@@ -3746,6 +3968,8 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        if (!ruse) return unexpected(ruse.refusal());
         if (schema_cbor.empty()) return unexpected(Failure(ErrorCode::InvalidParams, "an empty schema"));
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         std::string rid(route_id);
@@ -3783,6 +4007,8 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        if (!ruse) return unexpected(ruse.refusal());
         // [SPEC INTERFACE l.3902] `schema_cbor` holds one schema response, at least one byte.
         if (schema_cbor.empty()) return unexpected(Failure(ErrorCode::InvalidParams, "an empty schema"));
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
@@ -3812,8 +4038,208 @@ private:
         state_->core = core;
     }
 
+    static RouteSet make_remote_child(const logos_runtime_control_binding_t* rc,
+                                      std::shared_ptr<ReleaseSet> release_set, Executor* handoff_exec,
+                                      Executor* resume_exec, detail::InstanceCore* core,
+                                      std::weak_ptr<detail::RemoteRcShared> remote, std::uint64_t remote_id) {
+        RouteSet rs(rc, std::move(release_set), handoff_exec, resume_exec, core);
+        rs.state_->remote_rc = std::move(remote);
+        rs.state_->remote_rc_id = remote_id;
+        rs.state_->is_remote = true;
+        return rs;
+    }
+
+    void close_remote_rc_sub_hub() noexcept {
+        if (state_) state_->close_raw_rc_sub_hub();
+    }
+
     std::shared_ptr<State> state_;
 };
+
+// --- RemoteRuntimeControl shared state & ReleaseSet integration (IFC-0503/0504/0506/0507) --------
+
+namespace detail {
+
+struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
+    const std::uint64_t id = ReleaseSet::alloc_id();
+    // Stable heap address for the binding's full lifetime: moving `RemoteRuntimeControl` never moves `binding`.
+    logos_runtime_control_binding_t binding{nullptr, nullptr};
+    std::uint64_t admission_valid_until = 0u;
+    std::shared_ptr<ReleaseSet> release_set;
+    std::uint64_t release_entry_id = 0;
+    Executor* handoff_exec = nullptr;
+    std::weak_ptr<LazyServiceThread> fallback_handoff;
+    InstanceCore* core = nullptr;
+
+    RouteSet child_routes;
+
+    mutable std::mutex op_mu;
+    std::condition_variable op_cv;
+    std::size_t in_flight = 0;
+    bool closing = false;
+    bool binding_released = false;
+    bool release_invoked = false;
+
+    bool enter_op(bool allow_during_closing) noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        if (binding_released || (!allow_during_closing && closing) || binding.vtable == nullptr) return false;
+        ++in_flight;
+        return true;
+    }
+
+    void leave_op() noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        if (in_flight > 0) --in_flight;
+        if (in_flight == 0) op_cv.notify_all();
+    }
+
+    void mark_closing() noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        closing = true;
+    }
+
+    bool is_live() const noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        return !closing && !binding_released && binding.vtable != nullptr && binding.state != nullptr;
+    }
+
+    void release_now() noexcept {
+        mark_closing();
+        // Close all child leases, prepared calls, RC subscriptions, and routes BEFORE closing the remote
+        // RcSubHub and BEFORE invoking `vtable->release(&binding)` (IFC-0507).
+        child_routes.close();
+        child_routes.close_remote_rc_sub_hub();
+        bool do_release = false;
+        {
+            std::unique_lock<std::mutex> lock(op_mu);
+            closing = true;
+            binding_released = true;
+            op_cv.wait(lock, [this] { return in_flight == 0; });
+            if (!release_invoked && binding.vtable != nullptr && binding.vtable->release != nullptr) {
+                release_invoked = true;
+                do_release = true;
+            }
+        }
+        if (do_release) {
+            catch_all([&] { binding.vtable->release(&binding); });
+            std::lock_guard<std::mutex> lock(op_mu);
+            binding = logos_runtime_control_binding_t{nullptr, nullptr};
+        }
+    }
+};
+
+struct RemoteRcReleaseEntry final : ReleaseEntry {
+    std::shared_ptr<RemoteRcShared> remote;
+    explicit RemoteRcReleaseEntry(std::shared_ptr<RemoteRcShared> r) noexcept : remote(std::move(r)) {}
+    void release_now() noexcept override {
+        if (remote) remote->release_now();
+    }
+};
+
+inline bool remote_rc_enter_op(RemoteRcShared& r, bool allow_during_closing) noexcept {
+    return r.enter_op(allow_during_closing);
+}
+inline void remote_rc_leave_op(RemoteRcShared& r) noexcept { r.leave_op(); }
+inline std::uint64_t remote_rc_id_of(const RemoteRcShared& r) noexcept { return r.id; }
+inline bool remote_rc_is_live(const RemoteRcShared& r) noexcept { return r.is_live(); }
+
+}  // namespace detail
+
+inline RemoteRuntimeControl& RemoteRuntimeControl::operator=(RemoteRuntimeControl&& o) noexcept {
+    if (this != &o) {
+        release();
+        shared_ = std::move(o.shared_);
+    }
+    return *this;
+}
+
+inline RemoteRuntimeControl::~RemoteRuntimeControl() { release(); }
+
+inline void RemoteRuntimeControl::release() noexcept {
+    if (!shared_) return;
+    shared_->mark_closing();
+    const std::uint64_t eid = shared_->release_entry_id;
+    if (!shared_->release_set || eid == 0) return;
+    if (detail::is_in_remote_rc_callback(shared_->id) || detail::may_be_waited_for()) {
+        if (Executor* ex = shared_->handoff_exec) {
+            (void)ex->post(Closure([s = shared_->release_set, eid] { s->release_one(eid); }));
+        } else if (const auto fb = shared_->fallback_handoff.lock()) {
+            (void)fb->post(Closure([s = shared_->release_set, eid] { s->release_one(eid); }));
+        }
+        return;
+    }
+    shared_->release_set->release_and_wait(eid);
+}
+
+inline const RouteSet& RemoteRuntimeControl::route_set() const noexcept {
+    static const RouteSet kEmpty{};
+    return shared_ ? shared_->child_routes : kEmpty;
+}
+
+inline std::uint64_t RemoteRuntimeControl::admission_valid_until() const noexcept {
+    return (shared_ != nullptr && shared_->is_live()) ? shared_->admission_valid_until : 0u;
+}
+
+inline RemoteRuntimeControl::operator bool() const noexcept {
+    return shared_ != nullptr && shared_->is_live();
+}
+
+inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
+    std::span<const std::uint8_t> endpoint_cbor, const std::array<std::uint8_t, 32>& expected_contract_root) const {
+    const std::shared_ptr<State> state = state_;
+    if (!state || state->rc == nullptr) {
+        return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
+    }
+    if (is_non_blocking_thread()) {
+        return unexpected(Failure(ErrorCode::NotReady, "blocking Runtime Control call on non-blocking thread"));
+    }
+    if (endpoint_cbor.empty()) {
+        return unexpected(Failure(ErrorCode::InvalidParams, "connect_remote: empty endpoint_cbor"));
+    }
+    const detail::InstanceCore::BindingUse use(state->core);
+    if (!use) return unexpected(use.refusal());
+    const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+    if (!ruse) return unexpected(ruse.refusal());
+    if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
+    logos_runtime_control_binding_t out_binding{nullptr, nullptr};
+    std::uint64_t admission_valid_until = 0u;
+    const logos_result_t r = state->rc->vtable->connect_remote(
+        state->rc, endpoint_cbor.data(), endpoint_cbor.size(), expected_contract_root.data(), &out_binding,
+        &admission_valid_until);
+    auto st = abi_check::read_status(r);
+    if (!st) {
+        if (out_binding.vtable != nullptr || out_binding.state != nullptr || admission_valid_until != 0u) {
+            return unexpected(module_error("connect_remote failure wrote outputs"));
+        }
+        return unexpected(std::move(st).error());
+    }
+    if (auto out_chk = abi_check::check_runtime_control(&out_binding, expected_contract_root); !out_chk) {
+        // [SPEC INTERFACE §5.2] Do not call any operation through a rejected vtable, including release.
+        return unexpected(std::move(out_chk).error());
+    }
+    bool registered = false;
+    const detail::AtEnd release_on_throw([&]() noexcept {
+        if (!registered && out_binding.vtable != nullptr && out_binding.vtable->release != nullptr) {
+            catch_all([&] { out_binding.vtable->release(&out_binding); });
+        }
+    });
+    auto remote = std::make_shared<detail::RemoteRcShared>();
+    remote->binding = out_binding;
+    remote->admission_valid_until = admission_valid_until;
+    remote->release_set = state->release_set;
+    remote->handoff_exec = state->effective_handoff_exec();
+    if (remote->handoff_exec == nullptr) {
+        remote->fallback_handoff = state->ensure_raw_handoff();
+    }
+    remote->core = state->core;
+    remote->child_routes = make_remote_child(&remote->binding, state->release_set, state->handoff_exec,
+                                             state->resume_exec, state->core, remote, remote->id);
+    remote->release_entry_id = state->release_set->alloc_id();
+    state->release_set->insert_with_id(remote->release_entry_id, std::make_shared<detail::RemoteRcReleaseEntry>(remote),
+                                       kReleasePhaseRemoteRc);
+    registered = true;
+    return RemoteRuntimeControl(std::move(remote));
+}
 
 // --- Route leases (logos-sdk-common docs/ROUTE-LEASE.md) -----------------------------------------
 
@@ -3879,6 +4305,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::string route_id;
         std::optional<std::uint64_t> expires_at;
         bool reopened = false;
+        std::optional<std::uint64_t> session_revision;  // set on `continued` (RUNTIME §9.3.16)
+        bool reset_session_revision = false;            // true on open/re-open or `not-continued` with fresh invocation
     };
 
     // What one replacement asks the Runtime: a renewal of `route_id`, or an open. `handle_ended`: the current handle's
@@ -3888,7 +4316,14 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         bool handle_ended = false;
         std::string route_id;
         std::string key;
+        std::optional<std::uint64_t> session_revision;
     };
+
+    static constexpr std::uint64_t saturating_add(std::uint64_t a, std::uint64_t b) noexcept {
+        return a > (std::numeric_limits<std::uint64_t>::max)() - b
+                   ? (std::numeric_limits<std::uint64_t>::max)()
+                   : a + b;
+    }
 
     // Set when the lease is made, then only read.
     std::weak_ptr<State> set;
@@ -3906,6 +4341,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     Route current;
     std::string route_id;
     std::optional<std::uint64_t> expires_at;
+    std::optional<std::uint64_t> session_revision;  // RUNTIME §9.3.16: last verified `continued` revision on this session
     std::int64_t validity = 0;            // R1: `expires_at` minus the clock when the lease learned it
     bool route_ended = false;             // a renewal said the route ended (R4, `route_gone`)
     std::optional<Failure> last_failure;  // of the last renewal or open
@@ -3971,6 +4407,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         a.reopen = reopen_locked();
         a.handle_ended = current && current.end_reason().has_value();
         a.route_id = route_id;
+        a.session_revision = a.reopen ? std::nullopt : session_revision;
         if (a.reopen && !first_key_used && !request.request_key.empty()) {
             a.key = request.request_key;
         } else {
@@ -3996,27 +4433,69 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         RouteRecordSummary& rec = opened->records.front();
         auto route = RouteSet::materialize_in(s, rec.route_id, request.contract_root, request.schema_cbor, {}, {});
         if (!route) return unexpected(std::move(route).error());
-        return Made{std::move(*route), std::move(rec.route_id), rec.expires_at, true};
+        return Made{std::move(*route), std::move(rec.route_id), rec.expires_at, true, std::nullopt, true};
     }
 
     Result<Made> made_from_renewal(const std::shared_ptr<State>& s, const std::string& rid,
+                                   std::uint64_t attempt_start_ms,
+                                   std::optional<std::uint64_t> current_session_revision,
                                    Result<RouteRecordSummary> rec) const {
         if (!rec) return unexpected(std::move(rec).error());
         if (rec->state != RouteState::Ready) {
             return unexpected(Failure(ErrorCode::NotReady, "renew_route answered a route that is not ready"));
         }
+        std::optional<std::uint64_t> effective_exp = rec->expires_at;
+        std::optional<std::uint64_t> new_session_revision;
+        bool reset_session_revision = false;
+        if (rec->session.has_value()) {
+            const RenewalSession& sess = *rec->session;
+            switch (sess.outcome) {
+                case RenewalSessionOutcome::Continued: {
+                    // [SPEC RUNTIME §9.3.16 l.3614-3616, l.3640-3643]
+                    if (sess.valid_for_ms == 0u) {
+                        return unexpected(Failure(ErrorCode::Transport, "renewal session has zero validity"));
+                    }
+                    if (current_session_revision.has_value() && sess.revision <= *current_session_revision) {
+                        return unexpected(Failure(ErrorCode::Transport, "stale renewal session revision"));
+                    }
+                    std::uint64_t bound = std::min(sess.expires_at, saturating_add(attempt_start_ms, sess.valid_for_ms));
+                    if (effective_exp.has_value()) bound = std::min(bound, *effective_exp);
+                    if (bound <= now()) {
+                        return unexpected(Failure(ErrorCode::Transport, "elapsed renewal session validity"));
+                    }
+                    effective_exp = bound;
+                    new_session_revision = sess.revision;
+                    break;
+                }
+                case RenewalSessionOutcome::NotContinued: {
+                    // [SPEC RUNTIME §9.3.16 l.3630-3631]
+                    if (!rec->has_invocation) {
+                        return unexpected(Failure(ErrorCode::Transport, "remote session was not continued"));
+                    }
+                    reset_session_revision = true;
+                    break;
+                }
+                case RenewalSessionOutcome::Unconfirmed:
+                    // [SPEC RUNTIME §9.3.16 l.3636] Predecessor's verified bound remains the limit.
+                    return unexpected(Failure(ErrorCode::Transport, "remote session continuation unconfirmed"));
+            }
+        }
         // [SPEC RUNTIME l.3337-3338] The renewed authority reaches only a handle made after it.
         auto route = RouteSet::materialize_in(s, rid, request.contract_root, request.schema_cbor, {}, {});
         if (!route) return unexpected(std::move(route).error());
-        return Made{std::move(*route), rid, rec->expires_at, false};
+        return Made{std::move(*route), rid, effective_exp, false, new_session_revision, reset_session_revision};
     }
 
     // One replacement with blocking Runtime Control calls: a renewal, then an open when its refusal says the route
     // ended (`route_gone`), which `ended` reports (R4).
     Result<Made> replace_blocking(const std::shared_ptr<State>& s, const Ask& a, bool& ended) const {
         if (!a.reopen) {
+            const std::uint64_t attempt_start_ms = now();
             auto raw = RouteSet::call_rc_raw_in(s, "renew_route", encode_renew_route_request(a.route_id, a.key));
-            if (raw) return made_from_renewal(s, a.route_id, parse_renew_response(*raw));
+            if (raw) {
+                return made_from_renewal(s, a.route_id, attempt_start_ms, a.session_revision,
+                                         parse_renew_response(*raw));
+            }
             if (!route_gone(raw.error().code, a.handle_ended)) return unexpected(std::move(raw).error());
             ended = true;
         }
@@ -4031,6 +4510,11 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         current = std::move(m.route);
         route_id = std::move(m.route_id);
         expires_at = m.expires_at;
+        if (m.reset_session_revision) {
+            session_revision.reset();
+        } else if (m.session_revision.has_value()) {
+            session_revision = *m.session_revision;
+        }
         validity = expires_at.has_value() ? static_cast<std::int64_t>(*expires_at) - static_cast<std::int64_t>(t) : 0;
         route_ended = false;
         last_failure.reset();
@@ -4442,10 +4926,14 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             finish_async(held, unexpected(closed_failure()));
             return;
         }
+        const std::uint64_t attempt_start_ms = a.reopen ? 0u : now();
         std::weak_ptr<LeaseShared> weak = weak_from_this();
-        CompletionCallback cb([weak, reopen = a.reopen, handle_ended = a.handle_ended,
-                               rid = a.route_id](Result<std::vector<std::uint8_t>> raw) {
-            if (auto self = weak.lock()) self->on_async_answer(reopen, handle_ended, rid, std::move(raw));
+        CompletionCallback cb([weak, reopen = a.reopen, handle_ended = a.handle_ended, rid = a.route_id,
+                               attempt_start_ms,
+                               prev_rev = a.session_revision](Result<std::vector<std::uint8_t>> raw) {
+            if (auto self = weak.lock()) {
+                self->on_async_answer(reopen, handle_ended, rid, attempt_start_ms, prev_rev, std::move(raw));
+            }
         });
         const std::vector<std::uint8_t> bytes =
             a.reopen ? establish_bytes(a.key) : encode_renew_route_request(a.route_id, a.key);
@@ -4469,7 +4957,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         pending.emplace(std::move(call));
     }
 
-    void on_async_answer(bool reopen, bool handle_ended, const std::string& rid, Result<std::vector<std::uint8_t>> raw) {
+    void on_async_answer(bool reopen, bool handle_ended, const std::string& rid, std::uint64_t attempt_start_ms,
+                         std::optional<std::uint64_t> prev_rev, Result<std::vector<std::uint8_t>> raw) {
         Renewal held(*this);  // the renewal or open in the background, which this answer ends
         std::optional<PreparedCall> done;
         {
@@ -4492,7 +4981,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             return;
         }
         if (raw) {
-            finish_async(held, made_from_renewal(s, rid, parse_renew_response(*raw)));
+            finish_async(held, made_from_renewal(s, rid, attempt_start_ms, prev_rev, parse_renew_response(*raw)));
             return;
         }
         if (!route_gone(raw.error().code, handle_ended)) {

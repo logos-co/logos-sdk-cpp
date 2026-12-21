@@ -38,7 +38,9 @@ say "== leg: $($CXX --version | head -1), -std=$STD, exceptions $EXCEPTIONS, $os
 limit=${UNIT_LIMIT:-900}
 bound=
 if command -v timeout > /dev/null 2>&1; then bound="timeout -k 10 $limit"; fi
-if $CXX $cxxflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
+unitflags="$cxxflags"
+if [ -n "${C2_HEADERS:-}" ]; then unitflags="$unitflags -I$C2_HEADERS"; fi
+if $CXX $unitflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
   { CHECK_PROGRESS=1 $bound ./unit 2>&1 > unit.txt; echo $? > unit.rc; } | tee unit.err | while IFS= read -r line; do
     case $line in "     test "*) echo "$line" ;; esac
   done

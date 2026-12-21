@@ -46,7 +46,8 @@ struct Ledger final : logos::module::LedgerModuleBase {
 TEST(c2_marked_typed_call_erases_its_locals) {
     fake_host::Host host;
     const logos_module_init_input_t in = [&] {
-        logos_module_init_input_t i = fake_host::make_input(host);
+        logos_module_init_input_t i =
+            fake_host::make_input(host, false, gen::desc_ledger_module::expected_rc_schema_root);
         i.publish = [](void*, const char*, const std::uint8_t*, std::size_t) { return LOGOS_OK; };
         return i;
     }();
@@ -71,7 +72,8 @@ TEST(c2_marked_typed_call_erases_its_locals) {
 // The entry of a shared module, too, answers MODULE_ERROR when the instance failed meanwhile (G790).
 TEST(c2_typed_call_of_an_instance_that_fails_answers_module_error) {
     fake_host::Host host;
-    logos_module_init_input_t in = fake_host::make_input(host, /*publishes=*/true);
+    logos_module_init_input_t in =
+        fake_host::make_input(host, /*publishes=*/true, gen::desc_ledger_module::expected_rc_schema_root);
     logos_module_context_t* module = nullptr;
     CHECK(logos_ledger_module_MODULE_init(&in, &module).code == LOGOS_OK);
     const std::string secret = secret_scan::long_secret();
@@ -100,7 +102,8 @@ TEST(c2_marked_typed_call_out_of_memory_erases_its_locals) {
     for (int n = 1; n < 200 && failed; ++n) {
         fake_host::Host host;
         const logos_module_init_input_t in = [&] {
-            logos_module_init_input_t i = fake_host::make_input(host);
+            logos_module_init_input_t i =
+                fake_host::make_input(host, false, gen::desc_ledger_module::expected_rc_schema_root);
             i.publish = [](void*, const char*, const std::uint8_t*, std::size_t) { return LOGOS_OK; };
             return i;
         }();

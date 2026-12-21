@@ -125,6 +125,7 @@ static_assert(kCStruct<logos_invocation_access_t>);
 static_assert(kCStruct<logos_caller_view_t>);
 static_assert(kCStruct<logos_utf8_view_t>);
 static_assert(kCStruct<logos_schema_commitment_t>);
+static_assert(kCStruct<logos_value_commitment_t>);
 static_assert(kCStruct<logos_invalid_params_detail_t>);
 static_assert(kCStruct<logos_invalid_params_path_segment_t>);
 static_assert(kCStruct<logos_invalid_params_reason_t>);

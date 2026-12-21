@@ -7,6 +7,7 @@
 //   3. Loads two static-runtime C++ modules built by different compilers (GCC 15 & Clang 21).
 //   4. Initializes both modules, dispatches calls (including OK and error paths), probes the
 //      shared libstdc++ library again, and destroys both modules cleanly.
+#include <logos/sdk/gen/logos_runtime_control.hpp>
 #include <logos_types.h>
 
 #include <cstdint>
@@ -45,7 +46,7 @@ logos_result_t stub_rc_materialize(const logos_runtime_control_binding_t*, const
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 logos_result_t stub_rc_connect(const logos_runtime_control_binding_t*, const uint8_t*, size_t, const uint8_t[32],
-                               logos_runtime_control_binding_t*) {
+                               logos_runtime_control_binding_t*, uint64_t*) {
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 void stub_rc_release(logos_runtime_control_binding_t*) {}
@@ -57,19 +58,24 @@ logos_result_t stub_rc_obs_sub_end(const logos_runtime_control_binding_t*, logos
     return logos_result_t{LOGOS_OK, nullptr, nullptr, 0};
 }
 
-const logos_runtime_control_vtable_t kStubRcVtable = {
-    LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION,
-    sizeof(logos_runtime_control_vtable_t),
-    &stub_rc_call,
-    &stub_rc_release_resp,
-    &stub_rc_subscribe,
-    &stub_rc_unsubscribe,
-    &stub_rc_materialize,
-    &stub_rc_connect,
-    &stub_rc_release,
-    &stub_rc_prepare,
-    &stub_rc_obs_sub_end,
-};
+logos_runtime_control_vtable_t make_stub_rc_vtable() {
+    logos_runtime_control_vtable_t v{};
+    v.abi_version = LOGOS_RUNTIME_CONTROL_VTABLE_ABI_VERSION;
+    v.struct_size = sizeof(logos_runtime_control_vtable_t);
+    std::memcpy(v.schema_root, ::logos::sdk::gen::doc_logos_NS_runtime_control::document.root.data(), 32);
+    v.call = &stub_rc_call;
+    v.release_response = &stub_rc_release_resp;
+    v.subscribe = &stub_rc_subscribe;
+    v.unsubscribe = &stub_rc_unsubscribe;
+    v.materialize_route = &stub_rc_materialize;
+    v.connect_remote = &stub_rc_connect;
+    v.release = &stub_rc_release;
+    v.prepare_call = &stub_rc_prepare;
+    v.observe_subscription_end = &stub_rc_obs_sub_end;
+    return v;
+}
+
+const logos_runtime_control_vtable_t kStubRcVtable = make_stub_rc_vtable();
 
 int g_dummy_state = 1;
 const logos_runtime_control_binding_t kStubRc = {&kStubRcVtable, &g_dummy_state};

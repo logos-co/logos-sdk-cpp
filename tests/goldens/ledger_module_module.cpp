@@ -290,7 +290,7 @@ LOGOS_MODULE_EXPORT logos_result_t logos_ledger_module_MODULE_init(
     logos_module_context_t** out_context
 ) {
     return ::logos::sdk::provider::shared_init_unconfigured<ModuleBase>(
-        input, out_context, true,
+        input, out_context, true, ::logos::sdk::gen::desc_ledger_module::expected_rc_schema_root, ::logos::sdk::gen::desc_ledger_module::accepts_admission_reference,
         [](const ::logos::sdk::ModuleInit& init) { return ::logos::module::create_ledger_module(init); });
 }
 

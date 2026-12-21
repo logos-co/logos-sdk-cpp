@@ -105,6 +105,7 @@ void sources(const lcg::Description& d, const std::string& out) {
         arg("--configuration-root:" + d.configuration->root);
         if (d.configuration->live) arg("--live-reconfiguration");
     }
+    if (d.binding && d.binding->accepts_admission_reference) arg("--accepts-admission-reference");
     write_file(out + "/describe.args", args);
 }
 

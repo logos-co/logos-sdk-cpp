@@ -20,7 +20,13 @@ This guide explains how to author, build, test, and package Logos native modules
 1. Describe your CDDL contract with `lcn-common describe` (from `logos-sdk-common`):
    ```sh
    lcn-common describe --out:generated contracts/my_module.cddl
+   # If your provider accepts Open Admission callers (`CallerKind::Admission`, INTERFACE §2.6):
+   lcn-common describe --accepts-admission-reference --out:generated contracts/my_module.cddl
    ```
+   Without `--accepts-admission-reference`, the SDK rejects `LOGOS_CALLER_ADMISSION` invocations with
+   `MODULE_ERROR` before your handler runs (and in `Services::caller()` / `Invocation::caller()`).
+   When enabled, `inv.caller()` returns `CallerKind::Admission` with `runtime_instance` (the target
+   Runtime) and `admission_id` (32-byte admission identifier).
 2. Render C++ bindings with `logos-cpp-gen`:
    ```sh
    # Shared-mode provider (default):
@@ -178,8 +184,16 @@ artifacts, and `logos-module-check` does not run on them.
   (event-name constants in `logos::sdk::rc_event::*`) with bounded delivery, automatic `ReleaseSet`
   teardown, and one shared `observe_subscription_end` registration per Runtime Control binding
   (`INTERFACE l.1474–1484`). For `RouteSet::from_raw`, at most one `RouteSet::from_raw` (and no
-  competing manual observer) may subscribe on a given `rc` binding, and for an acquired
-  `connect_remote` binding the caller must call `rc->vtable->release` before unmapping code.
+  competing manual observer) may subscribe on a given `rc` binding.
+- **Remote Runtime Control bindings (`RouteSet::connect_remote`):** `RouteSet::connect_remote(endpoint_cbor, expected_contract_root)`
+  acquires a remote Runtime Control binding (`INTERFACE §2.5, §5.2`, RC v5 6-arg `connect_remote`), verifies
+  `out_binding.vtable->schema_root == expected_contract_root`, and returns a move-only `RemoteRuntimeControl`
+  wrapper. Use `conn.route_set()` for all remote RC calls, subscriptions, route opens, and leases, and
+  `conn.admission_valid_until()` to inspect Open Admission expiry (`0` for Mutual Runtime Enrollment).
+  Never call `vtable->release` manually: `RemoteRuntimeControl` keeps the binding at a stable heap address across
+  moves, registers in `ReleaseSet` at `kReleasePhaseRemoteRc` (swept after calls, subscriptions, and routes on
+  `_MODULE_destroy()` and failed `_MODULE_init()`), drains child handles and in-flight operations on `conn.release()`
+  or destruction, rejects post-release operations with `NOT_READY`, and defers release off callback threads (`IFC-0506`).
 
 ### C++20 Coroutines & Posted-Resume Warning (§4.2, Fable C1)
 - Every SDK awaitable (`AsyncCall<Resp>`, `PublishAsyncAwaitable`, `CancelledAwaitable`) resumes
@@ -268,10 +282,10 @@ Before `_MODULE_destroy` returns, both shared and confined modes execute:
 3. Close all blocking lanes (queued jobs answered `NOT_READY`, running workers joined/detached),
    then wait up to 2 s for remaining outstanding invocations and complete survivors `NOT_READY`.
 4. Sweep remaining entries in `ReleaseSet` in strict phase order (prepared calls -> subscriptions ->
-   routes) and wait for the releases that other threads have begun (a `Detach` job may be inside one),
-   drain and join the confined publisher thread (G337/destroy_order), close and join the
-   module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all remaining suspended
-   coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
+   routes -> remote Runtime Control bindings) and wait for the releases that other threads have begun
+   (a `Detach` job may be inside one), drain and join the confined publisher thread (G337/destroy_order),
+   close and join the module thread and lazy service thread, re-sweep `ReleaseSet`, and destroy all
+   remaining suspended coroutine frames (`TaskTracker::destroy_all()`, Fable S9).
 5. Destroy the author's module object (`instance.reset()`).
 
 A `_MODULE_init` that fails gives the host nothing to destroy, so it makes steps 3 to 5 itself before it
@@ -361,6 +375,15 @@ A route's authority ends at its `expires_at`, and then every call on it fails. `
 one route usable instead, under the rules that every SDK shares: logos-sdk-common's `docs/ROUTE-LEASE.md` (R1-R10).
 The C++ choices:
 
+- `RouteSet::renew_route` / `prepare_renew_route` / `renew_route_async` return a `RouteRecordSummary`
+  that includes `has_invocation` and `std::optional<RenewalSession> session` (the closed CBOR map from
+  `RUNTIME §9.3.2`: `RenewalSessionOutcome::Continued` with `revision`, `expires_at`, and `valid_for_ms`;
+  `NotContinued`; or `Unconfirmed`).
+- `RouteLease` automatically enforces `RUNTIME §9.3.16` renewal session bounds: on `continued` it caps
+  effective expiry to `min(session.expires_at, attempt_start + session.valid_for_ms, route.expires_at)` and
+  rejects zero/elapsed bounds or non-advancing `session.revision`; on `unconfirmed` or `not-continued`
+  without `invocation` it preserves the live predecessor handle and expiry instead of advancing; on
+  `not-continued` with `invocation` it materializes a replacement handle and resets session revision tracking.
 - `RouteSet::lease` takes a `RouteRequest` of cardinality `single` with a schema (else `INVALID_PARAMS`) and makes no
   Runtime Control call: the route opens at the first use, with the request's key, or a fresh one when it has none.
   `LeaseOptions::clock` is the wall clock, Unix milliseconds, read at each use (R3); empty, the system's.

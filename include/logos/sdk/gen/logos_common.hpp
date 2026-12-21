@@ -15,24 +15,24 @@
 #include <variant>
 #include <vector>
 
-#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 4u
+#if !defined(LOGOS_C_MAPPING_REVISION) || LOGOS_C_MAPPING_REVISION != 7u
 #error "Incompatible Logos C mapping"
 #endif
 
 // primary document logos
 #ifdef LOGOS_CPP_DOCUMENT_logos_DEFINED
-#if !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_0) || LOGOS_CPP_DOCUMENT_logos_ROOT_0 != 0xfc3a3558912d474cULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_1) || LOGOS_CPP_DOCUMENT_logos_ROOT_1 != 0xdb37fbc4fedd5b11ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_2) || LOGOS_CPP_DOCUMENT_logos_ROOT_2 != 0xdd785d69e9c033c7ULL || \
-    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_3) || LOGOS_CPP_DOCUMENT_logos_ROOT_3 != 0xf9dc077ac49040caULL
+#if !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_0) || LOGOS_CPP_DOCUMENT_logos_ROOT_0 != 0x1058e9bc164dccb4ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_1) || LOGOS_CPP_DOCUMENT_logos_ROOT_1 != 0xada798bed893d9f7ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_2) || LOGOS_CPP_DOCUMENT_logos_ROOT_2 != 0xf0db70ed4c76fba6ULL || \
+    !defined(LOGOS_CPP_DOCUMENT_logos_ROOT_3) || LOGOS_CPP_DOCUMENT_logos_ROOT_3 != 0x09b95589a72f0d8fULL
 #error "Conflicting Logos schema document logos"
 #endif
 #else
 #define LOGOS_CPP_DOCUMENT_logos_DEFINED 1
-#define LOGOS_CPP_DOCUMENT_logos_ROOT_0 0xfc3a3558912d474cULL
-#define LOGOS_CPP_DOCUMENT_logos_ROOT_1 0xdb37fbc4fedd5b11ULL
-#define LOGOS_CPP_DOCUMENT_logos_ROOT_2 0xdd785d69e9c033c7ULL
-#define LOGOS_CPP_DOCUMENT_logos_ROOT_3 0xf9dc077ac49040caULL
+#define LOGOS_CPP_DOCUMENT_logos_ROOT_0 0x1058e9bc164dccb4ULL
+#define LOGOS_CPP_DOCUMENT_logos_ROOT_1 0xada798bed893d9f7ULL
+#define LOGOS_CPP_DOCUMENT_logos_ROOT_2 0xf0db70ed4c76fba6ULL
+#define LOGOS_CPP_DOCUMENT_logos_ROOT_3 0x09b95589a72f0d8fULL
 
 namespace logos LOGOS_SDK_HIDDEN {
 
@@ -49,6 +49,7 @@ enum class invalid_params_reason : std::uint32_t {
 struct invalid_params_detail;
 struct invalid_params_path_segment;
 struct schema_commitment;
+struct value_commitment;
 
 using error_detail = std::vector<std::uint8_t>;
 
@@ -63,6 +64,12 @@ struct schema_commitment {
     friend bool operator==(const schema_commitment&, const schema_commitment&) = default;
 };
 
+struct value_commitment {
+    std::array<std::uint8_t, 32> schema_subtree_root{};
+    std::array<std::uint8_t, 32> value_root{};
+    friend bool operator==(const value_commitment&, const value_commitment&) = default;
+};
+
 struct invalid_params_detail {
     std::optional<std::vector<::logos::invalid_params_path_segment>> path;
     ::logos::invalid_params_reason reason{};
@@ -73,7 +80,7 @@ struct invalid_params_detail {
 
 namespace logos::sdk::gen::doc_logos {
 
-inline constexpr std::array<::logos::sdk::schema::Node, 42> nodes{{
+inline constexpr std::array<::logos::sdk::schema::Node, 45> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::Choice, .first = 0, .count = 10, .child = 0},  // 0
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Uint, .arg = 0u}},  // 1
     {.kind = ::logos::sdk::schema::NodeKind::Literal, .literal = {.kind = ::logos::sdk::cbor::Kind::Uint, .arg = 1u}},  // 2
@@ -116,8 +123,11 @@ inline constexpr std::array<::logos::sdk::schema::Node, 42> nodes{{
     {.kind = ::logos::sdk::schema::NodeKind::LocalRef, .child = 6},  // 39
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 1048576u},  // 40
     {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Tstr, .sized = true, .min = 1u, .max = 128u},  // 41
+    {.kind = ::logos::sdk::schema::NodeKind::Map, .first = 15, .count = 2, .order = 31},  // 42
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 43
+    {.kind = ::logos::sdk::schema::NodeKind::Primitive, .scalar = ::logos::sdk::schema::Scalar::Bstr, .sized = true, .min = 32u, .max = 32u},  // 44
 }};
-inline constexpr std::array<::logos::sdk::schema::Field, 15> fields{{
+inline constexpr std::array<::logos::sdk::schema::Field, 17> fields{{
     {.name = "path", .optional = true, .node = 13},
     {.name = "reason", .optional = false, .node = 15},
     {.name = "commitment_model", .optional = false, .node = 25},
@@ -133,8 +143,10 @@ inline constexpr std::array<::logos::sdk::schema::Field, 15> fields{{
     {.name = "commitment", .optional = false, .node = 39},
     {.name = "document", .optional = false, .node = 40},
     {.name = "namespace", .optional = false, .node = 41},
+    {.name = "schema_subtree_root", .optional = false, .node = 43},
+    {.name = "value_root", .optional = false, .node = 44},
 }};
-inline constexpr std::array<std::uint32_t, 31> indices{{
+inline constexpr std::array<std::uint32_t, 33> indices{{
     1,
     2,
     3,
@@ -165,6 +177,8 @@ inline constexpr std::array<std::uint32_t, 31> indices{{
     0,
     1,
     2,
+    0,
+    1,
     0,
 }};
 inline constexpr std::array<::logos::sdk::schema::Plan, 19> plans{{
@@ -216,7 +230,7 @@ inline constexpr std::array<::logos::sdk::schema::Branch, 26> branches{{
     {.outcome = ::logos::sdk::schema::Outcome::Other},
     {.outcome = ::logos::sdk::schema::Outcome::NotApplicable},
 }};
-inline constexpr std::array<::logos::sdk::schema::Decl, 9> decls{{
+inline constexpr std::array<::logos::sdk::schema::Decl, 10> decls{{
     {.name = "logos.error_code", .body = 0},
     {.name = "logos.error_detail", .body = 11},
     {.name = "logos.invalid_params_detail", .body = 12},
@@ -226,11 +240,12 @@ inline constexpr std::array<::logos::sdk::schema::Decl, 9> decls{{
     {.name = "logos.schema_commitment", .body = 24},
     {.name = "logos.schema_request", .body = 29},
     {.name = "logos.schema_response", .body = 30},
+    {.name = "logos.value_commitment", .body = 42},
 }};
 inline constexpr std::array<const ::logos::sdk::schema::Document*, 0> imports{};
 inline constexpr ::logos::sdk::schema::Document document{
     .name_space = "logos",
-    .root = {0xfc, 0x3a, 0x35, 0x58, 0x91, 0x2d, 0x47, 0x4c, 0xdb, 0x37, 0xfb, 0xc4, 0xfe, 0xdd, 0x5b, 0x11, 0xdd, 0x78, 0x5d, 0x69, 0xe9, 0xc0, 0x33, 0xc7, 0xf9, 0xdc, 0x07, 0x7a, 0xc4, 0x90, 0x40, 0xca},
+    .root = {0x10, 0x58, 0xe9, 0xbc, 0x16, 0x4d, 0xcc, 0xb4, 0xad, 0xa7, 0x98, 0xbe, 0xd8, 0x93, 0xd9, 0xf7, 0xf0, 0xdb, 0x70, 0xed, 0x4c, 0x76, 0xfb, 0xa6, 0x09, 0xb9, 0x55, 0x89, 0xa7, 0x2f, 0x0d, 0x8f},
     .nodes = nodes,
     .fields = fields,
     .indices = indices,
@@ -239,7 +254,7 @@ inline constexpr ::logos::sdk::schema::Document document{
     .decls = decls,
     .imports = imports,
 };
-static_assert(document.root == std::array<std::uint8_t, 32>{0xfc, 0x3a, 0x35, 0x58, 0x91, 0x2d, 0x47, 0x4c, 0xdb, 0x37, 0xfb, 0xc4, 0xfe, 0xdd, 0x5b, 0x11, 0xdd, 0x78, 0x5d, 0x69, 0xe9, 0xc0, 0x33, 0xc7, 0xf9, 0xdc, 0x07, 0x7a, 0xc4, 0x90, 0x40, 0xca}, "not the pinned common schema");
+static_assert(document.root == std::array<std::uint8_t, 32>{0x10, 0x58, 0xe9, 0xbc, 0x16, 0x4d, 0xcc, 0xb4, 0xad, 0xa7, 0x98, 0xbe, 0xd8, 0x93, 0xd9, 0xf7, 0xf0, 0xdb, 0x70, 0xed, 0x4c, 0x76, 0xfb, 0xa6, 0x09, 0xb9, 0x55, 0x89, 0xa7, 0x2f, 0x0d, 0x8f}, "not the pinned common schema");
 
 // logos.error_code is ::logos::sdk::ErrorCode (logos/sdk/abi.hpp).
 static_assert(LOGOS_OK == 0 && ::logos::sdk::is_allocated(LOGOS_OK) && ::logos::sdk::name(static_cast<::logos::sdk::ErrorCode>(LOGOS_OK)) == "OK", "LOGOS_OK is not ErrorCode's");
@@ -261,6 +276,7 @@ using invalid_params_detail = ::logos::sdk::gen::Ref<::logos::invalid_params_det
 using invalid_params_path_segment = ::logos::sdk::gen::Ref<::logos::invalid_params_path_segment>;
 using invalid_params_reason = ::logos::sdk::gen::Ref<::logos::invalid_params_reason>;
 using schema_commitment = ::logos::sdk::gen::Ref<::logos::schema_commitment>;
+using value_commitment = ::logos::sdk::gen::Ref<::logos::value_commitment>;
 }  // namespace coder
 
 // Each declaration this document renders, with its coder and its index in `decls`.
@@ -272,6 +288,7 @@ void for_each_declaration(F&& f) {
     f.template operator()<coder::invalid_params_path_segment>(3u);
     f.template operator()<coder::invalid_params_reason>(4u);
     f.template operator()<coder::schema_commitment>(6u);
+    f.template operator()<coder::value_commitment>(9u);
 }
 
 }  // namespace logos::sdk::gen::doc_logos
@@ -308,6 +325,14 @@ struct Codec<::logos::schema_commitment> {
     static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos::document, 24}; }
     static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::schema_commitment& x);
     static void write(EncWork& w, const ::logos::schema_commitment& x);
+};
+
+template <>
+struct Codec<::logos::value_commitment> {
+    static constexpr bool scalar = false;
+    static ::logos::sdk::schema::At at() noexcept { return {&::logos::sdk::gen::doc_logos::document, 42}; }
+    static void read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::value_commitment& x);
+    static void write(EncWork& w, const ::logos::value_commitment& x);
 };
 
 inline void Codec<::logos::invalid_params_detail>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::invalid_params_detail& x) {
@@ -371,6 +396,18 @@ inline void Codec<::logos::schema_commitment>::write(EncWork& w, const ::logos::
     write_literal_field(w, "hash_profile", ::logos::sdk::gen::doc_logos::nodes[26].literal);
     write_field<::logos::sdk::gen::BstrN<32>>(w, "schema_root", x.schema_root);
     write_literal_field(w, "hash_suite", ::logos::sdk::gen::doc_logos::nodes[27].literal);
+}
+
+inline void Codec<::logos::value_commitment>::read(DecWork& w, const ::logos::sdk::cbor::Value& v, ::logos::value_commitment& x) {
+    read_member<::logos::sdk::gen::BstrN<32>>(w, *field(v, "schema_subtree_root"), x.schema_subtree_root);
+    read_member<::logos::sdk::gen::BstrN<32>>(w, *field(v, "value_root"), x.value_root);
+}
+
+inline void Codec<::logos::value_commitment>::write(EncWork& w, const ::logos::value_commitment& x) {
+    std::uint64_t n = 2;
+    w.w.map(n);
+    write_field<::logos::sdk::gen::BstrN<32>>(w, "schema_subtree_root", x.schema_subtree_root);
+    write_field<::logos::sdk::gen::BstrN<32>>(w, "value_root", x.value_root);
 }
 
 }  // namespace logos::sdk::gen

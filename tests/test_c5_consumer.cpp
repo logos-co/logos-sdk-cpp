@@ -23,6 +23,12 @@
 
 #include <logos/sdk/consumer.hpp>
 #include <logos/sdk/gen/logos_common.hpp>
+#if __has_include("logos_runtime_control_types.h")
+#include <logos/sdk/gen/logos_runtime_control.hpp>
+#define LOGOS_TEST_HAS_RC_GEN 1
+#else
+#define LOGOS_TEST_HAS_RC_GEN 0
+#endif
 #include <logos/sdk/runtime.hpp>
 #include <logos/sdk/task.hpp>
 
@@ -1733,6 +1739,7 @@ struct MockRc {
         static const logos_runtime_control_vtable_t v = {
             kRuntimeControlVtableAbiVersion,
             sizeof(logos_runtime_control_vtable_t),
+            {},
             [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
                std::uint8_t** out, std::size_t* n) {
                 auto* self = static_cast<MockRc*>(b->state);
@@ -1757,7 +1764,9 @@ struct MockRc {
                 return ok_result();
             },
             [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+               logos_runtime_control_binding_t*, std::uint64_t*) {
+                return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+            },
             [](logos_runtime_control_binding_t*) {},
             [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
                const logos_async_options_t* o, const logos_async_callbacks_t* c, logos_async_call_t* out) {
@@ -4264,6 +4273,7 @@ struct S1MockRc {
         static const logos_runtime_control_vtable_t v = {
             kRuntimeControlVtableAbiVersion,
             sizeof(logos_runtime_control_vtable_t),
+            {},
             [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
                std::uint8_t** out, std::size_t* n) {
                 auto* self = static_cast<S1MockRc*>(b->state);
@@ -4327,7 +4337,9 @@ struct S1MockRc {
                 return ok_result();
             },
             [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*) { return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0}; },
+               logos_runtime_control_binding_t*, std::uint64_t*) {
+                return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
+            },
             [](logos_runtime_control_binding_t*) {},
             [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
                const logos_async_options_t* o, const logos_async_callbacks_t* c, logos_async_call_t* out) {
@@ -4938,6 +4950,509 @@ TEST(c5_s1_r1_confined_rc_sub_self_close_and_failed_unsub_no_uaf) {
         core->task_tracker.destroy_all();
         CHECK(capture_destroyed.load(std::memory_order_acquire));
     }
+}
+
+// --- RC v5 6-arg connect_remote & renewal_session_outcome (INTERFACE §2.5, §5.2; RUNTIME §9.3) ---
+
+TEST(c5_connect_remote_6arg_and_schema_root_verification) {
+    struct RemoteMock {
+        std::array<std::uint8_t, 32> expected_root{};
+        logos_runtime_control_vtable_t remote_vt{};
+        std::atomic<int> remote_releases{0};
+        std::atomic<int> remote_calls{0};
+        const logos_runtime_control_binding_t* seen_call_ptr = nullptr;
+        const logos_runtime_control_binding_t* seen_release_ptr = nullptr;
+        bool saw_zero_valid_until = false;
+        std::uint64_t return_valid_until = 0;
+        logos_error_code_t return_code = LOGOS_OK;
+        bool corrupt_failure_output = false;
+
+        RemoteMock() {
+            for (std::size_t i = 0; i < 32; ++i) expected_root[i] = static_cast<std::uint8_t>(0x50 + i);
+            remote_vt = *MockRc::vtable();
+            std::memcpy(remote_vt.schema_root, expected_root.data(), 32);
+            remote_vt.call = [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*, std::size_t,
+                                std::uint8_t** out_ptr, std::size_t* out_len) -> logos_result_t {
+                auto* self = static_cast<RemoteMock*>(b->state);
+                self->seen_call_ptr = b;
+                self->remote_calls.fetch_add(1, std::memory_order_acq_rel);
+                auto* buf = new std::uint8_t[1];
+                buf[0] = 0xa0;
+                *out_ptr = buf;
+                *out_len = 1;
+                return ok_result();
+            };
+            remote_vt.release_response = [](const logos_runtime_control_binding_t*, std::uint8_t* p, std::size_t) {
+                delete[] p;
+            };
+            remote_vt.release = [](logos_runtime_control_binding_t* b) {
+                auto* self = static_cast<RemoteMock*>(b->state);
+                self->seen_release_ptr = b;
+                self->remote_releases.fetch_add(1, std::memory_order_acq_rel);
+            };
+        }
+    };
+
+    RemoteMock rm;
+    logos_runtime_control_vtable_t local_vt = *MockRc::vtable();
+    local_vt.connect_remote = [](const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
+                                 const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
+                                 std::uint64_t* out_valid_until) -> logos_result_t {
+        auto* self = static_cast<RemoteMock*>(b->state);
+        self->saw_zero_valid_until =
+            (out_binding->vtable == nullptr && out_binding->state == nullptr && *out_valid_until == 0u);
+        if (self->return_code != LOGOS_OK) {
+            if (self->corrupt_failure_output) *out_valid_until = 999u;
+            return logos_result_t{self->return_code, nullptr, nullptr, 0};
+        }
+        out_binding->vtable = &self->remote_vt;
+        out_binding->state = self;
+        *out_valid_until = self->return_valid_until;
+        return ok_result();
+    };
+    const logos_runtime_control_binding_t local_rc{&local_vt, &rm};
+    const RouteSet set = RouteSet::from_raw(&local_rc);
+    const std::uint8_t ep[] = {0xa0};
+
+    // 1. Mutual Runtime Enrollment: out_admission_valid_until == 0, move preserves stable binding address,
+    //    post-release ops return NOT_READY without touching the released vtable.
+    {
+        auto conn = set.connect_remote(ep, rm.expected_root);
+        CHECK(conn.has_value());
+        CHECK(rm.saw_zero_valid_until);
+        CHECK_EQ(conn->admission_valid_until(), 0u);
+        CHECK(static_cast<bool>(*conn));
+        CHECK(static_cast<bool>(conn->route_set()));
+        auto r1 = conn->route_set().call_rc_raw("ping", ep);
+        CHECK(r1.has_value());
+        const logos_runtime_control_binding_t* ptr_before_move = rm.seen_call_ptr;
+        CHECK(ptr_before_move != nullptr);
+
+        // Move RemoteRuntimeControl: binding heap address stays identical (IFC-0507).
+        RemoteRuntimeControl moved(std::move(*conn));
+        CHECK(!static_cast<bool>(*conn));
+        CHECK(static_cast<bool>(moved));
+        auto r2 = moved.route_set().call_rc_raw("ping", ep);
+        CHECK(r2.has_value());
+        CHECK(rm.seen_call_ptr == ptr_before_move);
+        CHECK_EQ(rm.remote_calls.load(), 2);
+
+        // Explicit release invokes vtable->release with the exact same stable address; subsequent ops
+        // on route_set() return NOT_READY without touching the vtable.
+        const RouteSet& rs = moved.route_set();
+        moved.release();
+        CHECK(!static_cast<bool>(moved));
+        CHECK(!static_cast<bool>(rs));
+        CHECK_EQ(moved.admission_valid_until(), 0u);
+        CHECK_EQ(rm.remote_releases.load(), 1);
+        CHECK(rm.seen_release_ptr == ptr_before_move);
+        auto after_rel = rs.call_rc_raw("ping", ep);
+        CHECK(!after_rel && after_rel.error().code == ErrorCode::NotReady);
+        CHECK_EQ(rm.remote_calls.load(), 2);
+    }
+    CHECK_EQ(rm.remote_releases.load(), 1);  // destructor after release() is a safe no-op
+
+    // 2. Open Admission: out_admission_valid_until > 0 surfaced to caller; RAII release runs on destruction.
+    rm.return_valid_until = 1799999999000ULL;
+    {
+        auto conn = set.connect_remote(ep, rm.expected_root);
+        CHECK(conn.has_value());
+        CHECK(rm.saw_zero_valid_until);
+        CHECK_EQ(conn->admission_valid_until(), 1799999999000ULL);
+    }
+    CHECK_EQ(rm.remote_releases.load(), 2);
+
+    // 3. Returned binding schema_root mismatch -> VERSION_MISMATCH, MUST NOT call release on rejected vtable!
+    rm.remote_vt.schema_root[0] ^= 0xff;
+    {
+        auto conn = set.connect_remote(ep, rm.expected_root);
+        CHECK(!conn && conn.error().code == ErrorCode::VersionMismatch);
+        CHECK_EQ(rm.remote_releases.load(), 2);
+    }
+    rm.remote_vt.schema_root[0] ^= 0xff;
+
+    // 4. Failure writing out_admission_valid_until -> MODULE_ERROR.
+    rm.return_code = LOGOS_ERR_NOT_AUTHORISED;
+    rm.corrupt_failure_output = true;
+    {
+        auto conn = set.connect_remote(ep, rm.expected_root);
+        CHECK(!conn && conn.error().code == ErrorCode::Module);
+    }
+    rm.corrupt_failure_output = false;
+    {
+        auto conn = set.connect_remote(ep, rm.expected_root);
+        CHECK(!conn && conn.error().code == ErrorCode::NotAuthorised);
+    }
+}
+
+// [SPEC INTERFACE §2.5, §5.2; IFC-0506/0507] Dropping/releasing `RemoteRuntimeControl` from inside
+// an RC event callback, `observe_subscription_end` (`on_end`) callback, or prepared-call completion
+// callback on that remote binding MUST NOT call `vtable->release` inline on the callback thread;
+// release is deferred to `handoff_exec` and tears down child subscriptions/calls before `vtable->release`.
+TEST(c5_remote_rc_callback_deferral_and_child_teardown) {
+    struct RemoteCbMock {
+        std::array<std::uint8_t, 32> root{};
+        logos_runtime_control_vtable_t remote_vt{};
+        logos_runtime_control_vtable_t local_vt{};
+        logos_runtime_control_binding_t local_rc{};
+
+        std::mutex mu;
+        std::vector<std::string> order;
+        std::atomic<int> releases{0};
+        std::thread::id release_tid{};
+        logos_event_handler_t ev_cb = nullptr;
+        void* ev_ud = nullptr;
+        logos_subscription_id_t next_sub = 1;
+        logos_subscription_end_handler_t sub_end_cb = nullptr;
+        void* sub_end_ud = nullptr;
+        logos_async_complete_fn call_complete = nullptr;
+        void* call_ud = nullptr;
+
+        static logos_async_call_vtable_t* call_vt() {
+            static logos_async_call_vtable_t vt = {
+                kAsyncCallAbiVersion,
+                sizeof(logos_async_call_vtable_t),
+                [](logos_async_call_t*) {},
+                [](logos_async_call_t*) {},
+                [](logos_async_call_t* c) {
+                    auto* self = static_cast<RemoteCbMock*>(c->state);
+                    std::lock_guard<std::mutex> lock(self->mu);
+                    self->order.push_back("call_release");
+                },
+            };
+            return &vt;
+        }
+
+        RemoteCbMock() {
+            for (std::size_t i = 0; i < 32; ++i) root[i] = static_cast<std::uint8_t>(0x60 + i);
+            remote_vt = *MockRc::vtable();
+            std::memcpy(remote_vt.schema_root, root.data(), 32);
+            remote_vt.subscribe = [](const logos_runtime_control_binding_t* b, const char*, logos_event_handler_t h,
+                                     void* ud, logos_subscription_id_t* out_id) -> logos_result_t {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->ev_cb = h;
+                self->ev_ud = ud;
+                *out_id = self->next_sub++;
+                return ok_result();
+            };
+            remote_vt.unsubscribe = [](const logos_runtime_control_binding_t* b,
+                                       logos_subscription_id_t) -> logos_result_t {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->order.push_back("sub_unsub");
+                return ok_result();
+            };
+            remote_vt.observe_subscription_end = [](const logos_runtime_control_binding_t* b,
+                                                    logos_subscription_end_handler_t cb, void* ud) -> logos_result_t {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->sub_end_cb = cb;
+                self->sub_end_ud = ud;
+                return ok_result();
+            };
+            remote_vt.prepare_call = [](const logos_runtime_control_binding_t* b, const char*, const std::uint8_t*,
+                                        std::size_t, const logos_async_options_t*,
+                                        const logos_async_callbacks_t* cbs,
+                                        logos_async_call_t* out_call) -> logos_result_t {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->call_complete = cbs->complete;
+                self->call_ud = cbs->user_data;
+                *out_call = logos_async_call_t{call_vt(), self};
+                return ok_result();
+            };
+            remote_vt.release = [](logos_runtime_control_binding_t* b) {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                {
+                    std::lock_guard<std::mutex> lock(self->mu);
+                    self->release_tid = std::this_thread::get_id();
+                    self->order.push_back("remote_release");
+                }
+                self->releases.fetch_add(1, std::memory_order_acq_rel);
+            };
+            local_vt = *MockRc::vtable();
+            local_vt.connect_remote = [](const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
+                                         const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
+                                         std::uint64_t* out_valid_until) -> logos_result_t {
+                auto* self = static_cast<RemoteCbMock*>(b->state);
+                out_binding->vtable = &self->remote_vt;
+                out_binding->state = self;
+                *out_valid_until = 0u;
+                return ok_result();
+            };
+            local_rc = logos_runtime_control_binding_t{&local_vt, this};
+        }
+    };
+
+    const std::uint8_t ep[] = {0xa0};
+
+    // Case 1: Drop RemoteRuntimeControl inside an RC event handler on that remote binding.
+    {
+        RemoteCbMock m;
+        LazyServiceThread handoff;
+        auto rel_set = std::make_shared<ReleaseSet>();
+        RouteSet set = RouteSet::from_raw(&m.local_rc, rel_set, &handoff);
+        auto conn = set.connect_remote(ep, m.root);
+        CHECK(conn.has_value());
+        std::optional<RemoteRuntimeControl> held(std::move(*conn));
+        std::atomic<bool> in_cb_released_inline{false};
+        std::thread::id cb_tid{};
+        std::atomic<bool> cb_done{false};
+        auto sub = held->route_set().subscribe_rc_raw(
+            "ev",
+            [&](std::vector<std::uint8_t>) {
+                cb_tid = std::this_thread::get_id();
+                held.reset();  // must defer, NOT call vtable->release inline on cb_tid!
+                in_cb_released_inline.store(m.releases.load(std::memory_order_acquire) != 0);
+                cb_done.store(true, std::memory_order_release);
+            });
+        CHECK(sub.has_value());
+        m.ev_cb("ev", ep, sizeof(ep), m.ev_ud);
+        CHECK(eventually([&] { return cb_done.load(std::memory_order_acquire) && m.releases.load() == 1; }));
+        CHECK(!in_cb_released_inline.load());
+        CHECK(m.release_tid != cb_tid);
+        CHECK(m.release_tid != std::thread::id{});
+        sub.value() = Subscription{};
+        handoff.close();
+        rel_set->sweep_all();
+    }
+
+    // Case 2: Drop RemoteRuntimeControl inside an RC `observe_subscription_end` (`on_end`) callback.
+    {
+        RemoteCbMock m;
+        LazyServiceThread handoff;
+        auto rel_set = std::make_shared<ReleaseSet>();
+        RouteSet set = RouteSet::from_raw(&m.local_rc, rel_set, &handoff);
+        auto conn = set.connect_remote(ep, m.root);
+        CHECK(conn.has_value());
+        std::optional<RemoteRuntimeControl> held(std::move(*conn));
+        std::thread::id cb_tid{};
+        std::atomic<bool> cb_done{false};
+        auto sub = held->route_set().subscribe_rc_raw(
+            "ev", [](std::vector<std::uint8_t>) {},
+            [&](ErrorCode) {
+                cb_tid = std::this_thread::get_id();
+                held.reset();
+                cb_done.store(true, std::memory_order_release);
+            });
+        CHECK(sub.has_value());
+        m.sub_end_cb(sub->id(), LOGOS_ERR_TRANSPORT, m.sub_end_ud);
+        CHECK(eventually([&] { return cb_done.load(std::memory_order_acquire) && m.releases.load() == 1; }));
+        CHECK(m.release_tid != cb_tid);
+        sub.value() = Subscription{};
+        handoff.close();
+        rel_set->sweep_all();
+    }
+
+    // Case 3: Drop RemoteRuntimeControl inside a prepared-call completion callback (also testing from_raw
+    //         without an explicit handoff_exec — uses lazy fallback handoff).
+    {
+        RemoteCbMock m;
+        RouteSet set = RouteSet::from_raw(&m.local_rc);
+        auto conn = set.connect_remote(ep, m.root);
+        CHECK(conn.has_value());
+        std::optional<RemoteRuntimeControl> held(std::move(*conn));
+        std::thread::id cb_tid{};
+        std::atomic<bool> cb_done{false};
+        auto prep = held->route_set().prepare_rc_raw(
+            "m", ep, std::nullopt,
+            [&](Result<std::vector<std::uint8_t>>) {
+                cb_tid = std::this_thread::get_id();
+                held.reset();
+                cb_done.store(true, std::memory_order_release);
+            });
+        CHECK(prep.has_value());
+        CHECK(prep->submit().has_value());
+        std::thread([&] {
+            m.call_complete(m.call_ud, ok_result(), ep, sizeof(ep), logos_response_owner_t{nullptr, nullptr});
+        }).join();
+        CHECK(eventually([&] { return cb_done.load(std::memory_order_acquire) && m.releases.load() == 1; }));
+        CHECK(m.release_tid != cb_tid);
+        prep->release();
+    }
+
+    // Case 4: Explicit release() tears down child call + child RC sub BEFORE calling vtable->release.
+    {
+        RemoteCbMock m;
+        RouteSet set = RouteSet::from_raw(&m.local_rc);
+        auto conn = set.connect_remote(ep, m.root);
+        CHECK(conn.has_value());
+        auto prep = conn->route_set().prepare_rc_raw("m", ep, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+        CHECK(prep.has_value());
+        auto sub = conn->route_set().subscribe_rc_raw("ev", [](std::vector<std::uint8_t>) {});
+        CHECK(sub.has_value());
+        conn->release();
+        CHECK_EQ(m.releases.load(), 1);
+        CHECK_EQ(m.order.size(), 3u);
+        if (m.order.size() == 3u) {
+            CHECK_EQ(m.order[0], std::string("call_release"));
+            CHECK_EQ(m.order[1], std::string("sub_unsub"));
+            CHECK_EQ(m.order[2], std::string("remote_release"));
+        }
+    }
+}
+
+TEST(c5_parse_renew_response_session_outcome) {
+    auto make_resp = [](std::optional<cbor::Value> session, std::optional<cbor::Value> invocation = std::nullopt) {
+        std::vector<cbor::Entry> route;
+        route.push_back({cbor::Value::text("route"), cbor::Value::text("r-1")});
+        route.push_back({cbor::Value::text("module"), cbor::Value::text("meter_module")});
+        route.push_back({cbor::Value::text("state"), cbor::Value::text("ready")});
+        if (invocation) route.push_back({cbor::Value::text("invocation"), std::move(*invocation)});
+        std::vector<cbor::Entry> root;
+        root.push_back({cbor::Value::text("route"), cbor::Value::map(std::move(route))});
+        if (session) root.push_back({cbor::Value::text("session"), std::move(*session)});
+        return cbor::encode(cbor::Value::map(std::move(root)));
+    };
+    auto make_continued = [](std::uint64_t rev, std::uint64_t exp, std::uint64_t valid_ms) {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text("continued")});
+        m.push_back({cbor::Value::text("revision"), cbor::Value::uint(rev)});
+        m.push_back({cbor::Value::text("expires_at"), cbor::Value::uint(exp)});
+        m.push_back({cbor::Value::text("valid_for_ms"), cbor::Value::uint(valid_ms)});
+        return cbor::Value::map(std::move(m));
+    };
+    auto make_simple_session = [](std::string_view outcome) {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text(std::string(outcome))});
+        return cbor::Value::map(std::move(m));
+    };
+
+    // Valid closed-map wire forms (RUNTIME §9.3.2).
+    auto r0 = detail::parse_renew_response(make_resp(std::nullopt));
+    CHECK(r0.has_value() && !r0->session.has_value() && !r0->has_invocation);
+
+    auto r1 = detail::parse_renew_response(make_resp(make_continued(3u, 1'800'000'000'000u, 30'000u)));
+    CHECK(r1.has_value() && r1->session.has_value());
+    if (r1 && r1->session) {
+        CHECK(r1->session->outcome == RenewalSessionOutcome::Continued);
+        CHECK_EQ(r1->session->revision, 3u);
+        CHECK_EQ(r1->session->expires_at, 1'800'000'000'000u);
+        CHECK_EQ(r1->session->valid_for_ms, 30'000u);
+    }
+
+    auto r2 = detail::parse_renew_response(make_resp(make_simple_session("not-continued"), cbor::Value::map({})));
+    CHECK(r2.has_value() && r2->session.has_value() && r2->session->outcome == RenewalSessionOutcome::NotContinued &&
+          r2->has_invocation);
+
+    auto r3 = detail::parse_renew_response(make_resp(make_simple_session("unconfirmed")));
+    CHECK(r3.has_value() && r3->session.has_value() && r3->session->outcome == RenewalSessionOutcome::Unconfirmed &&
+          !r3->has_invocation);
+
+    // Negative cases: bare CBOR text string (old wrong shape), extra keys, missing fields, wrong types, non-map invocation.
+    auto bad_text = detail::parse_renew_response(make_resp(cbor::Value::text("continued")));
+    CHECK(!bad_text && bad_text.error().code == ErrorCode::Module);
+
+    {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text("continued")});
+        m.push_back({cbor::Value::text("revision"), cbor::Value::uint(1u)});
+        m.push_back({cbor::Value::text("expires_at"), cbor::Value::uint(100u)});
+        // missing valid_for_ms
+        auto r = detail::parse_renew_response(make_resp(cbor::Value::map(std::move(m))));
+        CHECK(!r && r.error().code == ErrorCode::Module);
+    }
+    {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text("continued")});
+        m.push_back({cbor::Value::text("revision"), cbor::Value::uint(1u)});
+        m.push_back({cbor::Value::text("expires_at"), cbor::Value::uint(100u)});
+        m.push_back({cbor::Value::text("valid_for_ms"), cbor::Value::uint(10u)});
+        m.push_back({cbor::Value::text("extra"), cbor::Value::uint(0u)});
+        auto r = detail::parse_renew_response(make_resp(cbor::Value::map(std::move(m))));
+        CHECK(!r && r.error().code == ErrorCode::Module);
+    }
+    {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text("not-continued")});
+        m.push_back({cbor::Value::text("extra"), cbor::Value::uint(1u)});
+        auto r = detail::parse_renew_response(make_resp(cbor::Value::map(std::move(m))));
+        CHECK(!r && r.error().code == ErrorCode::Module);
+    }
+    {
+        std::vector<cbor::Entry> m;
+        m.push_back({cbor::Value::text("outcome"), cbor::Value::text("unconfirmed")});
+        m.push_back({cbor::Value::text("extra"), cbor::Value::uint(1u)});
+        auto r = detail::parse_renew_response(make_resp(cbor::Value::map(std::move(m))));
+        CHECK(!r && r.error().code == ErrorCode::Module);
+    }
+    auto bad_outcome = detail::parse_renew_response(make_resp(make_simple_session("bogus")));
+    CHECK(!bad_outcome && bad_outcome.error().code == ErrorCode::Module);
+
+    auto bad_inv = detail::parse_renew_response(make_resp(std::nullopt, cbor::Value::text("not-a-map")));
+    CHECK(!bad_inv && bad_inv.error().code == ErrorCode::Module);
+
+#if LOGOS_TEST_HAS_RC_GEN
+    // Genuine `logos::runtime_control::Renew_route_response` wire encoding verification.
+    {
+        using namespace ::logos::runtime_control;
+        auto make_gen = [] {
+            Renew_route_response resp;
+            auto& mod_addr = resp.route.consumer.arm.emplace<1>();
+            mod_addr.module_instance_id = "consumer-inst-1";
+            mod_addr.runtime_instance_id = "runtime-1";
+            resp.route.target_provider.provider = "provider-1";
+            resp.route.route = "r-gen";
+            resp.route.module = "meter_module";
+            resp.route.state = Route_state::Ready;
+            resp.route.expires_at = 2'000'000u;
+            return resp;
+        };
+        {
+            auto enc = encode(make_gen());
+            CHECK(enc.has_value());
+            if (enc) {
+                auto dec = detail::parse_renew_response(*enc);
+                CHECK(dec.has_value() && !dec->session.has_value() && !dec->has_invocation);
+            }
+        }
+        {
+            auto resp = make_gen();
+            resp.session.emplace();
+            auto& cont = resp.session->arm.emplace<0>();
+            cont.revision = 5u;
+            cont.expires_at = 1'950'000u;
+            cont.valid_for_ms = 45'000u;
+            auto enc = encode(resp);
+            CHECK(enc.has_value());
+            if (enc) {
+                auto dec = detail::parse_renew_response(*enc);
+                CHECK(dec.has_value() && dec->session.has_value() &&
+                      dec->session->outcome == RenewalSessionOutcome::Continued && dec->session->revision == 5u &&
+                      dec->session->expires_at == 1'950'000u && dec->session->valid_for_ms == 45'000u);
+            }
+        }
+        {
+            auto resp = make_gen();
+            resp.session.emplace();
+            resp.session->arm.emplace<1>();
+            resp.route.invocation.emplace();
+            auto& inv = resp.route.invocation->arm.emplace<0>();
+            inv.path = "/run/logos.sock";
+            inv.ticket.fill(0x42);
+            auto enc = encode(resp);
+            CHECK(enc.has_value());
+            if (enc) {
+                auto dec = detail::parse_renew_response(*enc);
+                CHECK(dec.has_value() && dec->session.has_value() &&
+                      dec->session->outcome == RenewalSessionOutcome::NotContinued && dec->has_invocation);
+            }
+        }
+        {
+            auto resp = make_gen();
+            resp.session.emplace();
+            resp.session->arm.emplace<2>();
+            auto enc = encode(resp);
+            CHECK(enc.has_value());
+            if (enc) {
+                auto dec = detail::parse_renew_response(*enc);
+                CHECK(dec.has_value() && dec->session.has_value() &&
+                      dec->session->outcome == RenewalSessionOutcome::Unconfirmed && !dec->has_invocation);
+            }
+        }
+    }
+#endif
 }
 
 }  // namespace

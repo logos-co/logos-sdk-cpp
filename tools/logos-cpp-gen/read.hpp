@@ -1003,6 +1003,7 @@ inline void check_c_layout(const Description& d) {
     // (whose own description has a def for it), or, with no name, an empty byte string or tuple.
     static const std::map<std::string, std::string, std::less<>> fixed = {
         {"logos_schema_commitment_t", "logos.schema_commitment"},
+        {"logos_value_commitment_t", "logos.value_commitment"},
         {"logos_error_detail_t", "logos.error_detail"},
         {"logos_invalid_params_reason_t", "logos.invalid_params_reason"},
         {"logos_invalid_params_path_segment_t", "logos.invalid_params_path_segment"},
@@ -1157,6 +1158,7 @@ inline Description read(std::span<const std::uint8_t> bytes) {
     d.context.common_root = reader::bytes(x.context.common_root);
     d.context.c_mapping_revision = x.context.c_mapping_revision;
     d.context.c_context_markers = x.context.c_context_markers;
+    d.context.rc_schema_root.assign(kSdkRuntimeControlRoot, kSdkRuntimeControlRoot + sizeof(kSdkRuntimeControlRoot));
     d.system = x.system;
     if (x.binding) {
         Binding b;
@@ -1166,6 +1168,9 @@ inline Description read(std::span<const std::uint8_t> bytes) {
         b.exports = reader::symbols_of(x.binding->exports);
         b.async_api = x.binding->async_api;
         b.call_surface = x.binding->call_surface;
+        b.accepts_admission_reference = x.binding->accepts_admission_reference;
+        if (b.accepts_admission_reference && !b.provider)
+            throw ReadError("description.binding.accepts_admission_reference: requires a provider module binding");
         d.binding = std::move(b);
     }
     for (const auto& doc : x.documents) d.documents.push_back(reader::document_of(doc));
