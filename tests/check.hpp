@@ -9,6 +9,7 @@
 #ifndef LOGOS_SDK_TESTS_CHECK_HPP
 #define LOGOS_SDK_TESTS_CHECK_HPP
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -26,13 +27,14 @@ inline std::vector<Case>& cases() {
     return c;
 }
 
-inline int& failures() {
-    static int n = 0;
+// Atomic: a callback on another thread checks too.
+inline std::atomic<int>& failures() {
+    static std::atomic<int> n{0};
     return n;
 }
 
-inline int& checks() {
-    static int n = 0;
+inline std::atomic<int>& checks() {
+    static std::atomic<int> n{0};
     return n;
 }
 
@@ -70,7 +72,7 @@ inline int run_all(const char* suite) {
         if (failures() != before) std::printf("     in %s\n", c.name);
     }
     std::printf("%s %s: %zu tests, %d checks, %d failed\n", failures() == 0 ? "PASSED" : "FAILED", suite,
-                ran, checks(), failures());
+                ran, checks().load(), failures().load());
     return failures() == 0 ? 0 : 1;
 }
 
