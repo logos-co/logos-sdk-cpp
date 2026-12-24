@@ -1,500 +1,34 @@
 // tests/test_c5_lease.cpp: the route lease (`RouteLease`; logos-sdk-common docs/ROUTE-LEASE.md, Basecamp step 12).
 //
-// A Runtime Control mock answers `establish_route`, `renew_route` and `close_route` on a clock the test moves: a
-// route ends at its `expires_at`, after which a renewal is refused with NOT_AUTHORISED (RUNTIME l.3094), and each
-// materialization is a handle of its own. Proves:
-// - R2: renewal ahead of expiry, at max(validity / 10, 5 s) left or less than the deadline, onto a new handle; a
-//   failed renewal keeps the handle; no `expires_at`, no renewal; the clock is read at each use (R3).
-// - R4: a new route, with a fresh request key, after the handle's end or a renewal refused with NOT_AUTHORISED.
+// Over the mocks of `lease_mock.hpp`. Proves:
+// - R2: renewal ahead of expiry, at max(validity / 10, 5 s) left or less than the deadline, onto the same handle; the
+//   answers of `renew_route`; a failed renewal keeps the handle, and a pause follows it; renewal on demand; no
+//   `expires_at`, no renewal; the clocks are read at each use (R3).
+// - R4: a new route, with a fresh request key, only when a refused renewal finds the handle gone.
 // - R5: a replaced handle stays until its end, or past `kLeaseRetiredKept`, and never while a call is open on it.
-// - R6: the hook moves a subscription to the new handle; inside it the lease hands out that handle, renewing nothing.
+// - R6: the hook moves a subscription to the new handle; inside it the lease hands out that handle, renewing nothing;
+//   a carried subscription hears its own ends only, and no event of it is lost to a slow handler.
 // - R7: `retry_is_safe`, and one retry, on another handle, only after NOT_AUTHORISED or NOT_READY.
-// - R8: on a confined module's thread the renewal runs as a prepared call; no handle with less than the deadline
-//   left; `route_async` answers on the module thread once one has it.
-// - R9: a typed client on a lease follows it. The lease closes with its route set.
-#include "check.hpp"
+// - R9: a typed client on a lease follows it. The lease closes with its route set, or with its last copy.
+// What runs in the background (R8, R12) is `test_c5_lease_background.cpp`'s, a remote binding's lease (R11)
+// `test_c5_lease_remote.cpp`'s, and what needs no Runtime Control `test_c5_lease_term.cpp`'s.
+#include "lease_mock.hpp"
 
-#include <logos/sdk/consumer.hpp>
-#include <logos/sdk/gen/logos_common.hpp>
-#include <logos/sdk/runtime.hpp>
-
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <cstring>
-#include <deque>
-#include <functional>
-#include <map>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 namespace {
 
-using namespace logos::sdk;
-using Detail = ::logos::invalid_params_detail;
-
-constexpr std::uint64_t kT0 = 1'767'225'600'000u;  // 2026-01-01, Unix ms
-constexpr std::uint64_t kValidity = 60'000u;
-const std::uint8_t kEmptyMap[1] = {0xa0};
-const std::vector<std::uint8_t> kSchema = {0xa0};
-
-logos_result_t answer_ok() { return logos_result_t{LOGOS_OK, nullptr, nullptr, 0}; }
-logos_result_t answer_code(logos_error_code_t c) { return logos_result_t{c, nullptr, nullptr, 0}; }
-
-bool eventually(const std::function<bool()>& done) {
-    for (int i = 0; i < 2500 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    return done();
-}
-
-// --- One materialized handle ---------------------------------------------------------------------
-
-struct MockCall {
-    logos_async_complete_fn complete = nullptr;
-    void* user_data = nullptr;
-    std::string method;
-    std::vector<std::uint8_t> params;
-    std::atomic<bool> submitted{false};
-    std::atomic<bool> released{false};
-};
-
-void call_submit(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->submitted.store(true); }
-void call_cancel(logos_async_call_t*) {}
-void call_release(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->released.store(true); }
-
-const logos_async_call_vtable_t kCallVtable = {
-    kAsyncCallAbiVersion, sizeof(logos_async_call_vtable_t), &call_submit, &call_cancel, &call_release,
-};
-
-struct MockHandle {
-    std::string route_id;
-    std::atomic<int> code{LOGOS_OK};  // what its calls answer
-    std::atomic<int> calls{0};
-    std::atomic<int> released{0};
-    std::mutex mu;
-    logos_route_end_handler_t end_cb = nullptr;
-    void* end_ud = nullptr;
-    logos_subscription_end_handler_t sub_end_cb = nullptr;
-    void* sub_end_ud = nullptr;
-    std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
-    logos_subscription_id_t next_sub = 1;
-    std::deque<MockCall> prepared;
-
-    // The handle's end, and its subscriptions' with it.
-    void end(logos_error_code_t reason) {
-        logos_route_end_handler_t cb = nullptr;
-        void* ud = nullptr;
-        logos_subscription_end_handler_t sub_cb = nullptr;
-        void* sub_ud = nullptr;
-        std::vector<logos_subscription_id_t> ended;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            cb = end_cb;
-            ud = end_ud;
-            sub_cb = sub_end_cb;
-            sub_ud = sub_end_ud;
-            for (const auto& [id, h] : subs) ended.push_back(id);
-            subs.clear();
-        }
-        if (cb != nullptr) cb(reason, ud);
-        if (sub_cb != nullptr) {
-            for (logos_subscription_id_t id : ended) sub_cb(id, reason, sub_ud);
-        }
-    }
-    std::size_t subscriptions() {
-        std::lock_guard<std::mutex> lock(mu);
-        return subs.size();
-    }
-    // An event to each subscription, as the binding delivers one.
-    void deliver(const std::vector<std::uint8_t>& bytes) {
-        std::vector<std::pair<logos_event_handler_t, void*>> to;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            for (const auto& [id, h] : subs) to.push_back(h);
-        }
-        for (const auto& [h, ud] : to) h("e", bytes.data(), bytes.size(), ud);
-    }
-};
-
-std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `subscribe` answers
-
-MockHandle& handle_of(logos_route_handle_t* r) { return *static_cast<MockHandle*>(r->state); }
-
-logos_result_t route_call(logos_route_handle_t* r, const char*, const std::uint8_t*, std::size_t, std::uint8_t** out,
-                          std::size_t* n) {
-    MockHandle& h = handle_of(r);
-    h.calls.fetch_add(1);
-    const int code = h.code.load();
-    if (code != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(code));
-    // A value of the typed client's response type (R9's test); the raw calls ignore it.
-    static const std::vector<std::uint8_t> answer = encode_unchecked(Detail{});
-    *n = answer.size();
-    *out = new std::uint8_t[answer.size()];
-    std::memcpy(*out, answer.data(), answer.size());
-    return answer_ok();
-}
-void route_release_response(logos_route_handle_t*, std::uint8_t* p, std::size_t) { delete[] p; }
-logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
-                               logos_subscription_id_t* out) {
-    MockHandle& m = handle_of(r);
-    if (g_subscribe_code.load() != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(g_subscribe_code.load()));
-    std::lock_guard<std::mutex> lock(m.mu);
-    *out = m.next_sub++;
-    m.subs.emplace(*out, std::make_pair(h, ud));
-    return answer_ok();
-}
-logos_result_t route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t id) {
-    MockHandle& m = handle_of(r);
-    std::lock_guard<std::mutex> lock(m.mu);
-    m.subs.erase(id);
-    return answer_ok();
-}
-void route_release(logos_route_handle_t* r) { handle_of(r).released.fetch_add(1); }
-logos_result_t route_prepare(logos_route_handle_t* r, const char* m, const std::uint8_t*, std::size_t,
-                             const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
-    MockHandle& h = handle_of(r);
-    const int code = h.code.load();
-    if (code != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(code));
-    std::lock_guard<std::mutex> lock(h.mu);
-    MockCall& c = h.prepared.emplace_back();
-    c.complete = cbs->complete;
-    c.user_data = cbs->user_data;
-    c.method = m;
-    *out = logos_async_call_t{&kCallVtable, &c};
-    return answer_ok();
-}
-logos_result_t route_observe_end(logos_route_handle_t* r, logos_route_end_handler_t cb, void* ud) {
-    MockHandle& m = handle_of(r);
-    std::lock_guard<std::mutex> lock(m.mu);
-    m.end_cb = cb;
-    m.end_ud = ud;
-    return answer_ok();
-}
-logos_result_t route_observe_sub_end(logos_route_handle_t* r, logos_subscription_end_handler_t cb, void* ud) {
-    MockHandle& m = handle_of(r);
-    std::lock_guard<std::mutex> lock(m.mu);
-    m.sub_end_cb = cb;
-    m.sub_end_ud = ud;
-    return answer_ok();
-}
-
-const logos_route_vtable_t kRouteVtable = {
-    kRouteVtableAbiVersion, sizeof(logos_route_vtable_t), &route_call,    &route_release_response,
-    &route_subscribe,       &route_unsubscribe,           &route_release, &route_prepare,
-    &route_observe_end,     &route_observe_sub_end,
-};
-
-// --- The Runtime Control mock ----------------------------------------------------------------------
-
-void write_record(cbor::Writer& w, const std::string& id, std::optional<std::uint64_t> expires_at,
-                  bool include_invocation = false) {
-    std::uint64_t n = 3u;
-    if (expires_at.has_value()) ++n;
-    if (include_invocation) ++n;
-    w.map(n);  // deterministic order: shorter keys first ("route"(5), "state"(5), "module"(6), "expires_at"(10), "invocation"(10))
-    w.text("route");
-    w.text(id);
-    w.text("state");
-    w.text("ready");
-    w.text("module");
-    w.text("provider_module");
-    if (expires_at.has_value()) {
-        w.text("expires_at");
-        w.uint(*expires_at);
-    }
-    if (include_invocation) {
-        w.text("invocation");
-        w.map(0);
-    }
-}
-
-void write_renewal_session(cbor::Writer& w, const RenewalSession& sess) {
-    switch (sess.outcome) {
-        case RenewalSessionOutcome::Continued:
-            // Deterministic order: "outcome"(7), "revision"(8), "expires_at"(10), "valid_for_ms"(12).
-            w.map(4);
-            w.text("outcome");
-            w.text("continued");
-            w.text("revision");
-            w.uint(sess.revision);
-            w.text("expires_at");
-            w.uint(sess.expires_at);
-            w.text("valid_for_ms");
-            w.uint(sess.valid_for_ms);
-            break;
-        case RenewalSessionOutcome::NotContinued:
-            w.map(1);
-            w.text("outcome");
-            w.text("not-continued");
-            break;
-        case RenewalSessionOutcome::Unconfirmed:
-            w.map(1);
-            w.text("outcome");
-            w.text("unconfirmed");
-            break;
-    }
-}
-
-std::string text_field(std::span<const std::uint8_t> params, std::string_view key) {
-    auto v = decode_payload(params);
-    if (!v || !v->is(cbor::Kind::Map)) return {};
-    const cbor::Value* f = v->find(key);
-    return f != nullptr && f->is(cbor::Kind::Text) ? std::string(f->text_view()) : std::string();
-}
-
-struct MockRc {
-    std::atomic<std::uint64_t>* clock = nullptr;  // the Runtime's
-    std::uint64_t validity = kValidity;           // 0: routes without `expires_at`
-    std::atomic<int> establish_code{LOGOS_OK};
-    std::atomic<int> renew_code{LOGOS_OK};
-    std::atomic<int> establishes{0};
-    std::atomic<int> renews{0};
-    std::atomic<int> closes{0};
-
-    std::function<void(std::string_view)> before_blocking;  // runs before a blocking call is answered
-
-    struct RenewConfig {
-        bool active = false;
-        bool include_invocation = false;
-        std::optional<RenewalSession> session;
-        std::optional<std::optional<std::uint64_t>> override_route_expires_at;
-        std::uint64_t advance_clock_ms = 0;
-    };
-    RenewConfig renew_cfg;
-
-    std::mutex mu;
-    std::vector<std::string> keys;                 // of each establish_route
-    std::map<std::string, std::uint64_t> expiry;   // route id -> expires_at
-    std::map<std::string, bool> closed;            // closed at the Runtime
-    std::map<std::string, bool> revoked;           // revoked at the Runtime
-    std::deque<MockHandle> handles;                // every materialization, in order
-    std::deque<MockCall> prepared;                 // the prepared Runtime Control calls
-    int next_route = 1;
-    logos_runtime_control_binding_t binding{vtable(), this};
-
-    std::uint64_t now() const { return clock->load(); }
-
-    // The answer to `method` now: a status and a response.
-    std::pair<logos_error_code_t, std::vector<std::uint8_t>> answer(std::string_view method,
-                                                                     std::span<const std::uint8_t> params) {
-        std::vector<std::uint8_t> out;
-        cbor::Writer w(out);
-        std::lock_guard<std::mutex> lock(mu);
-        if (method == "establish_route") {
-            establishes.fetch_add(1);
-            keys.push_back(text_field(params, "request_key"));
-            if (establish_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(establish_code.load()), {}};
-            const std::string id = "route-" + std::to_string(next_route++);
-            std::optional<std::uint64_t> exp;
-            if (validity > 0) {
-                exp = now() + validity;
-                expiry[id] = *exp;
-            }
-            w.map(3);
-            w.text("routes");
-            w.array(1);
-            write_record(w, id, exp);
-            w.text("partial");
-            w.boolean(false);
-            w.text("continuations");
-            w.array(0);
-            return {LOGOS_OK, out};
-        }
-        if (method == "renew_route") {
-            renews.fetch_add(1);
-            const std::string id = text_field(params, "route");
-            if (renew_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(renew_code.load()), {}};
-            // [SPEC RUNTIME l.3094, l.3343] A closed, revoked or expired route is not renewed, refused by cause
-            // (l.1261-1262): closure is a readiness failure, revocation and expiry are authorization failures.
-            const auto e = expiry.find(id);
-            if (revoked[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
-            if (closed[id]) return {LOGOS_ERR_NOT_READY, {}};
-            if (renew_cfg.active && renew_cfg.advance_clock_ms > 0) {
-                clock->fetch_add(renew_cfg.advance_clock_ms);
-            }
-            std::optional<std::uint64_t> exp;
-            if (renew_cfg.active && renew_cfg.override_route_expires_at.has_value()) {
-                exp = *renew_cfg.override_route_expires_at;
-                if (exp.has_value()) expiry[id] = *exp;
-            } else if (validity > 0) {
-                exp = now() + validity;
-                expiry[id] = *exp;
-            }
-            const bool has_sess = renew_cfg.active && renew_cfg.session.has_value();
-            const bool has_inv = renew_cfg.active && renew_cfg.include_invocation;
-            // Deterministic order: "route"(5), "session"(7).
-            w.map(has_sess ? 2u : 1u);
-            w.text("route");
-            write_record(w, id, exp, has_inv);
-            if (has_sess) {
-                w.text("session");
-                write_renewal_session(w, *renew_cfg.session);
-            }
-            return {LOGOS_OK, out};
-        }
-        if (method == "close_route") {
-            closes.fetch_add(1);
-            closed[text_field(params, "route")] = true;
-            w.map(1);
-            w.text("state");
-            w.text("closed");
-            return {LOGOS_OK, out};
-        }
-        return {LOGOS_ERR_METHOD_NOT_FOUND, {}};
-    }
-
-    // Completes the prepared Runtime Control call `i`, answered at the time it completes, on this thread.
-    void complete(std::size_t i) {
-        MockCall* c = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            if (i >= prepared.size()) {
-                CHECK(i < prepared.size());
-                return;
-            }
-            c = &prepared[i];
-        }
-        auto [code, bytes] = answer(c->method, c->params);
-        c->complete(c->user_data, logos_result_t{code, nullptr, nullptr, 0}, bytes.empty() ? nullptr : bytes.data(),
-                    bytes.size(), logos_response_owner_t{});
-    }
-    std::size_t prepared_count() {
-        std::lock_guard<std::mutex> lock(mu);
-        return prepared.size();
-    }
-    // A handle that was never made reads as a fresh one, so a check on it fails instead of the test crashing.
-    MockHandle& handle(std::size_t i) {
-        static MockHandle none;
-        std::lock_guard<std::mutex> lock(mu);
-        return i < handles.size() ? handles[i] : none;
-    }
-    std::size_t handle_count() {
-        std::lock_guard<std::mutex> lock(mu);
-        return handles.size();
-    }
-    std::string key(std::size_t i) {
-        std::lock_guard<std::mutex> lock(mu);
-        return i < keys.size() ? keys[i] : std::string("(none)");
-    }
-    // The route's end at the Runtime, before its handles hear of it.
-    void revoke(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mu);
-        revoked[id] = true;
-    }
-    void close(const std::string& id) {
-        std::lock_guard<std::mutex> lock(mu);
-        closed[id] = true;
-    }
-
-    static const logos_runtime_control_vtable_t* vtable() {
-        static const logos_runtime_control_vtable_t v = {
-            kRuntimeControlVtableAbiVersion,
-            sizeof(logos_runtime_control_vtable_t),
-            {},
-            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
-               std::uint8_t** out, std::size_t* out_n) {
-                auto* self = static_cast<MockRc*>(b->state);
-                if (self->before_blocking) self->before_blocking(m);
-                auto [code, bytes] = self->answer(m, {p, n});
-                if (code != LOGOS_OK) return answer_code(code);
-                *out_n = bytes.size();
-                *out = new std::uint8_t[bytes.size()];
-                std::memcpy(*out, bytes.data(), bytes.size());
-                return answer_ok();
-            },
-            [](const logos_runtime_control_binding_t*, std::uint8_t* p, std::size_t) { delete[] p; },
-            [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
-               logos_subscription_id_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
-            [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return answer_ok(); },
-            [](const logos_runtime_control_binding_t* b, const char* route_id, const std::uint8_t[32],
-               const std::uint8_t*, std::size_t, logos_route_handle_t* out) {
-                auto* self = static_cast<MockRc*>(b->state);
-                std::lock_guard<std::mutex> lock(self->mu);
-                MockHandle& h = self->handles.emplace_back();
-                h.route_id = route_id;
-                *out = logos_route_handle_t{&kRouteVtable, &h};
-                return answer_ok();
-            },
-            [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*, std::uint64_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
-            [](logos_runtime_control_binding_t*) {},
-            [](const logos_runtime_control_binding_t* b, const char* m, const std::uint8_t* p, std::size_t n,
-               const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
-                auto* self = static_cast<MockRc*>(b->state);
-                std::lock_guard<std::mutex> lock(self->mu);
-                MockCall& c = self->prepared.emplace_back();
-                c.complete = cbs->complete;
-                c.user_data = cbs->user_data;
-                c.method = m;
-                c.params.assign(p, p + n);
-                *out = logos_async_call_t{&kCallVtable, &c};
-                return answer_ok();
-            },
-            [](const logos_runtime_control_binding_t*, logos_subscription_end_handler_t, void*) {
-                return answer_ok();
-            },
-        };
-        return &v;
-    }
-};
-
-RouteRequest request(std::string key = {}) {
-    RouteRequest r;
-    r.request_key = std::move(key);
-    r.schema_cbor = kSchema;
-    return r;
-}
-
-// A route set over the mock, shared (not confined), and the clock that the Runtime and the lease share.
-struct Fixture {
-    std::atomic<std::uint64_t> now{kT0};
-    LazyServiceThread svc;
-    std::shared_ptr<ReleaseSet> set = std::make_shared<ReleaseSet>();
-    MockRc rc;
-    RouteSet routes;
-    std::vector<LeaseReplacement> replaced;  // what the hook saw
-    std::mutex replaced_mu;
-
-    explicit Fixture(std::uint64_t validity = kValidity) {
-        rc.clock = &now;
-        rc.validity = validity;
-        routes = RouteSet::from_raw(&rc.binding, set, &svc, &svc);
-    }
-    ~Fixture() {
-        routes.close();
-        set->sweep_all();
-        svc.close();
-        set->sweep_all();
-    }
-    LeaseOptions options(LeaseReplacedCallback hook = {}) {
-        LeaseOptions o;
-        o.clock = [this] { return now.load(); };
-        if (hook) {
-            o.on_replaced = std::move(hook);
-        } else {
-            o.on_replaced = [this](const LeaseReplacement& r) {
-                std::lock_guard<std::mutex> lock(replaced_mu);
-                replaced.push_back(r);
-            };
-        }
-        return o;
-    }
-    RouteLease lease(std::string key = {}) {
-        auto l = routes.lease(request(std::move(key)), options());
-        CHECK(l.has_value());
-        return l ? *l : RouteLease{};
-    }
-    std::size_t replacements() {
-        std::lock_guard<std::mutex> lock(replaced_mu);
-        return replaced.size();
-    }
-};
+using namespace lease_mock;
 
 // --- R7 -------------------------------------------------------------------------------------------
 
@@ -544,44 +78,49 @@ TEST(lease_opens_at_its_first_use_with_the_request_key) {
 
 // --- R2, R3 -----------------------------------------------------------------------------------------
 
-TEST(lease_renews_ahead_of_expiry_onto_a_new_handle) {
+TEST(lease_renews_ahead_of_expiry_and_keeps_the_handle) {
     Fixture f;
     RouteLease lease = f.lease();
     auto h1 = lease.route();
     CHECK(h1.has_value());
+    auto sub = h1->subscribe_raw("e", [](std::vector<std::uint8_t>) {});
+    CHECK(sub.has_value());
     // A tenth of the validity left: not yet.
     f.now = kT0 + kValidity - kValidity / 10;
-    auto same = lease.route();
-    CHECK(same.has_value() && same->route_id() == h1->route_id());
+    CHECK(lease.route().has_value());
     CHECK_EQ(f.rc.renews.load(), 0);
     // Less: due. The clock is read at this use: nothing renews from a timer.
     f.now = kT0 + kValidity - kValidity / 10 + 1;
     const std::uint64_t due = f.now.load();
     auto h2 = lease.route();
-    CHECK(h2.has_value() && h2->route_id() != h1->route_id());
+    // [SPEC RUNTIME l.3622] The renewal is the live handle's and its subscriptions'.
+    CHECK(h2.has_value() && h2->route_id() == h1->route_id());
     CHECK_EQ(f.rc.renews.load(), 1);
     CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(f.rc.handle_count(), 1u);
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    CHECK_EQ(f.replacements(), 0u);
     CHECK_EQ(lease.runtime_route_id(), std::string("route-1"));
     CHECK(lease.expires_at() == std::optional<std::uint64_t>(due + kValidity));
-    CHECK_EQ(f.replacements(), 1u);
-    CHECK(f.replacements() == 1u && f.replaced[0].old_route.route_id() == h1->route_id());
-    CHECK(f.replacements() == 1u && f.replaced[0].new_route.route_id() == h2->route_id());
-    CHECK(f.replacements() == 1u && !f.replaced[0].reopened);
-    // [SPEC RUNTIME l.3338] The old handle stays: its session ends at its own expiry.
-    CHECK_EQ(f.rc.handle(0).released.load(), 0);
-    CHECK(h1->call_raw("m", kEmptyMap).has_value());
+    CHECK(lease.left_ms() == std::optional<std::uint64_t>(kValidity));
+    // Long after the first end the handle is the same.
+    for (int i = 0; i < 20; ++i) {
+        f.now = f.now.load() + kValidity - 1000;
+        CHECK(lease.route().has_value());
+    }
+    CHECK_EQ(f.rc.renews.load(), 21);
+    CHECK_EQ(f.rc.handle_count(), 1u);
     // A deadline longer than what is left renews first.
-    f.now = due + 1000;
-    const std::uint64_t left = kValidity - 1000;
-    auto fits = lease.route(left);
-    CHECK(fits.has_value() && fits->route_id() == h2->route_id());
-    auto h3 = lease.route(left + 1);
-    CHECK(h3.has_value() && h3->route_id() != h2->route_id());
-    CHECK_EQ(f.rc.renews.load(), 2);
+    const std::uint64_t t = f.now.load();
+    f.now = t + 1000;
+    CHECK(lease.route(kValidity - 1000).has_value());
+    CHECK_EQ(f.rc.renews.load(), 21);
+    CHECK(lease.route(kValidity - 999).has_value());
+    CHECK_EQ(f.rc.renews.load(), 22);
 }
 
 // [ROUTE-LEASE R2; Fable F5] In the blocking form the use that ran a renewal, and each use that waited for it, gets the
-// new handle whatever it has left: no better handle exists. Here a deadline longer than the validity.
+// handle whatever it has left: no better one exists. Here a deadline longer than the validity.
 TEST(lease_hands_the_renewed_handle_to_the_uses_that_waited) {
     Fixture f;
     RouteLease lease = f.lease();
@@ -632,24 +171,131 @@ TEST(lease_without_expires_at_never_renews) {
     CHECK_EQ(f.rc.establishes.load(), 1);
 }
 
+// [ROUTE-LEASE R2; G1402] It keeps the handle and pauses, a quarter of what is left. A use that the handle does not fit
+// asks again in the pause.
 TEST(lease_failed_renewal_keeps_the_handle) {
     Fixture f;
     RouteLease lease = f.lease();
     auto h1 = lease.route();
     CHECK(h1.has_value());
     f.rc.renew_code = LOGOS_ERR_NOT_READY;
-    f.now = kT0 + kValidity - 1000;
+    f.now = kT0 + kValidity - 4000;
     auto kept = lease.route();
     CHECK(kept.has_value() && kept->route_id() == h1->route_id());
     CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 1);  // a live handle: the refusal does not say that the route ended (R4)
+    f.now = kT0 + kValidity - 3001;
+    CHECK(lease.route().has_value() && lease.renew_if_due().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    f.now = kT0 + kValidity - 3000;  // the pause is over
     auto r = lease.renew_if_due();
     CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
+    CHECK_EQ(f.rc.renews.load(), 2);
     // Not with less than the deadline left.
-    auto late = lease.route(1001);
+    auto late = lease.route(3001);
     CHECK(!late.has_value() && late.error().code == ErrorCode::NotReady);
+    CHECK_EQ(f.rc.renews.load(), 3);
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + kValidity));
     f.rc.renew_code = LOGOS_OK;
-    CHECK(lease.renew_if_due().has_value());
-    CHECK(lease.route().has_value() && lease.route()->route_id() != h1->route_id());
+    f.now = kT0 + kValidity - 2000;
+    auto again = lease.route();
+    CHECK(again.has_value() && again->route_id() == h1->route_id());
+    CHECK(lease.expires_at() == std::optional<std::uint64_t>(kT0 + 2 * kValidity - 2000));
+    CHECK_EQ(f.rc.handle_count(), 1u);
+}
+
+// [G1402] A renewal that succeeds and moves nothing, as where a grant ends the route, pauses too; and then the blocking
+// form gives the handle with less than the deadline left, since another renewal gives no better one.
+TEST(lease_pauses_after_a_renewal_that_moved_nothing) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    f.rc.renew_cfg.active = true;
+    f.rc.renew_cfg.override_route_expires_at = std::optional<std::uint64_t>(kT0 + kValidity);
+    f.now = kT0 + kValidity - 4000;
+    for (int i = 0; i < 50; ++i) CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    auto r = lease.route(30'000);
+    CHECK(r.has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK(lease.left_ms() == std::optional<std::uint64_t>(4000u));
+    f.now = kT0 + kValidity - 3000;
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 2);
+}
+
+// A gain ends the pause, also one that `renew_now` made: the next renewal that is due comes at once.
+TEST(lease_gain_ends_the_pause) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    f.rc.renew_cfg.active = true;
+    f.rc.renew_cfg.override_route_expires_at = std::optional<std::uint64_t>(kT0 + kValidity);
+    f.now = kT0 + 20'000;
+    CHECK(lease.route(50'000).has_value());  // moves nothing: a pause of 10 s
+    CHECK(lease.route(50'000).has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    f.rc.renew_cfg.active = false;
+    CHECK(lease.renew_now().has_value());
+    CHECK_EQ(f.rc.renews.load(), 2);
+    f.now = kT0 + 28'000;
+    CHECK(lease.route(55'000).has_value());
+    CHECK_EQ(f.rc.renews.load(), 3);
+    CHECK(lease.left_ms() == std::optional<std::uint64_t>(kValidity));
+}
+
+// [ROUTE-LEASE R3; G1401] The wall clock set back does not make the handle live longer: the monotonic one counts too.
+TEST(lease_counts_on_two_clocks) {
+    Fixture f;
+    std::atomic<std::uint64_t> mono{5'000};
+    LeaseOptions o = f.options();
+    o.monotonic = [&] { return mono.load(); };
+    auto l = f.routes.lease(request(), o);
+    CHECK(l.has_value() && l->route().has_value());
+    f.now = kT0 - 3'600'000u;
+    mono = 5'000 + kValidity - 1000;
+    CHECK(l->left_ms() == std::optional<std::uint64_t>(1000u));
+    CHECK(l->route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+}
+
+// [ROUTE-LEASE R2; G1411]
+TEST(lease_renews_on_demand) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(!lease.left_ms().has_value());
+    CHECK(lease.renew_now().has_value());  // nothing is open yet: it opens
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(f.rc.renews.load(), 0);
+    f.now = kT0 + 1000;
+    CHECK(lease.renew_now().has_value());
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK(lease.left_ms() == std::optional<std::uint64_t>(kValidity));
+    CHECK(lease.renew_now().has_value());  // gains nothing: a success all the same
+    CHECK_EQ(f.rc.renews.load(), 2);
+    // Its failure, and no pause after it: the renewal that is due comes at once.
+    f.now = f.now.load() + kValidity - 4000;
+    f.rc.renew_code = LOGOS_ERR_NOT_READY;
+    auto r = lease.renew_now();
+    CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 4);
+    // In the pause after that one, on demand asks again.
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.renews.load(), 4);
+    CHECK(!lease.renew_now().has_value());
+    CHECK_EQ(f.rc.renews.load(), 5);
+    CHECK_EQ(f.rc.handle_count(), 1u);
+    // Off a confined thread the asynchronous form calls back before it returns.
+    f.rc.renew_code = LOGOS_OK;
+    int called = 0;
+    lease.renew_now_async([&](Result<void> done) { called += done.has_value() ? 1 : 100; });
+    CHECK_EQ(called, 1);
+    lease.close();
+    auto closed = lease.renew_now();
+    CHECK(!closed.has_value() && closed.error().code == ErrorCode::NotReady);
+    CHECK(!lease.left_ms().has_value());
+    CHECK(!RouteLease{}.renew_now().has_value() && !RouteLease{}.left_ms().has_value());
 }
 
 // --- R4 -------------------------------------------------------------------------------------------
@@ -767,9 +413,13 @@ TEST(lease_keeps_a_replaced_handle_until_its_end) {
     // A prepared call open on the first handle.
     auto call = h1->prepare_raw("m", kEmptyMap, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
     CHECK(call.has_value());
-    f.now = kT0 + kValidity - 1000;
-    CHECK(lease.route().has_value());
+    f.replace_handle(lease);
     CHECK_EQ(f.rc.handle_count(), 2u);
+    CHECK_EQ(f.replacements(), 1u);
+    CHECK(f.replacements() == 1u && f.replaced[0].old_route.route_id() == h1->route_id() && !f.replaced[0].reopened);
+    // [SPEC RUNTIME l.3338] The old handle stays: its session ends at its own expiry.
+    CHECK_EQ(f.rc.handle(0).released.load(), 0);
+    CHECK(h1->call_raw("m", kEmptyMap).has_value());
     f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);  // its session's end
     CHECK(lease.route().has_value());
     CHECK_EQ(f.rc.handle(0).released.load(), 0);  // the call is open
@@ -777,13 +427,18 @@ TEST(lease_keeps_a_replaced_handle_until_its_end) {
     CHECK(lease.route().has_value());
     CHECK_EQ(f.rc.handle(0).released.load(), 1);
     // Past `kLeaseRetiredKept` replaced handles that have not ended, the oldest goes.
-    for (std::size_t i = 0; i < kLeaseRetiredKept + 2; ++i) {
-        f.now = f.now.load() + kValidity - 1000;
-        CHECK(lease.route().has_value());
-    }
+    for (std::size_t i = 0; i < kLeaseRetiredKept + 2; ++i) f.replace_handle(lease);
+    CHECK_EQ(f.rc.handle_count(), kLeaseRetiredKept + 4);
     CHECK_EQ(f.rc.handle(1).released.load(), 1);
     CHECK_EQ(f.rc.handle(2).released.load(), 1);
     CHECK_EQ(f.rc.handle(3).released.load(), 0);
+    // One with a call open is not cancelled: the oldest without one goes.
+    auto h4 = f.replaced[3].old_route;
+    auto open = h4.prepare_raw("m", kEmptyMap, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(open.has_value());
+    f.replace_handle(lease);
+    CHECK_EQ(f.rc.handle(3).released.load(), 0);
+    CHECK_EQ(f.rc.handle(4).released.load(), 1);
 }
 
 // --- R6 -------------------------------------------------------------------------------------------
@@ -821,18 +476,15 @@ TEST(lease_hook_moves_a_subscription_to_the_new_handle) {
     CHECK(first.has_value());
     *sub = std::move(*first);
     CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
-    // A listener's renewal: `renew_if_due`.
-    f.now = kT0 + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
-    CHECK_EQ(f.rc.renews.load(), 1);
+    f.replace_handle(*l);
+    CHECK_EQ(f.rc.renews.load(), 2);
     CHECK(hook_thread == std::this_thread::get_id());
     CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
     CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
     CHECK(new_handle_in_hook);
     CHECK_EQ(renews_in_hook, 0);
     // One hook per replacement, in their order.
-    f.now = f.now.load() + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
+    f.replace_handle(*l);
     CHECK_EQ(olds.size(), 2u);
     CHECK(olds.size() == 2u && olds[0] == h1->route_id());
     CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
@@ -858,8 +510,7 @@ TEST(lease_hook_runs_outside_the_lease_lock) {
     CHECK(l.has_value());
     *self = *l;
     CHECK(l->route().has_value());
-    f.now = kT0 + kValidity - 1000;
-    CHECK(l->route().has_value());  // renews: the hook runs
+    f.replace_handle(*l);  // the hook runs
     if (other) other->join();
     CHECK_EQ(returned_in_hook.load(), 1);
     self.reset();
@@ -880,7 +531,9 @@ TEST(lease_carries_a_subscription_made_through_it) {
     CHECK(sub.has_value());
     CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
     f.now = kT0 + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
+    CHECK(l->renew_if_due().has_value());  // the same handle: it stays where it is
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    f.replace_handle(*l);
     CHECK_EQ(on_new_in_hook, 1u);  // the hook found it on the new handle
     CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
     CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
@@ -894,29 +547,37 @@ TEST(lease_carries_a_subscription_made_through_it) {
     CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
     // A refusal a later handle may not repeat: the old part stays, and the next replacement tries again.
     g_subscribe_code = LOGOS_ERR_NOT_READY;
-    f.now = f.now.load() + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
+    f.replace_handle(*l);
     g_subscribe_code = LOGOS_OK;
     CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
     CHECK_EQ(f.rc.handle(3).subscriptions(), 0u);
-    f.now = f.now.load() + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
+    f.replace_handle(*l);
     CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
     CHECK_EQ(f.rc.handle(4).subscriptions(), 1u);
     CHECK_EQ(ends.load(), 0);
     // The consumer's unsubscribe ends it for good.
     CHECK(sub.has_value() && sub->unsubscribe().has_value());
     CHECK_EQ(f.rc.handle(4).subscriptions(), 0u);
-    f.now = f.now.load() + kValidity - 1000;
-    CHECK(l->renew_if_due().has_value());
+    f.replace_handle(*l);
     CHECK_EQ(f.rc.handle(5).subscriptions(), 0u);
     CHECK_EQ(ends.load(), 0);
 }
 
-// Its own ends: a resubscription refused with a contract error, and the SDK's (an event that does not decode). Each
-// reaches `on_end` once and is carried no more. A closed lease ends it without `on_end`.
+// Its own ends: a resubscription refused with a contract error, the SDK's (an event that does not decode), and the
+// Runtime's [SPEC RUNTIME l.961], whatever its code. Each reaches `on_end` once and is carried no more; another
+// subscription of the lease goes on.
 TEST(lease_carried_subscription_ends_only_by_its_own_end) {
-    {
+    enum class How { Refused, Undecodable, Runtimes };
+    struct Case {
+        How how;
+        logos_error_code_t reason;
+        ErrorCode heard;
+    };
+    for (const Case k : {Case{How::Refused, LOGOS_ERR_INVALID_PARAMS, ErrorCode::InvalidParams},
+                         Case{How::Undecodable, LOGOS_OK, ErrorCode::Module},
+                         Case{How::Runtimes, LOGOS_ERR_NOT_AUTHORISED, ErrorCode::NotAuthorised},
+                         Case{How::Runtimes, LOGOS_ERR_NOT_READY, ErrorCode::NotReady},
+                         Case{How::Runtimes, LOGOS_ERR_TRANSPORT, ErrorCode::Transport}}) {
         Fixture f;
         RouteLease lease = f.lease();
         ClientRoute client(lease);
@@ -927,43 +588,113 @@ TEST(lease_carried_subscription_ends_only_by_its_own_end) {
             ends.fetch_add(1);
         });
         CHECK(sub.has_value());
-        g_subscribe_code = LOGOS_ERR_INVALID_PARAMS;
-        f.now = kT0 + kValidity - 1000;
-        CHECK(lease.renew_if_due().has_value());
-        g_subscribe_code = LOGOS_OK;
-        CHECK_EQ(ends.load(), 1);
-        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::InvalidParams));
-        CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
-        f.now = f.now.load() + kValidity - 1000;
-        CHECK(lease.renew_if_due().has_value());
-        CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
-        CHECK_EQ(ends.load(), 1);
-    }
-    {
-        Fixture f;
-        RouteLease lease = f.lease();
-        ClientRoute client(lease);
-        std::atomic<int> ends{0};
-        std::atomic<int> code{0};
-        auto sub = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode c) {
-            code = static_cast<int>(c);
-            ends.fetch_add(1);
-        });
-        CHECK(sub.has_value());
-        f.rc.handle(0).deliver({0x01});  // not a `Detail`
+        if (k.how == How::Refused) {
+            g_subscribe_code = k.reason;
+            f.replace_handle(lease);
+            g_subscribe_code = LOGOS_OK;
+        } else if (k.how == How::Undecodable) {
+            f.rc.handle(0).deliver({0x01});  // not a `Detail`
+        } else {
+            f.rc.handle(0).end_subscriptions(k.reason);
+        }
         CHECK(eventually([&] { return ends.load() == 1; }));
-        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
-        f.now = kT0 + kValidity - 1000;
-        CHECK(lease.renew_if_due().has_value());
-        CHECK_EQ(f.rc.handle(1).subscriptions(), 0u);
+        CHECK_EQ(code.load(), static_cast<int>(k.heard));
+        CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+        std::atomic<int> other_ends{0};
+        std::atomic<int> heard{0};
+        auto other = client.subscribe<Detail>("e", [&](const Detail&) { heard.fetch_add(1); },
+                                              [&](ErrorCode) { other_ends.fetch_add(1); });
+        CHECK(other.has_value());
+        f.replace_handle(lease);
+        const std::size_t last = f.rc.handle_count() - 1;
+        CHECK_EQ(f.rc.handle(last).subscriptions(), 1u);  // the other one alone
+        f.rc.handle(last).deliver(encode_unchecked(Detail{}));
+        CHECK(eventually([&] { return heard.load() == 1; }));
         CHECK_EQ(ends.load(), 1);
         // A closed lease ends a carried subscription, without `on_end`.
-        auto other = client.subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
-        CHECK(other.has_value());
-        CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
         lease.close();
-        CHECK_EQ(f.rc.handle(1).subscriptions(), 0u);
+        CHECK_EQ(f.rc.handle(last).subscriptions(), 0u);
+        CHECK_EQ(other_ends.load(), 0);
+    }
+}
+
+// [ROUTE-LEASE R6; G1412] Events that wait for a slow handler at a replacement are delivered, before those of the new
+// handle, one at a time; and the replacement does not wait for the handler.
+TEST(lease_carry_loses_no_event_that_waits) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client(lease);
+    std::mutex mu;
+    std::vector<std::uint64_t> heard;
+    std::atomic<bool> go{false};
+    std::atomic<int> inside{0};
+    std::atomic<int> most{0};
+    auto sub = client.subscribe<Detail>("e", [&](const Detail& d) {
+        most = (std::max)(most.load(), inside.fetch_add(1) + 1);
+        (void)eventually([&] { return go.load(); });
+        std::lock_guard<std::mutex> lock(mu);
+        heard.push_back(number_of(d));
+        inside.fetch_sub(1);
+    });
+    CHECK(sub.has_value());
+    f.rc.handle(0).deliver(numbered(1));
+    CHECK(eventually([&] { return inside.load() == 1; }));
+    f.rc.handle(0).deliver(numbered(2));
+    f.rc.handle(0).deliver(numbered(3));
+    f.replace_handle(lease);  // returns, with the handler still in 1
+    CHECK_EQ(inside.load(), 1);
+    f.rc.handle(1).deliver(numbered(4));
+    f.replace_handle(lease);  // and again: a part that has not taken over yet is replaced
+    f.rc.handle(2).deliver(numbered(5));
+    // [ROUTE-LEASE R5] A handle whose events still wait is not released, although it ended.
+    f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
+    CHECK(lease.route().has_value());
+    CHECK_EQ(f.rc.handle(0).released.load(), 0);
+    go = true;
+    CHECK(eventually([&] {
+        std::lock_guard<std::mutex> lock(mu);
+        return heard.size() == 5u;
+    }));
+    CHECK((heard == std::vector<std::uint64_t>{1, 2, 3, 4, 5}));
+    CHECK_EQ(most.load(), 1);
+    CHECK(eventually([&] {
+        (void)lease.route();
+        return f.rc.handle(0).released.load() == 1;
+    }));
+}
+
+// The same when it ends: an end that waits behind the events is told once, after them, whichever part it came to.
+TEST(lease_carry_keeps_an_end_that_waits) {
+    for (const bool own : {true, false}) {
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::atomic<bool> go{false};
+        std::atomic<int> inside{0};
+        std::atomic<int> events{0};
+        std::atomic<int> ends{0};
+        std::atomic<int> events_at_end{-1};
+        auto sub = client.subscribe<Detail>("e", [&](const Detail&) {
+            inside = 1;
+            (void)eventually([&] { return go.load(); });
+            events.fetch_add(1);
+        }, [&](ErrorCode) {
+            events_at_end = events.load();
+            ends.fetch_add(1);
+        });
+        CHECK(sub.has_value());
+        f.rc.handle(0).deliver(encode_unchecked(Detail{}));
+        CHECK(eventually([&] { return inside.load() == 1; }));
+        f.rc.handle(0).deliver(encode_unchecked(Detail{}));
+        if (own) f.rc.handle(0).end_subscriptions(LOGOS_ERR_NOT_AUTHORISED);
+        f.replace_handle(lease);
+        if (!own) f.rc.handle(1).end_subscriptions(LOGOS_ERR_NOT_AUTHORISED);
+        go = true;
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        CHECK_EQ(events_at_end.load(), 2);
+        f.replace_handle(lease);
         CHECK_EQ(ends.load(), 1);
+        CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
     }
 }
 
@@ -1018,7 +749,7 @@ TEST(lease_retries_no_more_than_once) {
     RouteLease other = g.lease();
     CHECK(other.route().has_value());
     g.rc.handle(0).code = LOGOS_ERR_NOT_READY;
-    g.rc.renew_code = LOGOS_ERR_NOT_READY;
+    g.rc.renew_code = LOGOS_ERR_TRANSPORT;
     attempts = 0;
     auto s = other.call([&](const Route& route) {
         ++attempts;
@@ -1026,314 +757,17 @@ TEST(lease_retries_no_more_than_once) {
     });
     CHECK_EQ(attempts, 1);
     CHECK(!s.has_value() && s.error().code == ErrorCode::NotReady);
-}
-
-// --- R8: a confined module's thread -------------------------------------------------------------------
-
-struct Confined {
-    std::atomic<std::uint64_t> now{kT0};
-    MockRc rc;
-    std::shared_ptr<detail::InstanceCore> core;
-    std::unique_ptr<RouteSet> routes;
-
-    Confined() {
-        rc.clock = &now;
-        logos_module_init_input_t in{};
-        in.runtime_control = &rc.binding;
-        core = std::make_shared<detail::InstanceCore>(in, true);
-        CHECK(core->start_confined());
-        routes = std::make_unique<RouteSet>(RouteSet::create(Services(core.get())));
-    }
-    ~Confined() {
-        routes.reset();
-        core->release_set->sweep_all();
-        if (core->module_thread) core->module_thread->close();
-        core->service_thread.close();
-        core->release_set->sweep_all();
-    }
-    template <class F>
-    void on_module_thread(F&& f) {
-        CHECK(core->module_thread->call_sync(std::forward<F>(f)));
-    }
-    bool is_module_thread() const { return core->module_thread->runs_on_this_thread(); }
-};
-
-TEST(lease_on_a_confined_thread_renews_in_the_background) {
-    Confined c;
-    std::atomic<int> hooks{0};
-    std::atomic<int> hooks_off_thread{0};
-    LeaseOptions o;
-    o.clock = [&] { return c.now.load(); };
-    o.on_replaced = [&](const LeaseReplacement&) {
-        hooks.fetch_add(1);
-        if (!c.is_module_thread()) hooks_off_thread.fetch_add(1);
-    };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    // The first open, from a thread that may block.
-    auto h1 = lease->route();
-    CHECK(h1.has_value());
-    c.now = kT0 + kValidity - 2000;  // due, with 2 s left
-    std::optional<Result<Route>> plain, tight;
-    std::atomic<int> answered{0};
-    Result<Route> waited = unexpected(Failure(ErrorCode::Module));
-    std::atomic<bool> answered_on_thread{false};
-    c.on_module_thread([&] {
-        plain = lease->route(1000);   // fits: the current handle, the renewal started
-        tight = lease->route(3000);   // does not: NOT_READY, nothing dispatched
-        lease->route_async(3000, [&](Result<Route> r) {
-            waited = std::move(r);
-            answered_on_thread = c.is_module_thread();
-            answered.fetch_add(1);
-        });
+    // [ROUTE-LEASE R4; G1408] A renewal refused after the handle refused the call says that the route is over.
+    g.rc.renew_code = LOGOS_ERR_NOT_READY;
+    attempts = 0;
+    s = other.call([&](const Route& route) {
+        ++attempts;
+        return route.call_raw("m", kEmptyMap);
     });
-    CHECK(plain.has_value() && plain->has_value() && (*plain)->route_id() == h1->route_id());
-    CHECK(tight.has_value() && !tight->has_value() && tight->error().code == ErrorCode::NotReady);
-    CHECK_EQ(answered.load(), 0);
-    CHECK_EQ(c.rc.prepared_count(), 1u);  // one renewal for all three
-    CHECK_EQ(c.rc.renews.load(), 0);
-    std::thread([&] { c.rc.complete(0); }).join();  // the answer, on a thread of the Runtime's
-    CHECK(eventually([&] { return answered.load() == 1; }));
-    CHECK(waited.has_value() && waited->route_id() != h1->route_id());
-    CHECK(answered_on_thread.load());
-    CHECK_EQ(hooks.load(), 1);
-    CHECK_EQ(hooks_off_thread.load(), 0);
-    CHECK_EQ(c.rc.renews.load(), 1);
-    // A route that ended: the open runs in the background too; a renewal refused with NOT_AUTHORISED opens one.
-    c.now = kT0 + 3 * kValidity;
-    std::optional<Result<Route>> during;
-    c.on_module_thread([&] { during = lease->route(); });
-    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
-    CHECK_EQ(c.rc.prepared_count(), 2u);
-    std::thread([&] { c.rc.complete(1); }).join();  // renew_route: NOT_AUTHORISED
-    CHECK(eventually([&] { return c.rc.prepared_count() == 3u; }));
-    std::thread([&] { c.rc.complete(2); }).join();  // establish_route
-    CHECK(eventually([&] { return hooks.load() == 2; }));
-    CHECK_EQ(c.rc.establishes.load(), 2);
-    std::optional<Result<Route>> after;
-    c.on_module_thread([&] { after = lease->route(); });
-    CHECK(after.has_value() && after->has_value());
-    CHECK_EQ(lease->runtime_route_id(), std::string("route-2"));
-    c.on_module_thread([&] { lease->close(); });  // on the module thread: no blocking close_route
-    CHECK_EQ(c.rc.closes.load(), 0);
+    CHECK_EQ(attempts, 2);
+    CHECK(s.has_value());
+    CHECK_EQ(other.runtime_route_id(), std::string("route-2"));
 }
-
-// [ROUTE-LEASE R4, R8] The same in the background: after a TRANSPORT_ERROR end a renewal, which keeps the route; after a
-// NOT_READY end a renewal refused with NOT_READY, then the open.
-TEST(lease_on_a_confined_thread_renews_after_a_handle_end) {
-    Confined c;
-    std::atomic<int> hooks{0};
-    std::atomic<int> reopens{0};
-    LeaseOptions o;
-    o.clock = [&] { return c.now.load(); };
-    o.on_replaced = [&](const LeaseReplacement& r) {
-        hooks.fetch_add(1);
-        if (r.reopened) reopens.fetch_add(1);
-    };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    CHECK(lease->route().has_value());  // the first open, from a thread that may block
-    c.rc.handle(0).end(LOGOS_ERR_TRANSPORT);
-    std::optional<Result<Route>> during;
-    c.on_module_thread([&] { during = lease->route(); });
-    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
-    CHECK_EQ(c.rc.prepared_count(), 1u);
-    std::thread([&] { c.rc.complete(0); }).join();  // renew_route: OK
-    CHECK(eventually([&] { return hooks.load() == 1; }));
-    CHECK_EQ(reopens.load(), 0);
-    CHECK_EQ(c.rc.establishes.load(), 1);
-    CHECK_EQ(lease->runtime_route_id(), std::string("route-1"));
-    // Closed outside the lease.
-    c.rc.close("route-1");
-    c.rc.handle(1).end(LOGOS_ERR_NOT_READY);
-    c.on_module_thread([&] { during = lease->route(); });
-    CHECK(during.has_value() && !during->has_value() && during->error().code == ErrorCode::NotReady);
-    CHECK_EQ(c.rc.prepared_count(), 2u);
-    std::thread([&] { c.rc.complete(1); }).join();  // renew_route: NOT_READY
-    CHECK(eventually([&] { return c.rc.prepared_count() == 3u; }));
-    std::thread([&] { c.rc.complete(2); }).join();  // establish_route
-    CHECK(eventually([&] { return hooks.load() == 2; }));
-    CHECK_EQ(reopens.load(), 1);
-    CHECK_EQ(c.rc.renews.load(), 2);
-    CHECK_EQ(lease->runtime_route_id(), std::string("route-2"));
-    c.on_module_thread([&] { lease->close(); });
-}
-
-// [ROUTE-LEASE R8] One lease used from its module's thread and from another: a callback that waits for a renewal that
-// blocks on the other thread is answered when it ends, on the module's thread.
-TEST(lease_answers_a_waiting_callback_after_a_blocking_renewal) {
-    Confined c;
-    LeaseOptions o;
-    o.clock = [&] { return c.now.load(); };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    CHECK(lease->route().has_value());  // the first open, from a thread that may block
-    c.now = kT0 + kValidity - 2000;     // due, with 2 s left
-    std::atomic<bool> in_renewal{false};
-    std::atomic<bool> go{false};
-    c.rc.before_blocking = [&](std::string_view m) {
-        if (m != "renew_route") return;
-        in_renewal = true;
-        (void)eventually([&] { return go.load(); });
-    };
-    std::optional<Result<Route>> renewed;
-    std::thread other([&] { renewed = lease->route(); });
-    CHECK(eventually([&] { return in_renewal.load(); }));
-    std::atomic<int> answered{0};
-    std::atomic<bool> on_thread{false};
-    Result<Route> got = unexpected(Failure(ErrorCode::Module));
-    c.on_module_thread([&] {
-        lease->route_async(3000, [&](Result<Route> r) {
-            got = std::move(r);
-            on_thread = c.is_module_thread();
-            answered.fetch_add(1);
-        });
-    });
-    CHECK_EQ(answered.load(), 0);         // the current handle does not have 3 s left: it waits
-    CHECK_EQ(c.rc.prepared_count(), 0u);  // for the running renewal, not a second one
-    go = true;
-    other.join();
-    CHECK(renewed.has_value() && renewed->has_value());
-    CHECK(eventually([&] { return answered.load() == 1; }));
-    CHECK(got.has_value() && renewed.has_value() && renewed->has_value() &&
-          got->route_id() == (*renewed)->route_id());
-    CHECK(on_thread.load());
-    CHECK_EQ(c.rc.renews.load(), 1);
-    c.on_module_thread([&] { lease->close(); });
-}
-
-// A thread that waits for a lease's background renewal returns when the route set closes: the close releases the
-// renewal's prepared call, whose completion then never comes.
-TEST(lease_wait_ends_when_its_route_set_closes) {
-    Confined c;
-    LeaseOptions o;
-    o.clock = [&] { return c.now.load(); };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    CHECK(lease->route().has_value());
-    c.now = kT0 + kValidity - 2000;
-    std::optional<Result<Route>> started;
-    c.on_module_thread([&] { started = lease->route(3000); });  // the renewal, in the background
-    CHECK(started.has_value() && !started->has_value());
-    CHECK_EQ(c.rc.prepared_count(), 1u);  // never completed
-    std::atomic<bool> done{false};
-    std::optional<Result<Route>> waited;
-    std::thread other([&] {
-        waited = lease->route();  // due: waits for the running renewal
-        done = true;
-    });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(!done.load());
-    c.routes->close();
-    const bool returned = eventually([&] { return done.load(); });
-    CHECK(returned);
-    if (!returned) lease->close();  // the way out where the close did not reach the lease
-    other.join();
-    CHECK(waited.has_value() && !waited->has_value() && waited->error().code == ErrorCode::NotReady);
-}
-
-#if LOGOS_SDK_EXCEPTIONS
-// [Fable F3] Something that throws between a renewal's start and its end (here the caller's clock, read as the renewal
-// ends) leaves no use waiting for it: the next use runs a renewal of its own.
-TEST(lease_renewal_that_throws_leaves_no_use_waiting) {
-    Fixture f;
-    std::atomic<bool> armed{false};
-    LeaseOptions o = f.options();
-    o.clock = [&]() -> std::uint64_t {
-        if (armed.load() && f.rc.renews.load() == 1) {
-            armed = false;
-            throw std::runtime_error("the clock failed");
-        }
-        return f.now.load();
-    };
-    auto l = f.routes.lease(request(), o);
-    CHECK(l.has_value());
-    CHECK(l->route().has_value());
-    f.now = kT0 + kValidity - 1000;  // due
-    armed = true;
-    bool threw = false;
-    try {
-        (void)l->route();
-    } catch (const std::runtime_error&) {
-        threw = true;
-    }
-    CHECK(threw);
-    CHECK_EQ(f.rc.renews.load(), 1);
-    std::atomic<bool> done{false};
-    std::optional<Result<Route>> next;
-    std::thread other([&] {
-        next = l->route();
-        done = true;
-    });
-    const bool returned = eventually([&] { return done.load(); });
-    CHECK(returned);
-    if (!returned) l->close();  // the way out where the renewal stayed marked as running
-    other.join();
-    CHECK(next.has_value() && next->has_value());
-    CHECK_EQ(f.rc.renews.load(), 2);
-}
-
-// The same with a callback waiting on the module's thread: it is answered with a failure there.
-TEST(lease_renewal_that_throws_answers_the_waiting_callbacks) {
-    Confined c;
-    std::atomic<bool> armed{false};
-    LeaseOptions o;
-    o.clock = [&]() -> std::uint64_t {
-        if (armed.load() && c.rc.renews.load() == 1) {
-            armed = false;
-            throw std::runtime_error("the clock failed");
-        }
-        return c.now.load();
-    };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    CHECK(lease->route().has_value());
-    c.now = kT0 + kValidity - 2000;
-    std::atomic<bool> in_renewal{false};
-    std::atomic<bool> go{false};
-    c.rc.before_blocking = [&](std::string_view m) {
-        if (m != "renew_route") return;
-        in_renewal = true;
-        (void)eventually([&] { return go.load(); });
-    };
-    armed = true;
-    std::atomic<bool> threw{false};
-    std::thread other([&] {
-        try {
-            (void)lease->route();
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-    });
-    CHECK(eventually([&] { return in_renewal.load(); }));
-    std::atomic<int> answered{0};
-    std::atomic<bool> on_thread{false};
-    Result<Route> got = Route{};
-    c.on_module_thread([&] {
-        lease->route_async(3000, [&](Result<Route> r) {
-            got = std::move(r);
-            on_thread = c.is_module_thread();
-            answered.fetch_add(1);
-        });
-    });
-    go = true;
-    other.join();
-    CHECK(threw.load());
-    const bool heard = eventually([&] { return answered.load() == 1; });
-    CHECK(heard);
-    if (!heard) {  // the renewal stayed marked as running: the next use would wait for ever
-        c.on_module_thread([&] { lease->close(); });
-        return;
-    }
-    CHECK(!got.has_value() && got.error().code == ErrorCode::Module);
-    CHECK(on_thread.load());
-    // And the next use renews.
-    c.rc.before_blocking = {};
-    CHECK(lease->route().has_value());
-    CHECK_EQ(c.rc.renews.load(), 2);
-    c.on_module_thread([&] { lease->close(); });
-}
-#endif
 
 // --- R9, and the lease's end ---------------------------------------------------------------------------
 
@@ -1383,61 +817,33 @@ TEST(lease_closes_with_its_route_set) {
     auto r = lease.route();
     CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
     CHECK_EQ(f.rc.establishes.load(), 2);
+    // [ROUTE-LEASE R11] And closes their routes by name, once each.
+    CHECK_EQ(f.rc.closes.load(), 2);
+    lease.close();
+    CHECK_EQ(f.rc.closes.load(), 2);
 }
 
-TEST(lease_non_blocking_thread_guard_qt_main_thread) {
-    // [S1-C5] On a plain non-SDK thread (simulating Qt's main thread in `logos-qt-host` SharedHooks
-    // mode) guarded by `NonBlockingThreadGuard`, blocking calls are refused with `NOT_READY`, and
-    // `RouteLease::{route_async, renew_if_due, close}` stay strictly non-blocking.
+// The last copy of a lease closes it; a subscription made through it is one.
+TEST(lease_closes_with_its_last_copy) {
     Fixture f;
-    RouteLease lease = f.lease();
-    std::atomic<bool> blocking_called{false};
-    f.rc.before_blocking = [&](std::string_view) { blocking_called.store(true); };
-
-    CHECK(!logos::sdk::is_on_module_thread());
-    CHECK(!logos::sdk::is_non_blocking_thread());
+    std::optional<Subscription> sub;
     {
-        logos::sdk::NonBlockingThreadGuard qt_main;
-        CHECK(!logos::sdk::is_on_module_thread());
-        CHECK(logos::sdk::is_non_blocking_thread());
-
-        // Blocking RC & route open calls fail immediately without reaching the mock.
-        const std::uint8_t kEmpty[1] = {0xa0};
-        auto rc_res = f.routes.call_rc_raw("list_modules", kEmpty);
-        CHECK(!rc_res.has_value() && rc_res.error().code == ErrorCode::NotReady);
-        auto open_res = f.routes.open_route(request());
-        CHECK(!open_res.has_value() && open_res.error().code == ErrorCode::NotReady);
-        CHECK(!blocking_called.load());
-
-        // `RouteLease::route_async` starts a prepared async establish rather than blocking.
-        std::atomic<bool> got_route{false};
-        Route materialized;
-        lease.route_async(std::nullopt, [&](Result<Route> r) {
-            if (r) {
-                materialized = *r;
-                got_route.store(true);
-            }
-        });
-        CHECK(!blocking_called.load());
-        CHECK_EQ(f.rc.prepared_count(), 1u);
-        std::thread([&] { f.rc.complete(0); }).join();
-        CHECK(eventually([&] { return got_route.load(); }));
-        CHECK(!blocking_called.load());
-
-        // Blocking `Route::call_raw` on the materialized handle is also refused on this thread.
-        auto call_res = materialized.call_raw("m", kEmpty);
-        CHECK(!call_res.has_value() && call_res.error().code == ErrorCode::NotReady);
-
-        // `renew_if_due` and `close` also stay strictly non-blocking under `NonBlockingThreadGuard`.
-        f.now.store(kT0 + kValidity - 1000);
-        CHECK(lease.renew_if_due().has_value());
-        CHECK(!blocking_called.load());
-        CHECK_EQ(f.rc.prepared_count(), 2u);
-        lease.close();
-        CHECK(!blocking_called.load());
-        CHECK_EQ(f.rc.closes.load(), 0);  // no blocking close_route on non-blocking thread
+        RouteLease lease = f.lease();
+        const RouteLease copy = lease;
+        lease = RouteLease{};
+        CHECK(copy.route().has_value());
+        auto s = ClientRoute(copy).subscribe<Detail>("e", [](const Detail&) {});
+        CHECK(s.has_value());
+        if (s) sub.emplace(std::move(*s));
     }
-    CHECK(!logos::sdk::is_non_blocking_thread());
+    CHECK_EQ(f.rc.closes.load(), 0);
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    sub.reset();
+    CHECK_EQ(f.rc.closes.load(), 1);
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+    CHECK_EQ(f.rc.handle(0).released.load(), 1);
+    { RouteLease unused = f.lease(); }  // never opened: nothing to close
+    CHECK_EQ(f.rc.closes.load(), 1);
 }
 
 // --- RUNTIME §9.3.16: renew_route_response.session outcome & effective expiry bounds -------------
@@ -1490,28 +896,27 @@ TEST(lease_renewal_session_continued_caps_expiry_and_tracks_revision) {
             .advance_clock_ms = 0u,
         };
         auto stale_res = lease.renew_if_due();
-        CHECK(!stale_res && stale_res.error().code == ErrorCode::Transport);
+        CHECK(!stale_res && stale_res.error().code == ErrorCode::NotReady);
         CHECK(lease.expires_at() == t_renew2 + 15'000u);  // predecessor bound preserved!
 
-        // 4. `valid_for_ms == 0` is rejected without advancing `expires_at`.
+        // 4. `valid_for_ms == 0` is rejected without advancing `expires_at`. (On demand, so not held by the pause; that
+        //    form answers that the Runtime renewed the route, whatever it gained [G1411].)
         f.rc.renew_cfg.session->revision = 3u;
         f.rc.renew_cfg.session->valid_for_ms = 0u;
-        auto zero_res = lease.renew_if_due();
-        CHECK(!zero_res && zero_res.error().code == ErrorCode::Transport);
+        CHECK(lease.renew_now().has_value());
         CHECK(lease.expires_at() == t_renew2 + 15'000u);
 
         // 5. Already-elapsed bound (`bound <= now()`) is rejected without advancing `expires_at`.
         f.rc.renew_cfg.session->valid_for_ms = 30'000u;
         f.rc.renew_cfg.session->expires_at = t_renew3;  // == now()
-        auto elapsed_res = lease.renew_if_due();
-        CHECK(!elapsed_res && elapsed_res.error().code == ErrorCode::Transport);
+        CHECK(lease.renew_now().has_value());
         CHECK(lease.expires_at() == t_renew2 + 15'000u);
 
         // 6. Saturating addition on huge `valid_for_ms` does not overflow and uses `min(session.expires_at, route.expires_at)`.
         f.rc.renew_cfg.session->revision = 3u;
         f.rc.renew_cfg.session->expires_at = t_renew3 + 25'000u;
         f.rc.renew_cfg.session->valid_for_ms = (std::numeric_limits<std::uint64_t>::max)();
-        CHECK(lease.renew_if_due().has_value());
+        CHECK(lease.renew_now().has_value());
         CHECK(lease.expires_at() == t_renew3 + 25'000u);
     }
 
@@ -1540,10 +945,8 @@ TEST(lease_renewal_session_not_continued_and_unconfirmed) {
     RouteLease lease = f.lease();
     auto h0 = lease.route();
     CHECK(h0.has_value());
-    const std::uint64_t initial_exp = kT0 + kValidity;
-    CHECK(lease.expires_at() == initial_exp);
 
-    // First establish session revision = 5 via `continued`.
+    // First a session at revision 5, on the same handle.
     const std::uint64_t t1 = kT0 + kValidity - 2000u;
     f.now = t1;
     f.rc.renew_cfg = MockRc::RenewConfig{
@@ -1555,12 +958,11 @@ TEST(lease_renewal_session_not_continued_and_unconfirmed) {
         .advance_clock_ms = 0u,
     };
     auto h1 = lease.route();
-    CHECK(h1.has_value());
+    CHECK(h1.has_value() && h1->route_id() == h0->route_id());
     const std::uint64_t pred_exp = t1 + 30'000u;
     CHECK(lease.expires_at() == pred_exp);
-    const std::size_t handles_after_h1 = f.rc.handle_count();
 
-    // 1. `unconfirmed`: MUST NOT materialize or advance `expires_at`; keeps live `current` under predecessor bound.
+    // 1. `unconfirmed`: MUST NOT materialize or advance `expires_at`; keeps the live handle under its old bound.
     const std::uint64_t t2 = pred_exp - 2000u;
     f.now = t2;
     f.rc.renew_cfg = MockRc::RenewConfig{
@@ -1571,96 +973,47 @@ TEST(lease_renewal_session_not_continued_and_unconfirmed) {
         .advance_clock_ms = 0u,
     };
     auto r_unc = lease.renew_if_due();
-    CHECK(!r_unc && r_unc.error().code == ErrorCode::Transport);
+    CHECK(!r_unc && r_unc.error().code == ErrorCode::NotReady);
     CHECK(lease.expires_at() == pred_exp);
-    CHECK_EQ(f.rc.handle_count(), handles_after_h1);  // did NOT materialize!
-    auto live_handle = lease.route(1000u);  // 2s left fits 1s deadline: returns live predecessor handle
-    CHECK(live_handle.has_value() && live_handle->route_id() == h1->route_id());
+    CHECK_EQ(f.rc.handle_count(), 1u);
+    auto live_handle = lease.route(1000u);  // 2 s left fit a deadline of 1 s
+    CHECK(live_handle.has_value() && live_handle->route_id() == h0->route_id());
 
-    // 2. `not-continued` WITHOUT `invocation`: MUST NOT materialize or advance `expires_at`.
+    // 2. `not-continued` WITHOUT `invocation`: the same.
     f.rc.renew_cfg.session = RenewalSession{RenewalSessionOutcome::NotContinued, 0u, 0u, 0u};
-    f.rc.renew_cfg.include_invocation = false;
+    f.now = t2 + 500u;  // past the pause
     auto r_nc_no_inv = lease.renew_if_due();
-    CHECK(!r_nc_no_inv && r_nc_no_inv.error().code == ErrorCode::Transport);
+    CHECK(!r_nc_no_inv && r_nc_no_inv.error().code == ErrorCode::NotReady);
     CHECK(lease.expires_at() == pred_exp);
-    CHECK_EQ(f.rc.handle_count(), handles_after_h1);
+    CHECK_EQ(f.rc.handle_count(), 1u);
 
-    // 3. `not-continued` WITH `invocation`: materializes replacement handle, advances to `route.expires_at`,
-    //    AND resets `session_revision` so a later `continued` starting at revision 1 succeeds.
+    // 3. WITH `invocation`: one new handle. The end stays: beside a live handle the new one may be on the old session.
     f.rc.renew_cfg.include_invocation = true;
-    CHECK(lease.renew_if_due().has_value());
-    CHECK(lease.expires_at() == t2 + 60'000u);
-    CHECK_EQ(f.rc.handle_count(), handles_after_h1 + 1u);
+    CHECK(lease.renew_now().has_value());
+    CHECK_EQ(f.rc.handle_count(), 2u);
+    CHECK_EQ(f.replacements(), 1u);
+    CHECK(lease.expires_at() == pred_exp);
+    // The same answer again, as long as an earlier exchange is pending [SPEC RUNTIME l.3602-3604]: kept, and failed.
+    f.now = t2 + 1'000u;
+    auto r_again = lease.renew_if_due();
+    CHECK(!r_again && r_again.error().code == ErrorCode::NotReady);
+    CHECK_EQ(f.rc.handle_count(), 2u);
 
-    const std::uint64_t t3 = t2 + 59'000u;
-    f.now = t3;
-    f.rc.renew_cfg = MockRc::RenewConfig{
-        .active = true,
-        .include_invocation = false,
-        .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
-                                  /*expires_at=*/t3 + 25'000u, /*valid_for_ms=*/25'000u},
-        .override_route_expires_at = std::optional<std::uint64_t>(t3 + 60'000u),
-        .advance_clock_ms = 0u,
-    };
-    CHECK(lease.renew_if_due().has_value());
-    CHECK(lease.expires_at() == t3 + 25'000u);
-}
+    // 4. `continued` on the new session counts its revisions from anew, and moves the end.
+    f.rc.renew_cfg.session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
+                                            /*expires_at=*/t2 + 25'000u, /*valid_for_ms=*/25'000u};
+    CHECK(lease.renew_now().has_value());
+    CHECK(lease.expires_at() == t2 + 25'000u);
+    CHECK_EQ(f.rc.handle_count(), 2u);
 
-TEST(lease_confined_renewal_session_bounds_and_unconfirmed) {
-    Confined c;
-    LeaseOptions o;
-    o.clock = [&] { return c.now.load(); };
-    auto lease = c.routes->lease(request(), o);
-    CHECK(lease.has_value());
-    CHECK(lease->route().has_value());  // initial open off module thread
-
-    const std::uint64_t t_start = kT0 + kValidity - 2000u;
-    c.now = t_start;
-    c.rc.renew_cfg = MockRc::RenewConfig{
-        .active = true,
-        .include_invocation = false,
-        .session = RenewalSession{RenewalSessionOutcome::Continued, /*revision=*/1u,
-                                  /*expires_at=*/t_start + 50'000u, /*valid_for_ms=*/18'000u},
-        .override_route_expires_at = std::optional<std::uint64_t>(t_start + 60'000u),
-        .advance_clock_ms = 1'000u,
-    };
-    std::atomic<int> answered{0};
-    Result<Route> got = unexpected(Failure(ErrorCode::Module));
-    c.on_module_thread([&] {
-        lease->route_async(3000u, [&](Result<Route> r) {
-            got = std::move(r);
-            answered.fetch_add(1);
-        });
-    });
-    CHECK_EQ(c.rc.prepared_count(), 1u);
-    std::thread([&] { c.rc.complete(0); }).join();
-    CHECK(eventually([&] { return answered.load() == 1; }));
-    CHECK(got.has_value());
-    CHECK(lease->expires_at() == t_start + 18'000u);
-
-    // Async `unconfirmed` must NOT advance `expires_at` and answers waiting deadline callback with Transport.
-    const std::uint64_t t2 = t_start + 17'000u;
-    c.now = t2;
-    c.rc.renew_cfg = MockRc::RenewConfig{
-        .active = true,
-        .include_invocation = false,
-        .session = RenewalSession{RenewalSessionOutcome::Unconfirmed, 0u, 0u, 0u},
-        .override_route_expires_at = std::optional<std::uint64_t>(t2 + 60'000u),
-        .advance_clock_ms = 0u,
-    };
-    Result<Route> got2 = unexpected(Failure(ErrorCode::Module));
-    c.on_module_thread([&] {
-        lease->route_async(3000u, [&](Result<Route> r) {
-            got2 = std::move(r);
-            answered.fetch_add(1);
-        });
-    });
-    CHECK_EQ(c.rc.prepared_count(), 2u);
-    std::thread([&] { c.rc.complete(1); }).join();
-    CHECK(eventually([&] { return answered.load() == 2; }));
-    CHECK(!got2 && got2.error().code == ErrorCode::Transport);
-    CHECK(lease->expires_at() == t_start + 18'000u);  // predecessor bound preserved!
-    c.on_module_thread([&] { lease->close(); });
+    // 5. A handle that ended is replaced on each `not-continued` with a descriptor, and the end is the new one's.
+    f.rc.renew_cfg.session = RenewalSession{RenewalSessionOutcome::NotContinued, 0u, 0u, 0u};
+    for (std::size_t i = 1; i < 3; ++i) {
+        f.rc.handle(i).end(LOGOS_ERR_TRANSPORT);
+        CHECK(lease.route().has_value());
+        CHECK_EQ(f.rc.handle_count(), i + 2);
+        CHECK(lease.expires_at() == t2 + 60'000u);
+    }
 }
 
 }  // namespace

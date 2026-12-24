@@ -27,6 +27,7 @@
 #include "wipe.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -786,7 +787,9 @@ private:
 
 // Sweep phases in `ReleaseSet::sweep_all()`: prepared calls are released BEFORE subscriptions,
 // subscriptions BEFORE routes, and routes BEFORE remote Runtime Control bindings, guaranteeing
-// safe teardown even for forgotten handles (IF l.2005, IFC-0503/0504).
+// safe teardown even for forgotten handles (IF l.2005, IFC-0503/0504). A route lease's helper thread is joined before
+// all of them: it may still add a route (ROUTE-LEASE R8).
+inline constexpr int kReleasePhaseHelper = -1;
 inline constexpr int kReleasePhaseCall = 0;
 inline constexpr int kReleasePhaseSubscription = 1;
 inline constexpr int kReleasePhaseRoute = 2;
@@ -933,6 +936,24 @@ public:
         return entries_.size();
     }
 
+    // [ROUTE-LEASE R11, IMPL] The releases of remote bindings that go on in the background: `connect_remote` waits for
+    // them, or it would get the admission that they are about to give up. Not longer than `limit`: such a release may
+    // run a callback that waits for the very thread that connects.
+    void remote_release_began() noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        ++remote_releases_;
+    }
+    void remote_release_over() noexcept {
+        std::lock_guard<std::mutex> lock(m_);
+        --remote_releases_;
+        cv_.notify_all();
+    }
+    void wait_remote_releases(std::chrono::milliseconds limit) noexcept {
+        if (detail::may_be_waited_for()) return;
+        std::unique_lock<std::mutex> lock(m_);
+        (void)cv_.wait_for(lock, limit, [this] { return remote_releases_ == 0; });
+    }
+
 private:
     struct Slot {
         int phase = kReleasePhaseCall;
@@ -948,6 +969,7 @@ private:
     mutable std::mutex m_;
     std::condition_variable cv_;
     InProgress* in_progress_ = nullptr;
+    std::size_t remote_releases_ = 0;
     std::unordered_map<std::uint64_t, Slot> entries_;
 };
 

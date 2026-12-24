@@ -170,7 +170,7 @@ Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr
     return subscribe_changes(MeterModuleClient(route), counters);
 }
 
-// The lease operations' state (ops 40-50): the clocks the case gives, what the hook and the lease's end saw, and op
+// The lease operations' state (ops 40-52): the clocks the case gives, what the hook and the lease's end saw, and op
 // 43's subscription, which the lease carries (route 1) or the hook carries (`carry`, route 2) to each new handle.
 struct LeaseProbe {
     std::atomic<std::uint64_t> now{0};
@@ -413,6 +413,8 @@ public:
             case 45u:
             case 46u:
             case 49u:
+            case 51u:
+            case 52u:
                 return lease_op(req);
             case 48u:
                 lease_->monotonic.store(req.value, std::memory_order_seq_cst);
@@ -433,8 +435,10 @@ private:
     // expires_at after it); 43 subscribes on the lease's handle, carried by the hook when `route` is 1; 44 answers
     // `replaced=N reopens=N attempts=N` (value: expires_at); 45 renews the lease's route directly (value: the answer's
     // expires_at); 46 reads `channel` through a `MeterModuleClient` made from the lease (ROUTE-LEASE R9). 48 sets the
-    // monotonic clock (0: it follows the wall clock); 49 closes the lease; 50 answers the lease's own end (code 255:
-    // none yet; value: how often its callback ran; note: `subends=N`, the subscription ends heard before the first).
+    // monotonic clock (0: it follows the wall clock); 49 closes the lease (route 0) or the route set (1), or releases the
+    // remote binding (3); 50 answers the lease's own end (code 255: none yet; value: how often its callback ran; note:
+    // `subends=N`, the subscription ends heard before the first); 51 is `renew_now` (value: the expires_at after it,
+    // note: the route id); 52 is `left_ms` (value, or NOT_READY).
     // With `remote:HEX` in `watch.cmd`, 40 first connects to that endpoint, and the lease is over that binding (R11).
     Result<::watch::Probe_response> lease_op(const ::watch::Probe_request& req) {
         if (req.value > 0 && req.op != 44u && req.op != 45u) lease_->now.store(req.value, std::memory_order_seq_cst);
@@ -502,8 +506,19 @@ private:
                 return make_answer(0u, r->expires_at.value_or(0u), r->route_id);
             }
             case 49u:
-                lease.close();
+                if (req.route == 0u) lease.close();
+                if (req.route == 1u) set_.close();
+                if (req.route == 3u) remote_.release();
                 return make_answer(0u, 0u, "");
+            case 51u: {
+                auto r = lease.renew_now();
+                return make_answer(r ? 0u : code_of(r.error()), expires(), lease.runtime_route_id());
+            }
+            case 52u: {
+                const auto left = lease.left_ms();
+                return left ? make_answer(0u, *left, "")
+                            : make_answer(static_cast<std::uint32_t>(LOGOS_ERR_NOT_READY), 0u, "");
+            }
             default: {  // 46
                 ::meter::Read_request mr;
                 mr.channel = req.channel;
@@ -529,6 +544,17 @@ private:
         auto probe = lease_;
         auto counters = counters_;
         options.clock = [probe] { return probe->now.load(std::memory_order_seq_cst); };
+        options.monotonic = [probe] {
+            const std::uint64_t set = probe->monotonic.load(std::memory_order_seq_cst);
+            return set != 0u ? set : probe->now.load(std::memory_order_seq_cst);
+        };
+        options.on_end = [probe, counters](ErrorCode reason) {
+            if (probe->end_runs.fetch_add(1, std::memory_order_seq_cst) != 0u) return;
+            std::size_t heard = 0;
+            for (const auto& n : counters->sub_ends) heard += static_cast<std::size_t>(n.load(std::memory_order_seq_cst));
+            probe->sub_ends_at_end.store(heard, std::memory_order_seq_cst);
+            probe->end_code.store(static_cast<std::uint32_t>(static_cast<int>(reason)), std::memory_order_seq_cst);
+        };
         // [ROUTE-LEASE R6] Subscribe on the new handle, then end the old subscription.
         options.on_replaced = [probe, counters](const LeaseReplacement& r) {
             probe->replaced.fetch_add(1, std::memory_order_seq_cst);

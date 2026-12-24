@@ -14,7 +14,9 @@
 // - 47 asks the lease's plain form once for a handle with `slot` ms left (0: no deadline): code 0 and its route id,
 //   or the refusal;
 // - 49 closes, without waiting: the lease (route 0) or its route set (route 1); with route 2 nothing, and the
-//   module's destroy closes nothing either, so what is left is the kit's.
+//   module's destroy closes nothing either, so what is left is the kit's;
+// - 51 renews on demand and answers when that renewal has ended (value: the expires_at after it, note: the route id);
+// - 52 answers what is left on the current handle (value: ms), or NOT_READY.
 // Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
 #include "watch_module.hpp"
 #include "meter_module_client.hpp"
@@ -87,6 +89,32 @@ private:
     };
     RouteLease lease_;
     std::optional<std::uint64_t> deadline_;
+    std::shared_ptr<State> state_;
+};
+
+// `co_await RenewAwait{lease}`: `renew_now_async`, called back on the module thread.
+class RenewAwait {
+public:
+    explicit RenewAwait(RouteLease lease) : lease_(std::move(lease)), state_(std::make_shared<State>()) {}
+
+    bool await_ready() const noexcept { return false; }
+    bool await_suspend(std::coroutine_handle<> h) {
+        auto st = state_;
+        lease_.renew_now_async([st, h](Result<void> r) {
+            st->out.emplace(std::move(r));
+            if (st->suspended) h.resume();
+        });
+        st->suspended = !st->out.has_value();
+        return st->suspended;
+    }
+    Result<void> await_resume() { return std::move(*state_->out); }
+
+private:
+    struct State {  // the module thread's alone
+        std::optional<Result<void>> out;
+        bool suspended = false;
+    };
+    RouteLease lease_;
     std::shared_ptr<State> state_;
 };
 
@@ -168,6 +196,16 @@ public:
                 if (req.route == 1u) set_.close();
                 if (req.route == 2u) leave_open_ = true;
                 co_return make_answer(0u, 0u, "");
+            }
+            case 51u: {
+                auto r = co_await RenewAwait(lease);
+                co_return make_answer(r ? 0u : code_of(r.error()), lease.expires_at().value_or(0u),
+                                      lease.runtime_route_id());
+            }
+            case 52u: {
+                const auto left = lease.left_ms();
+                if (!left) co_return make_answer(static_cast<std::uint32_t>(LOGOS_ERR_NOT_READY), 0u, "");
+                co_return make_answer(0u, *left, "");
             }
             default:
                 co_return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));

@@ -154,10 +154,10 @@ let
             exit 1
           }
 
-          # [ROUTE-LEASE R10] Six cases under each of the 5 orders, and `retry` under `endWithin`.
+          # [ROUTE-LEASE R10] 15 cases under each of the 5 orders, and `retry` under `endWithin`.
           leases=$(grep -c '^\[PASS\] lease\[' out_consumer.txt || true)
-          test "$leases" -eq 31 || {
-            echo "FAIL: watch_module passed $leases lease rows, not 31" >&2
+          test "$leases" -eq 76 || {
+            echo "FAIL: watch_module passed $leases lease rows, not 76" >&2
             exit 1
           }
 
@@ -167,10 +167,23 @@ let
             --provider:${meterMod}/lib/libmeter_module.${ext} \
             --provider-module:meter_module \
             --lease-confined | tee out_confined.txt
-          # [ROUTE-LEASE R8] `confined` under each of the 5 orders.
-          confined=$(grep -c '^\[PASS\] lease\[confined\]' out_confined.txt || true)
-          test "$confined" -eq 5 || {
-            echo "FAIL: the confined watch_module passed $confined lease rows, not 5" >&2
+          # [ROUTE-LEASE R8] 6 cases under each of the 5 orders.
+          confined=$(grep -c '^\[PASS\] lease\[confined' out_confined.txt || true)
+          test "$confined" -eq 30 || {
+            echo "FAIL: the confined watch_module passed $confined lease rows, not 30" >&2
+            exit 1
+          }
+
+          echo "--- lcn-conform consumer --lease-remote: watch_module over connect_remote -> meter_module ---"
+          lcn-conform consumer ${watchMod}/lib/libwatch_module.${ext} \
+            --module:watch_module \
+            --provider:${meterMod}/lib/libmeter_module.${ext} \
+            --provider-module:meter_module \
+            --lease-remote | tee out_remote.txt
+          # [ROUTE-LEASE R11] 4 cases under each of the 5 orders.
+          remote=$(grep -c '^\[PASS\] lease\[admission' out_remote.txt || true)
+          test "$remote" -eq 20 || {
+            echo "FAIL: watch_module passed $remote lease rows over a remote binding, not 20" >&2
             exit 1
           }
 

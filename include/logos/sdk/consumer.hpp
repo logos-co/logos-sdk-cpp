@@ -33,6 +33,7 @@
 #include "expected.hpp"
 #include "failure.hpp"
 #include "guard.hpp"
+#include "lease_term.hpp"
 #include "owner.hpp"
 #include "payload.hpp"
 #include "provider.hpp"
@@ -487,6 +488,11 @@ struct RawCallOutcome {
 // of each is made all the same: its owner, its subscription's end, the answer to who waits for a call.
 inline bool instance_failed(const InstanceCore* core) noexcept { return core != nullptr && core->failed.failed(); }
 
+// [ROUTE-LEASE R11] Set by a release of a remote binding that cannot wait, or by its owner's destructor: from then on
+// no handler and no callback of the module begins for what was made over that binding. Null for everything else.
+using Silence = std::shared_ptr<const std::atomic<bool>>;
+inline bool silenced(const Silence& s) noexcept { return s != nullptr && s->load(std::memory_order_acquire); }
+
 // [plan §3.3; G339] The callbacks of one call, subscription or route of a confined instance: each is
 // posted to the module thread, never run on the Runtime's. After `close` none begins; it waits for the
 // one that runs, unless this is the module thread, where that one is a frame of the caller's own. A post
@@ -587,6 +593,7 @@ struct ConsumerCallBox {
     // materialization so confined module threads and resume executors never block).
     CompletionCallback on_worker;
     InstanceCore* core = nullptr;
+    Silence silence;
     bool sensitive = false;
     std::atomic<bool> completed{false};
     std::shared_ptr<ModuleCallbacks> callbacks;  // confined mode
@@ -602,7 +609,7 @@ struct ConsumerCallBox {
         if (on_done && on_done.answers_waiter()) {
             RawCallOutcome out(
                 unexpected(Failure(ErrorCode::Cancelled, "async call released without a completion")), false);
-            run(core, on_done, out);
+            run(core, silence, on_done, out);
         }
     }
 
@@ -646,7 +653,7 @@ struct ConsumerCallBox {
                 if (cb && cb.answers_waiter()) {
                     out = RawCallOutcome(
                         unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))), false);
-                    run(box->core, cb, out);
+                    run(box->core, box->silence, cb, out);
                 }
                 return;
             }
@@ -660,19 +667,20 @@ struct ConsumerCallBox {
         // module thread, where the release of the call would drop it.
         if (box->callbacks && !cb.answers_waiter()) {
             // It names its route: the route's release waits for it here too, so it is deferred inside it.
-            ModuleCallbacks::post(box->callbacks, [core = box->core, id = box->call_id, route = box->route_id,
-                                                   remote_rc_id = box->remote_rc_id, cb = std::move(cb),
-                                                   out = std::move(out)]() mutable {
+            ModuleCallbacks::post(box->callbacks, [core = box->core, silence = box->silence, id = box->call_id,
+                                                   route = box->route_id, remote_rc_id = box->remote_rc_id,
+                                                   cb = std::move(cb), out = std::move(out)]() mutable {
                 const ActiveCompletionGuard posted(id, route);
                 const ActiveRemoteRcCallbackGuard posted_remote(remote_rc_id);
-                run(core, cb, out);
+                run(core, silence, cb, out);
             });
             return;
         }
-        run(box->core, cb, out);
+        run(box->core, box->silence, cb, out);
     }
 
-    static void run(InstanceCore* core, CompletionCallback& cb, RawCallOutcome& out) noexcept {
+    static void run(InstanceCore* core, const Silence& silence, CompletionCallback& cb, RawCallOutcome& out) noexcept {
+        if (silenced(silence) && !cb.answers_waiter()) return;
         if (instance_failed(core)) {
             if (!cb.answers_waiter()) return;
             out = RawCallOutcome(unexpected(Failure(ErrorCode::Module, std::string(kFailedInstanceText))), false);
@@ -1183,6 +1191,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::uint64_t release_entry_id = 0;
     Executor* handoff_exec = nullptr;
     InstanceCore* core = nullptr;
+    Silence silence;
     std::size_t delivery_bound = kMaxSubscriptionDeliveries;
     std::atomic<logos_subscription_id_t> sub_id{0};
     std::atomic<bool> subscribed{false};     // `sub_id` is the subscription's, whatever its value (IF l.1395)
@@ -1201,6 +1210,15 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     bool closed = false;
     bool overflowed = false;
     std::optional<ErrorCode> runtime_end;
+    bool ending = false;  // its end was taken from the queue, to be told
+
+    // [ROUTE-LEASE R6; G1412] A lease's subscription goes on in another part, on a new handle. That one (`heir`) gets
+    // what this one had received and not delivered yet, once this one's running handler has returned, and delivers it
+    // first. Until then it is `held`: it takes events and delivers none.
+    std::deque<std::vector<std::uint8_t>> inherited;  // delivered before `events`, and not counted by the bound
+    bool held = false;
+    std::shared_ptr<SubShared> heir;
+    std::shared_ptr<SubShared> before;  // the part whose heir this one is, until it has passed on
 
     std::mutex worker_mu;
     std::condition_variable worker_cv;
@@ -1230,7 +1248,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
             std::lock_guard<std::mutex> lock(end_mu);
             cb = std::move(on_end);
         }
-        if (cb && !instance_failed(core)) {
+        if (cb && !instance_failed(core) && !silenced(silence)) {
             const ActiveRouteHandlerGuard rg(route_id);
             const ActiveSubHandlerGuard sg(this);
             const ActiveRemoteRcCallbackGuard rrc(remote_rc_id);
@@ -1241,6 +1259,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     }
 
     void push_event(std::vector<std::uint8_t> bytes) noexcept {
+        bool wake = false;
         {
             std::lock_guard<std::mutex> lock(q_mu);
             if (closed || overflowed || runtime_end.has_value()) {
@@ -1252,20 +1271,23 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
                 wipe(bytes);
                 overflowed = true;
             }
+            wake = !held;  // else `adopt` does it
         }
-        schedule();
+        if (wake) schedule();
     }
 
     // [G339] An event past the delivery bound, and [IMPL] one there is no memory for or that has no bytes (an event
     // map is never empty): none is lost in silence (as the binding's, IF l.1472). Stops accepting, lets the
     // already-queued events drain, then unsubscribes and fires `on_end(ErrorCode::Module)`.
     void overflow() noexcept {
+        bool wake = false;
         {
             std::lock_guard<std::mutex> lock(q_mu);
             if (closed || overflowed || runtime_end.has_value()) return;
             overflowed = true;
+            wake = !held;
         }
-        schedule();
+        if (wake) schedule();
     }
 
     // Each item queued, an end included, has one wake of the worker or one post to the module thread.
@@ -1278,11 +1300,24 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     }
 
     void signal_runtime_end(ErrorCode reason) noexcept {
+        bool wake = false;
         {
             std::lock_guard<std::mutex> lock(q_mu);
             if (!runtime_end.has_value()) runtime_end = reason;
+            wake = !held;
         }
-        schedule();
+        if (wake) schedule();
+    }
+
+    bool hand_over(const std::shared_ptr<SubShared>& next) noexcept;
+    void pass_on() noexcept;
+    void adopt(std::deque<std::vector<std::uint8_t>> rest, std::optional<ErrorCode> end, bool end_is_sdks) noexcept;
+
+    // Something of it is still to be delivered or passed on: a lease does not release its handle yet.
+    bool undelivered() noexcept {
+        std::lock_guard<std::mutex> lock(q_mu);
+        if (heir) return true;
+        return !closed && !ending && (!inherited.empty() || !events.empty() || overflowed || runtime_end.has_value());
     }
 
     Result<void> unsubscribe() noexcept;
@@ -1388,6 +1423,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
     Executor* handoff_exec = nullptr;
     Executor* resume_exec = nullptr;
     InstanceCore* core = nullptr;
+    Silence silence;
 
     // [SPEC INTERFACE l.1934-1935, G339] Held through each operation on the handle, its release and the
     // use of a response included, so the operations on one route are serialized; routes do not share it.
@@ -1523,7 +1559,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         if (cb) {
             self->run_end_callback([self, cb = std::move(cb), ec] {
-                if (instance_failed(self->core)) return;
+                if (instance_failed(self->core) || silenced(self->silence)) return;
                 const OnHandleGuard on(self->route_id);
                 const ActiveRouteHandlerGuard rg(self->route_id);
                 if (!catch_all([&] { cb(ec); })) {
@@ -1573,7 +1609,7 @@ struct RouteShared : std::enable_shared_from_this<RouteShared> {
         }
         if (cb) {
             self->run_end_callback([self, cb = std::move(cb), ended = static_cast<const void*>(sub.get()), sub_id, ec] {
-                if (instance_failed(self->core)) return;
+                if (instance_failed(self->core) || silenced(self->silence)) return;
                 const ActiveRouteHandlerGuard rg(self->route_id);
                 const ActiveSubHandlerGuard sg(ended);
                 const OnHandleGuard on(self->route_id);
@@ -1783,12 +1819,22 @@ inline Result<void> SubShared::unsubscribe() noexcept {
 // Confined: `callbacks->close()` is all of that.
 inline void SubShared::stop(bool second_waits) noexcept {
     const bool in_handler = is_in_sub_handler(this);
+    std::shared_ptr<SubShared> earlier;
     {
         std::lock_guard<std::mutex> lock(q_mu);
         closed = true;
-        for (auto& ev : events) wipe(ev);
-        events.clear();
+        if (!heir) {  // else they are the heir's
+            for (auto& ev : events) wipe(ev);
+            events.clear();
+            for (auto& ev : inherited) wipe(ev);
+            inherited.clear();
+            earlier = before;
+        }
     }
+    // The handler that still runs may be of the part before this one, whose heir this is.
+    const AtEnd stop_earlier([&]() noexcept {
+        if (earlier) earlier->stop(second_waits);
+    });
     if (callbacks) {
         callbacks->close();
         return;
@@ -1869,8 +1915,13 @@ inline void SubShared::delivery_loop() noexcept {
     const InOperation here;
     do {
         std::unique_lock<std::mutex> lock(q_mu);
-        q_cv.wait(lock, [this] { return !events.empty() || closed || overflowed || runtime_end.has_value(); });
+        q_cv.wait(lock, [this] {
+            // One that has an heir passes on only when it has what it inherits itself: the order stays.
+            if (held) return closed && !heir;
+            return !inherited.empty() || !events.empty() || closed || overflowed || runtime_end.has_value();
+        });
     } while (deliver_next());
+    pass_on();
     std::uint64_t join_id = 0;
     {
         std::lock_guard<std::mutex> lock(worker_mu);
@@ -1906,12 +1957,104 @@ inline void SubShared::end_by_sdk() noexcept {
 inline void SubShared::end_undecodable() noexcept {
     {
         std::lock_guard<std::mutex> lock(q_mu);
-        if (closed) return;  // given up already
+        if (closed && !heir) return;  // given up already
+        // Handed over meanwhile, while the handler ran: the heir tells it, and drops what waits.
+        if (heir) overflowed = true;
         closed = true;
         for (auto& ev : events) wipe(ev);
         events.clear();
+        for (auto& ev : inherited) wipe(ev);
+        inherited.clear();
+        if (heir) return;
     }
     end_by_sdk();
+}
+
+// [ROUTE-LEASE R6; G1412] `next`, made `held` on another handle, goes on with this subscription. The binding was asked
+// to end this one before. False when this one is over or tells its own end: then nothing goes on. It never waits: a
+// handler that runs passes the rest on when it has returned.
+inline bool SubShared::hand_over(const std::shared_ptr<SubShared>& next) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(next->q_mu);
+        next->before = shared_from_this();
+    }
+    bool mine = false;
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        if (!closed && !ending) {
+            closed = true;
+            heir = next;
+            mine = true;
+        }
+    }
+    if (!mine) {
+        std::lock_guard<std::mutex> lock(next->q_mu);
+        next->before.reset();
+        return false;
+    }
+    if (callbacks) {
+        callbacks->close();  // this is the module thread, so no handler runs but a frame of its own
+        pass_on();
+    } else {
+        q_cv.notify_all();
+    }
+    return true;
+}
+
+// The rest of a part that has an heir: the last step of its delivery.
+inline void SubShared::pass_on() noexcept {
+    std::shared_ptr<SubShared> to;
+    std::deque<std::vector<std::uint8_t>> rest;
+    std::optional<ErrorCode> end;
+    bool sdks = false;
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        if (!heir) return;
+        to = std::move(heir);
+        heir.reset();
+        rest = std::move(inherited);
+        inherited.clear();
+        if (!catch_all([&] {
+                for (auto& ev : events) rest.push_back(std::move(ev));
+            })) {
+            overflowed = true;  // no memory for one: as past the bound
+        }
+        events.clear();
+        sdks = overflowed;
+        end = overflowed ? std::optional<ErrorCode>(ErrorCode::Module) : runtime_end;
+    }
+    to->adopt(std::move(rest), end, sdks);
+}
+
+// Takes what the part before had left, and begins to deliver. An `end` was that part's own: it ends this one as well,
+// once the rest is delivered.
+inline void SubShared::adopt(std::deque<std::vector<std::uint8_t>> rest, std::optional<ErrorCode> end,
+                             bool end_is_sdks) noexcept {
+    std::shared_ptr<SubShared> done;
+    std::size_t items = 0;
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        done = std::move(before);
+        before.reset();
+        held = false;
+        if (closed && !heir) {
+            for (auto& ev : rest) wipe(ev);
+        } else {
+            inherited = std::move(rest);
+            if (end.has_value()) {
+                for (auto& ev : events) wipe(ev);
+                events.clear();
+                overflowed = end_is_sdks;
+                if (!end_is_sdks) runtime_end = end;
+            }
+            items = inherited.size() + events.size() + (overflowed || runtime_end.has_value() ? 1u : 0u);
+        }
+    }
+    if (!callbacks) {
+        q_cv.notify_all();
+        return;
+    }
+    for (std::size_t i = 0; i < items; ++i) schedule();
 }
 
 inline bool SubShared::deliver_next() noexcept {
@@ -1920,7 +2063,11 @@ inline bool SubShared::deliver_next() noexcept {
     bool is_overflow = false;
     {
         std::lock_guard<std::mutex> lock(q_mu);
-        if (!events.empty()) {
+        if (heir) return false;
+        if (!inherited.empty()) {
+            ev = std::move(inherited.front());
+            inherited.pop_front();
+        } else if (!events.empty()) {
             ev = std::move(events.front());
             events.pop_front();
         } else if (overflowed) {
@@ -1931,9 +2078,10 @@ inline bool SubShared::deliver_next() noexcept {
         } else {
             return false;
         }
+        ending = end_code.has_value();
     }
     if (!end_code.has_value()) {
-        if (instance_failed(core)) {
+        if (instance_failed(core) || silenced(silence)) {
             wipe(ev);
             return true;
         }
@@ -2249,6 +2397,7 @@ public:
         shared_ = std::move(o.shared_);
         ended_ = std::move(o.ended_);
         carried_ = std::move(o.carried_);
+        lease_ = std::move(o.lease_);
     }
     Subscription& operator=(Subscription&& o) noexcept {
         if (this != &o) {
@@ -2257,6 +2406,7 @@ public:
             shared_ = std::move(o.shared_);
             ended_ = std::move(o.ended_);
             carried_ = std::move(o.carried_);
+            lease_ = std::move(o.lease_);
         }
         return *this;
     }
@@ -2294,8 +2444,10 @@ public:
     Result<void> unsubscribe() noexcept {
         if (const auto c = held_carried()) {
             if (auto res = detail::carried_unsubscribe(*c); !res) return res;
+            std::shared_ptr<void> lease;  // goes after the lock: perhaps the last hold of it
             std::lock_guard<std::mutex> lock(mu_);
             carried_.reset();
+            lease = std::move(lease_);
             return {};
         }
         const auto s = held();
@@ -2325,9 +2477,10 @@ public:
 private:
     friend struct detail::LeaseShared;
 
-    static Subscription carried_by_lease(std::shared_ptr<detail::CarriedSub> c) noexcept {
+    static Subscription carried_by_lease(std::shared_ptr<detail::CarriedSub> c, std::shared_ptr<void> lease) noexcept {
         Subscription s;
         s.carried_ = std::move(c);
+        s.lease_ = std::move(lease);
         return s;
     }
 
@@ -2389,6 +2542,11 @@ private:
     }
 
     void end() noexcept {
+        std::shared_ptr<void> lease;  // goes last: perhaps the last hold of it
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            lease = std::move(lease_);
+        }
         if (const auto c = take_carried()) return detail::carried_end(*c);
         const auto s = take();
         if (!s) return wait_ended();
@@ -2396,10 +2554,11 @@ private:
         release_entry(*s);
     }
 
-    mutable std::mutex mu_;  // for the three below alone, so that two threads may call `unsubscribe`
+    mutable std::mutex mu_;  // for the four below alone, so that two threads may call `unsubscribe`
     std::shared_ptr<detail::SubShared> shared_;
     std::weak_ptr<detail::SubShared> ended_;      // the one that `unsubscribe` answered OK for
     std::shared_ptr<detail::CarriedSub> carried_;  // instead of `shared_`: one that a lease carries
+    std::shared_ptr<void> lease_;                 // with it, a hold of that lease (`detail::LeaseHold`)
 };
 
 // --- Route (copyable handle to one materialized route) -------------------------------------------
@@ -2412,7 +2571,8 @@ public:
     static Result<Route> from_raw(logos_route_handle_t handle, std::shared_ptr<ReleaseSet> release_set,
                                   Executor* handoff_exec, Executor* resume_exec = nullptr,
                                   detail::InstanceCore* core = nullptr, EndCallback on_end = {},
-                                  SubEndCallback on_sub_end = {}, std::uint64_t route_set_id = 0) {
+                                  SubEndCallback on_sub_end = {}, std::uint64_t route_set_id = 0,
+                                  detail::Silence silence = nullptr) {
         // [SPEC INTERFACE l.1960] Until the release set has the route, also when an allocation fails before.
         bool in_set = false;
         const detail::AtEnd release_handle([&]() noexcept {
@@ -2430,6 +2590,7 @@ public:
         shared->handoff_exec = handoff_exec;
         shared->resume_exec = resume_exec;
         shared->core = core;
+        shared->silence = std::move(silence);
         shared->callbacks = detail::ModuleCallbacks::for_core(core);
         shared->on_end = std::move(on_end);
         shared->on_sub_end = std::move(on_sub_end);
@@ -2469,6 +2630,15 @@ public:
     std::uint64_t route_id() const noexcept { return shared_ ? shared_->route_id : 0u; }
     // The prepared calls on this route that are not released yet.
     std::size_t open_calls() const noexcept { return shared_ ? shared_->open_calls->size() : 0u; }
+    // No prepared call is open on it, and none of its subscriptions has something left to deliver: its release cancels
+    // and drops nothing.
+    bool is_idle() const noexcept {
+        if (!shared_) return true;
+        if (open_calls() != 0) return false;
+        std::lock_guard<std::mutex> lock(shared_->subs_mu);
+        return std::none_of(shared_->kept_subs.begin(), shared_->kept_subs.end(),
+                            [](const std::shared_ptr<detail::SubShared>& s) { return s->undelivered(); });
+    }
     // The reason the route's end was reported with, once it was, with or without an end callback.
     std::optional<ErrorCode> end_reason() const noexcept {
         if (!shared_) return std::nullopt;
@@ -2582,6 +2752,7 @@ public:
         box->open = shared_->open_calls;
         box->on_done = std::move(on_done);
         box->core = shared_->core;
+        box->silence = shared_->silence;
         box->callbacks = detail::ModuleCallbacks::for_core(shared_->core);
         box->sensitive = sensitive_resp;
 
@@ -2678,6 +2849,12 @@ public:
     // Subscribes to raw CBOR events on this route with a custom delivery bound (default 1024, G339).
     Result<Subscription> subscribe_raw_bounded(std::string_view event_name, std::size_t delivery_bound,
                                                EventCallback on_event, EndCallback on_end = {}) const {
+        return subscribe_part(event_name, delivery_bound, std::move(on_event), std::move(on_end), /*held=*/false);
+    }
+
+    // `held`: it takes events, and delivers none before `SubShared::adopt` (ROUTE-LEASE R6).
+    Result<Subscription> subscribe_part(std::string_view event_name, std::size_t delivery_bound,
+                                        EventCallback on_event, EndCallback on_end, bool held) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "route is empty"));
         if (detail::is_in_route_handler(shared_->route_id)) {
             return unexpected(Failure(ErrorCode::NotReady, "cannot subscribe from inside route's own handler"));
@@ -2689,6 +2866,8 @@ public:
         sub->route_weak = shared_;
         sub->release_set = shared_->release_set;
         sub->core = shared_->core;
+        sub->silence = shared_->silence;
+        sub->held = held;
         sub->handoff_exec = shared_->effective_handoff_exec();
         sub->delivery_bound = delivery_bound;
         sub->on_event = std::move(on_event);
@@ -2761,9 +2940,18 @@ public:
     Result<Subscription> subscribe(std::string_view event_name, OnEvent&& on_event, EndCallback on_end = {},
                                    bool sensitive = false,
                                    std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
+        return subscribe_raw_bounded(event_name, delivery_bound,
+                                     typed_handler<Ev>(event_name, std::forward<OnEvent>(on_event), sensitive),
+                                     std::move(on_end));
+    }
+
+    // The handler of raw events that decodes each as an `Ev` for `on_event`. One that does not decode ends the
+    // subscription.
+    template <class Ev, class OnEvent>
+    static EventCallback typed_handler(std::string_view event_name, OnEvent&& on_event, bool sensitive) {
         using Fn = std::decay_t<OnEvent>;
         Fn fn(std::forward<OnEvent>(on_event));
-        EventCallback raw_cb([fn = std::move(fn), name = std::string(event_name),
+        return EventCallback([fn = std::move(fn), name = std::string(event_name),
                               sensitive](std::vector<std::uint8_t> bytes) mutable {
             Result<Ev> ev = unexpected(Failure(ErrorCode::Module));
             catch_all([&] { ev = decode_checked_event<Ev>(bytes, sensitive); });  // no memory for it is no exception of `fn`
@@ -2776,7 +2964,6 @@ public:
             fn(*ev);
             return detail::EventDecoded::yes;
         });
-        return subscribe_raw_bounded(event_name, delivery_bound, std::move(raw_cb), std::move(on_end));
     }
 
 private:
@@ -2957,11 +3144,11 @@ inline constexpr bool retry_is_safe(ErrorCode code) noexcept {
     return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
 }
 
-// [ROUTE-LEASE R2; G348] A renewal is due with less than max(validity / 10, this) left.
-inline constexpr std::int64_t kLeaseRenewFloorMs = 5000;
 // [ROUTE-LEASE R5; IMPL] Replaced handles that have not ended, kept for whoever still holds one; past so many, the
 // oldest without an open call is released.
 inline constexpr std::size_t kLeaseRetiredKept = 4;
+// [ROUTE-LEASE R11; IMPL] How long `connect_remote` waits for releases of remote bindings in the background.
+inline constexpr std::chrono::milliseconds kRemoteReleaseWait{5000};
 
 namespace detail {
 
@@ -3005,6 +3192,17 @@ private:
 // 1970-01-01T00:00:00Z [SPEC RUNTIME l.2940]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
 using WallClock = detail::SharedCallback<std::uint64_t()>;
 
+// [ROUTE-LEASE R3; G1401] Milliseconds of a clock that nobody sets, since any fixed moment. Empty: `system_monotonic_ms`,
+// or the wall clock when one is given, so that a test need give one clock only.
+using MonotonicClock = detail::SharedCallback<std::uint64_t()>;
+
+inline std::uint64_t system_monotonic_ms() noexcept {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    return ms > 0 ? static_cast<std::uint64_t>(ms) : 0u;
+}
+
 inline std::uint64_t system_wall_clock_ms() noexcept {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::system_clock::now().time_since_epoch())
@@ -3022,10 +3220,20 @@ struct LeaseReplacement {
 
 using LeaseReplacedCallback = detail::SharedCallback<void(const LeaseReplacement&)>;
 using LeaseRouteCallback = detail::SharedCallback<void(Result<Route>)>;
+using LeaseDoneCallback = detail::SharedCallback<void(Result<void>)>;
+// Called once, when something that ends in the background has ended.
+using DoneCallback = detail::SharedCallback<void()>;
 
+// Each may stay empty. The two clocks may be called on any thread; the two callbacks are the module's code, and run
+// where `RouteLease` says (R12).
 struct LeaseOptions {
-    WallClock clock;                    // R3; empty: the system's
-    LeaseReplacedCallback on_replaced;  // R6; empty: none
+    WallClock clock{};                    // R3; empty: the system's
+    LeaseReplacedCallback on_replaced{};  // R6
+    MonotonicClock monotonic{};           // R3; empty: follows `clock`, else the system's
+    // [ROUTE-LEASE R11; G1410] The lease ended with its remote Runtime Control binding, once: with `NOT_AUTHORISED` when
+    // the admission ended, with `NOT_READY` when the binding was released. Each later use answers the same code. Connect
+    // again and make a new lease. A closed lease calls it no more, and a lease over the Runtime's own binding never does.
+    EndCallback on_end{};
 };
 
 class RouteLease;
@@ -3033,7 +3241,9 @@ class RouteLease;
 namespace detail {
 struct LeaseShared;
 struct RemoteRcShared;
-inline void close_lease(LeaseShared& lease) noexcept;
+struct BackgroundCall;
+// `by_set`: the `RouteSet::State` whose close this is.
+inline void close_lease(LeaseShared& lease, const std::shared_ptr<void>& by_set) noexcept;
 inline bool remote_rc_is_live(const RemoteRcShared& r) noexcept;
 }  // namespace detail
 
@@ -3055,10 +3265,25 @@ public:
     inline RemoteRuntimeControl& operator=(RemoteRuntimeControl&& o) noexcept;
     inline ~RemoteRuntimeControl();
 
-    // Releases child handles, drains active operations, and invokes `vtable->release(&binding)` once.
-    // When invoked from inside a callback belonging to this remote binding (IFC-0506) or any thread
-    // that may be waited for, marks the binding closed immediately and defers release onto `handoff_exec`.
+    // Ends the leases over the binding, releases child handles, drains active operations, and invokes
+    // `vtable->release(&binding)` once.
+    //
+    // [ROUTE-LEASE R11; G1409] It waits for all of it: each lease's route is closed by its name, and its subscriptions'
+    // end callbacks and its own have run (`NOT_READY`) when this returns. Inside a callback belonging to this binding
+    // (IFC-0506), on a thread that may be waited for, a confined module's above all, or under a
+    // `NonBlockingThreadGuard`, it cannot: the binding takes no new operation at once, the rest is done in the
+    // background, and no handler or callback of the module begins any more for what was made over the binding, the ends
+    // included. It says so on standard error; use `release_async` there.
+    // Off a confined module's thread a handler that had begun on another thread may still run when this returns.
+    // Coroutines that wait for a call are resumed all the same.
+    //
+    // The destructor, and an assignment to a binding that is held, do the same work without any callback.
     inline void release() noexcept;
+
+    // [ROUTE-LEASE R11; G1409] The release in the background, with every end callback, on any thread. `on_released` is
+    // called when all of it is done, as a lease's callbacks are: on the module thread of a confined instance, else on
+    // the service thread. `connect_remote` waits a while for a release that is still in the background.
+    inline void release_async(DoneCallback on_released = {}) noexcept;
 
     // Tracked consumer interface bound to this remote Runtime Control binding. All operations acquire
     // `RemoteBindingUse` and return `NOT_READY` once `release()` has begun.
@@ -3070,6 +3295,8 @@ public:
     inline explicit operator bool() const noexcept;
 
 private:
+    inline void drop() noexcept;
+
     std::shared_ptr<detail::RemoteRcShared> shared_;
 };
 
@@ -3121,7 +3348,7 @@ public:
     // in strict phase order (calls -> subscriptions -> routes). A call whose completion this is, and the
     // route of one, are handed off (IF l.2043). Beside another close of it, it returns after that one too, and after
     // the callbacks that the other was made in, unless somebody may be waiting for this thread (`may_be_waited_for`).
-    // Its leases are closed with it (ROUTE-LEASE R4: never re-opened).
+    // Its leases are closed with it (ROUTE-LEASE R4: never re-opened), and their routes by name.
     void close() noexcept {
         const std::shared_ptr<State> state = state_;
         if (!state) return;
@@ -3129,7 +3356,7 @@ public:
         // Its leases first: a use that waits for a lease's background renewal wakes, since this close releases the
         // renewal's prepared call, whose completion then never comes.
         for (const auto& weak : state->take_leases()) {
-            if (const auto lease = weak.lock()) detail::close_lease(*lease);
+            if (const auto lease = weak.lock()) detail::close_lease(*lease, state);
         }
         do {
             {
@@ -3262,6 +3489,7 @@ public:
         sub->rc_hub_weak = hub;
         sub->release_set = state->release_set;
         sub->core = state->core;
+        sub->silence = state->silence;
         sub->handoff_exec = state->effective_handoff_exec();
         sub->delivery_bound = delivery_bound;
         sub->on_event = std::move(on_event);
@@ -3516,8 +3744,9 @@ public:
             if (mod_cbs) {
                 detail::ModuleCallbacks::post(mod_cbs, [core = state->core, cid = *shared_call_id,
                                                         rrc_id = state->remote_rc_id, guard,
+                                                        silence = state->silence,
                                                         user_fn = std::move(user_fn)]() mutable {
-                    if (detail::instance_failed(core)) return;
+                    if (detail::instance_failed(core) || detail::silenced(silence)) return;
                     const detail::ActiveCompletionGuard posted(cid, 0);
                     const detail::ActiveRemoteRcCallbackGuard posted_remote(rrc_id);
                     Result<OpenedRoutes> delivered = guard->take();
@@ -3527,7 +3756,7 @@ public:
                 });
                 return;
             }
-            if (detail::instance_failed(state->core)) return;
+            if (detail::instance_failed(state->core) || detail::silenced(state->silence)) return;
             Result<OpenedRoutes> delivered = guard->take();
             if (!catch_all([&] { (*user_fn)(std::move(delivered)); })) {
                 if (state->core != nullptr) state->core->mark_failed_and_report("async_completion", /*deferred=*/true);
@@ -3681,6 +3910,7 @@ public:
     Result<RouteLease> lease(const RouteRequest& request, LeaseOptions options = {}) const;
 
 private:
+    friend struct detail::BackgroundCall;
     friend struct detail::LeaseShared;
     friend struct detail::RemoteRcShared;
 
@@ -3694,6 +3924,7 @@ private:
         std::weak_ptr<detail::RemoteRcShared> remote_rc;
         std::uint64_t remote_rc_id = 0;
         bool is_remote = false;
+        detail::Silence silence;  // a remote binding's
         std::mutex mu;
         const std::shared_ptr<detail::OpenCalls> open_rc_calls = std::make_shared<detail::OpenCalls>();
         std::vector<std::weak_ptr<detail::SubShared>> rc_subs;
@@ -3706,7 +3937,12 @@ private:
         ~State() override {
             // [S1-C3] For `RouteSet::from_raw` or remote RC child sets, unregister the hub when `State` ends.
             if ((core == nullptr || is_remote) && raw_rc_sub_hub) raw_rc_sub_hub->close();
-            if (raw_handoff) raw_handoff->close();
+            if (!raw_handoff) return;
+            if (raw_handoff->runs_on_this_thread()) {  // the last user was a lease's task on it: another one joins it
+                catch_all([&] { std::thread([h = std::move(raw_handoff)] { h->close(); }).detach(); });
+                return;
+            }
+            raw_handoff->close();
         }
 
         void close_raw_rc_sub_hub() noexcept {
@@ -3743,6 +3979,12 @@ private:
         std::vector<std::weak_ptr<detail::LeaseShared>> take_leases() noexcept {
             std::lock_guard<std::mutex> lock(mu);
             return std::exchange(leases, {});
+        }
+        std::vector<std::weak_ptr<detail::LeaseShared>> known_leases() noexcept {
+            std::vector<std::weak_ptr<detail::LeaseShared>> out;
+            std::lock_guard<std::mutex> lock(mu);
+            catch_all([&] { out = leases; });
+            return out;
         }
 
         // A route that was released, which the set need not hold for its close any more.
@@ -3806,9 +4048,10 @@ private:
     };
 
     // The blocking and the prepared Runtime Control call on `state`, which they hold while they use it.
+    // `during_closing`: also over a remote binding whose release has begun, which waits for it.
     static Result<std::vector<std::uint8_t>> call_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
                                                             std::span<const std::uint8_t> params_cbor,
-                                                            bool sensitive_resp = false) {
+                                                            bool sensitive_resp = false, bool during_closing = false) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
@@ -3818,7 +4061,7 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
-        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote, during_closing);
         if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
         std::string m(method);
@@ -3848,6 +4091,8 @@ private:
                                     sensitive_resp, nullptr, nullptr, detail::ModuleCallbacks::for_core(state ? state->core : nullptr));
     }
 
+    // `outlives_close`: the route set's close does not cancel it, and it may begin when the release of a remote binding
+    // has. A lease's `close_route` does.
     static Result<PreparedCall> prepare_rc_worker_in(const std::shared_ptr<State> state, std::string_view method,
                                                      std::span<const std::uint8_t> params_cbor,
                                                      std::optional<std::uint64_t> timeout_ms,
@@ -3855,7 +4100,8 @@ private:
                                                      bool sensitive_resp,
                                                      std::weak_ptr<PreparedCallEntry>* out_entry,
                                                      std::uint64_t* out_call_id,
-                                                     std::shared_ptr<detail::ModuleCallbacks> mod_cbs) {
+                                                     std::shared_ptr<detail::ModuleCallbacks> mod_cbs,
+                                                     bool outlives_close = false) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
@@ -3864,7 +4110,7 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
-        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote, outlives_close);
         if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
 
@@ -3872,16 +4118,17 @@ private:
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
         box->remote_rc_id = state->remote_rc_id;
-        box->open = state->open_rc_calls;
+        if (!outlives_close) box->open = state->open_rc_calls;
         box->on_done = std::move(on_done);
         box->on_worker = std::move(on_worker);
         box->core = state->core;
+        box->silence = state->silence;
         box->callbacks = std::move(mod_cbs);
         box->sensitive = sensitive_resp;
 
         auto entry = std::make_shared<PreparedCallEntry>();
         entry->keepalive = box;
-        entry->within.route_set = state->id;
+        if (!outlives_close) entry->within.route_set = state->id;
         if (out_entry != nullptr) *out_entry = entry;
         if (out_call_id != nullptr) *out_call_id = call_id;
 
@@ -3898,7 +4145,7 @@ private:
         cbs.user_data = box.get();
 
         const std::string m(method);
-        state->open_rc_calls->add(call_id);
+        if (!outlives_close) state->open_rc_calls->add(call_id);
         Result<void> st;
         {
             PreparedCallEntry::Preparing preparing(*entry);
@@ -3979,7 +4226,7 @@ private:
         auto st = abi_check::read_status(r);
         if (!st) return unexpected(std::move(st).error());
         auto route = Route::from_raw(raw, state->release_set, state->effective_handoff_exec(), state->resume_exec,
-                                     state->core, std::move(on_end), std::move(on_sub_end), state->id);
+                                     state->core, std::move(on_end), std::move(on_sub_end), state->id, state->silence);
         if (!route) return unexpected(std::move(route).error());
         bool raced_close = false;
         {
@@ -4019,7 +4266,7 @@ private:
         auto st = abi_check::read_status(r);
         if (!st) return unexpected(std::move(st).error());
         auto route = Route::from_raw(raw, state->release_set, state->effective_handoff_exec(), state->resume_exec,
-                                     state->core, std::move(on_end), std::move(on_sub_end), state->id);
+                                     state->core, std::move(on_end), std::move(on_sub_end), state->id, state->silence);
         if (!route) return unexpected(std::move(route).error());
         {
             std::lock_guard<std::mutex> lock(state->mu);
@@ -4041,13 +4288,18 @@ private:
     static RouteSet make_remote_child(const logos_runtime_control_binding_t* rc,
                                       std::shared_ptr<ReleaseSet> release_set, Executor* handoff_exec,
                                       Executor* resume_exec, detail::InstanceCore* core,
-                                      std::weak_ptr<detail::RemoteRcShared> remote, std::uint64_t remote_id) {
+                                      std::weak_ptr<detail::RemoteRcShared> remote, std::uint64_t remote_id,
+                                      detail::Silence silence) {
         RouteSet rs(rc, std::move(release_set), handoff_exec, resume_exec, core);
         rs.state_->remote_rc = std::move(remote);
         rs.state_->remote_rc_id = remote_id;
         rs.state_->is_remote = true;
+        rs.state_->silence = std::move(silence);
         return rs;
     }
+
+    // [ROUTE-LEASE R11] Ends the leases over a remote binding that is released, before the set closes.
+    inline void end_leases() noexcept;
 
     void close_remote_rc_sub_hub() noexcept {
         if (state_) state_->close_raw_rc_sub_hub();
@@ -4068,6 +4320,7 @@ struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
     std::shared_ptr<ReleaseSet> release_set;
     std::uint64_t release_entry_id = 0;
     Executor* handoff_exec = nullptr;
+    Executor* resume_exec = nullptr;
     std::weak_ptr<LazyServiceThread> fallback_handoff;
     InstanceCore* core = nullptr;
 
@@ -4079,6 +4332,28 @@ struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
     bool closing = false;
     bool binding_released = false;
     bool release_invoked = false;
+    bool begun = false;  // the release, and whether it tells was decided
+    bool done = false;
+    std::vector<DoneCallback> on_released;
+    // Read by everything that was made over the binding (`Silence`).
+    const std::shared_ptr<std::atomic<bool>> silent = std::make_shared<std::atomic<bool>>(false);
+
+    // This thread may wait for the release: it is in no callback, of the binding or another (IFC-0506), nobody may be
+    // waiting for it, and blocking calls are not refused on it.
+    bool may_wait_here() const noexcept {
+        return !is_in_remote_rc_callback(id) && !may_be_waited_for() && !is_non_blocking_thread();
+    }
+
+    // The release begins: no new operation. The first one says whether the module is told (`loud`), and a later one,
+    // the owner's destructor or destroy's sweep, does not change that. True for the first.
+    bool begin(bool loud) noexcept {
+        std::lock_guard<std::mutex> lock(op_mu);
+        closing = true;
+        if (begun) return false;
+        begun = true;
+        if (!loud) silent->store(true, std::memory_order_release);
+        return true;
+    }
 
     bool enter_op(bool allow_during_closing) noexcept {
         std::lock_guard<std::mutex> lock(op_mu);
@@ -4093,18 +4368,15 @@ struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
         if (in_flight == 0) op_cv.notify_all();
     }
 
-    void mark_closing() noexcept {
-        std::lock_guard<std::mutex> lock(op_mu);
-        closing = true;
-    }
-
     bool is_live() const noexcept {
         std::lock_guard<std::mutex> lock(op_mu);
         return !closing && !binding_released && binding.vtable != nullptr && binding.state != nullptr;
     }
 
     void release_now() noexcept {
-        mark_closing();
+        (void)begin(/*loud=*/false);
+        // [ROUTE-LEASE R11] Each lease's route is closed by its name over the binding, and its consumer told, first.
+        child_routes.end_leases();
         // Close all child leases, prepared calls, RC subscriptions, and routes BEFORE closing the remote
         // RcSubHub and BEFORE invoking `vtable->release(&binding)` (IFC-0507).
         child_routes.close();
@@ -4125,6 +4397,66 @@ struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
             std::lock_guard<std::mutex> lock(op_mu);
             binding = logos_runtime_control_binding_t{nullptr, nullptr};
         }
+        std::vector<DoneCallback> tell;
+        {
+            std::lock_guard<std::mutex> lock(op_mu);
+            done = true;
+            tell.swap(on_released);
+        }
+        for (auto& cb : tell) call_released(std::move(cb));
+    }
+
+    void when_released(DoneCallback cb) noexcept {
+        {
+            std::lock_guard<std::mutex> lock(op_mu);
+            if (!done) {
+                catch_all([&] { on_released.push_back(cb); });
+                return;
+            }
+        }
+        call_released(std::move(cb));
+    }
+
+    // Not silenced: whoever asked for it waits for it, and it is about nothing that was made over the binding.
+    void call_released(DoneCallback cb) const noexcept {
+        catch_all([&] {
+            auto run = [core = core, cb = std::move(cb)] {
+                if (instance_failed(core) || (core != nullptr && core->module_gone.load(std::memory_order_acquire))) return;
+                if (!catch_all([&] { cb(); }) && core != nullptr) {
+                    core->mark_failed_and_report("remote_released", /*deferred=*/true);
+                }
+            };
+            Executor* const ex = core != nullptr ? core->resume_executor_ensure_started() : resume_exec;
+            if (ex != nullptr) {
+                (void)ex->post(Closure(std::move(run)));
+            } else if (core == nullptr) {
+                run();
+            }
+        });
+    }
+
+    // The rest of the release on the service thread. A teardown refuses the post: destroy's sweep does it then.
+    void release_later() noexcept {
+        catch_all([&] {
+            // `connect_remote` waits for it. It ends with the task, also when that never runs.
+            struct Finishing {
+                std::shared_ptr<ReleaseSet> set;
+                explicit Finishing(std::shared_ptr<ReleaseSet> s) noexcept : set(std::move(s)) {
+                    set->remote_release_began();
+                }
+                Finishing(const Finishing&) = delete;
+                Finishing& operator=(const Finishing&) = delete;
+                ~Finishing() { set->remote_release_over(); }
+            };
+            Closure task([going = std::make_shared<Finishing>(release_set), eid = release_entry_id] {
+                going->set->release_one(eid);
+            });
+            if (handoff_exec != nullptr) {
+                (void)handoff_exec->post(std::move(task));
+            } else if (const auto own = fallback_handoff.lock()) {
+                (void)own->post(std::move(task));
+            }
+        });
     }
 };
 
@@ -4147,28 +4479,49 @@ inline bool remote_rc_is_live(const RemoteRcShared& r) noexcept { return r.is_li
 
 inline RemoteRuntimeControl& RemoteRuntimeControl::operator=(RemoteRuntimeControl&& o) noexcept {
     if (this != &o) {
-        release();
+        drop();
         shared_ = std::move(o.shared_);
     }
     return *this;
 }
 
-inline RemoteRuntimeControl::~RemoteRuntimeControl() { release(); }
+inline RemoteRuntimeControl::~RemoteRuntimeControl() { drop(); }
 
 inline void RemoteRuntimeControl::release() noexcept {
     if (!shared_) return;
-    shared_->mark_closing();
-    const std::uint64_t eid = shared_->release_entry_id;
-    if (!shared_->release_set || eid == 0) return;
-    if (detail::is_in_remote_rc_callback(shared_->id) || detail::may_be_waited_for()) {
-        if (Executor* ex = shared_->handoff_exec) {
-            (void)ex->post(Closure([s = shared_->release_set, eid] { s->release_one(eid); }));
-        } else if (const auto fb = shared_->fallback_handoff.lock()) {
-            (void)fb->post(Closure([s = shared_->release_set, eid] { s->release_one(eid); }));
-        }
+    if (shared_->may_wait_here()) {
+        (void)shared_->begin(/*loud=*/true);
+        if (shared_->release_entry_id != 0) shared_->release_set->release_and_wait(shared_->release_entry_id);
         return;
     }
-    shared_->release_set->release_and_wait(eid);
+    if (shared_->begin(/*loud=*/false)) {
+        const bool confined = shared_->core != nullptr && shared_->core->confined;
+        std::fprintf(stderr,
+                     "logos-sdk-cpp: a remote Runtime Control binding was released on a thread that cannot wait, so its "
+                     "leases and subscriptions end without their end callbacks%s; use release_async there\n",
+                     confined ? "" : ", and a handler may still run on another thread");
+    }
+    shared_->release_later();
+}
+
+inline void RemoteRuntimeControl::release_async(DoneCallback on_released) noexcept {
+    if (!shared_) {
+        if (on_released) catch_all([&] { on_released(); });
+        return;
+    }
+    (void)shared_->begin(/*loud=*/true);
+    if (on_released) shared_->when_released(std::move(on_released));
+    shared_->release_later();
+}
+
+inline void RemoteRuntimeControl::drop() noexcept {
+    if (!shared_) return;
+    (void)shared_->begin(/*loud=*/false);
+    if (!shared_->may_wait_here()) {
+        shared_->release_later();
+    } else if (shared_->release_entry_id != 0) {
+        shared_->release_set->release_and_wait(shared_->release_entry_id);
+    }
 }
 
 inline const RouteSet& RemoteRuntimeControl::route_set() const noexcept {
@@ -4196,6 +4549,8 @@ inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
     if (endpoint_cbor.empty()) {
         return unexpected(Failure(ErrorCode::InvalidParams, "connect_remote: empty endpoint_cbor"));
     }
+    // [ROUTE-LEASE R11, IMPL] Else it would get the admission that a release in the background is about to give up.
+    state->release_set->wait_remote_releases(kRemoteReleaseWait);
     const detail::InstanceCore::BindingUse use(state->core);
     if (!use) return unexpected(use.refusal());
     const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote);
@@ -4231,9 +4586,10 @@ inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
     if (remote->handoff_exec == nullptr) {
         remote->fallback_handoff = state->ensure_raw_handoff();
     }
+    remote->resume_exec = state->resume_exec;
     remote->core = state->core;
     remote->child_routes = make_remote_child(&remote->binding, state->release_set, state->handoff_exec,
-                                             state->resume_exec, state->core, remote, remote->id);
+                                             state->resume_exec, state->core, remote, remote->id, remote->silent);
     remote->release_entry_id = state->release_set->alloc_id();
     state->release_set->insert_with_id(remote->release_entry_id, std::make_shared<detail::RemoteRcReleaseEntry>(remote),
                                        kReleasePhaseRemoteRc);
@@ -4251,12 +4607,13 @@ inline thread_local const void* g_in_lease_hook = nullptr;
 // [ROUTE-LEASE R6] A subscription made through a lease: its part on the newest handle that took it, and how to make one
 // on another handle. `LeaseShared::carry_one` moves it; the consumer's `Subscription` holds it.
 struct CarriedSub {
-    std::function<Result<Subscription>(const Route&, EndCallback)> make;
+    // The part on a handle; `held`: it delivers nothing before it has what the part before it had left.
+    std::function<Result<Subscription>(const Route&, EndCallback, bool held)> make;
     mutable std::mutex mu;
     Subscription current;  // the part on the handle `on`
     std::uint64_t on = 0;  // that handle's SDK identifier
-    bool over = false;     // ended by the consumer, by the SDK or by a refusal, or its lease closed: carried no more
-    EndCallback on_end;    // the consumer's, for the subscription's own end only
+    bool over = false;     // it has ended, whoever ended it: carried no more, and its end is told by who set this
+    EndCallback on_end;    // the consumer's, for the subscription's own end and the lease's
 };
 
 inline logos_subscription_id_t carried_id(const CarriedSub& c) noexcept {
@@ -4287,7 +4644,8 @@ inline Result<void> carried_unsubscribe(CarriedSub& c) noexcept {
     return res;
 }
 
-// The consumer's `Subscription` went: its part ends, outside the lock, and nothing carries it.
+// The consumer's `Subscription` went, or its lease was closed: its part ends, outside the lock, nothing carries it, and
+// nobody is told.
 inline void carried_end(CarriedSub& c) noexcept {
     Subscription part;
     std::lock_guard<std::mutex> lock(c.mu);
@@ -4296,63 +4654,254 @@ inline void carried_end(CarriedSub& c) noexcept {
     // `part` ends after the lock is released: declared before it.
 }
 
+// A prepared Runtime Control call that nobody holds. It is released once it has answered, by `release`, or by the sweep
+// of the instance's destroy; `on_answer` goes with it in each case.
+struct BackgroundCall {
+    std::mutex mu;
+    bool over = false;
+    std::optional<PreparedCall> call;
+
+    // Cancels a call that has not answered, and waits for an answer that is being given (inside it: later).
+    void release() noexcept {
+        std::optional<PreparedCall> gone;
+        std::lock_guard<std::mutex> lock(mu);
+        over = true;
+        gone = std::move(call);
+        call.reset();
+        // `gone` is released after the lock: declared before it.
+    }
+    bool is_over() noexcept {
+        std::lock_guard<std::mutex> lock(mu);
+        return over;
+    }
+
+    template <class F>
+    static Result<std::shared_ptr<BackgroundCall>> start(const std::shared_ptr<RouteSet::State>& set,
+                                                         std::string_view method,
+                                                         const std::vector<std::uint8_t>& params, F on_answer,
+                                                         bool outlives_close);
+};
+
+// [ROUTE-LEASE R8; G1404] A thread of a lease's own, for one `materialize_route`: that has no asynchronous form, and for
+// a transported route it dials before it returns [SPEC RUNTIME l.741]. The instance's release set joins it, so that it
+// is over before `_MODULE_destroy` returns, whether or not anybody closed the lease.
+struct HelperThreadEntry final : ReleaseEntry {
+    std::mutex mu;
+    std::thread thread;
+    bool released = false;
+
+    template <class F>
+    bool start(F&& f) noexcept {
+        std::lock_guard<std::mutex> lock(mu);
+        if (released) return false;  // destroy's sweep came first
+        return catch_all([&] { thread = std::thread(std::forward<F>(f)); });
+    }
+    ~HelperThreadEntry() override { release_now(); }
+    void release_now() noexcept override {
+        std::thread t;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            released = true;
+            t = std::move(thread);
+        }
+        if (!t.joinable()) return;
+        if (t.get_id() == std::this_thread::get_id()) {
+            t.detach();  // the set itself went with this thread: no instance is left to join it
+        } else {
+            t.join();
+        }
+    }
+};
+
+// What the answer to a renewal or to an open asks of the lease (ROUTE-LEASE R2, R4).
+struct LeasePlan {
+    enum class Do : std::uint8_t {
+        Keep,  // the handle stays, or there is none to give
+        Make,  // a new handle on `route_id`
+        Open,  // the route is over: a new one
+    };
+    Do what = Do::Keep;
+    bool renewed = false;                // the Runtime said yes
+    bool reopened = false;               // `route_id` is a new route
+    bool moves = false;                  // the lease's end moves to `end`
+    std::optional<LeaseLimit> end;       // none: no known end
+    std::optional<std::uint64_t> revision;  // the session's last `continued`
+    bool after_descriptor = false;       // the handle, once made, comes from a `not-continued` with a descriptor
+    std::optional<Failure> failure;      // it counts as failed, with this
+    std::string route_id;
+};
+
+// What a renewal's answer is read against: the lease's handle when the answer came.
+struct RenewalContext {
+    bool gone = false;              // its end was reported, it refused the call, or there is none
+    bool after_descriptor = false;  // it was made after a `not-continued` with a descriptor
+    std::optional<std::uint64_t> revision;
+    LeaseTime start;  // when the renewal was asked for
+    LeaseTime now;
+};
+
+// [ROUTE-LEASE R2; G1400] The meaning of a `renew_route` that succeeded. Pure.
+inline LeasePlan read_renewal(const RouteRecordSummary& rec, const RenewalContext& at) {
+    LeasePlan plan;
+    plan.route_id = rec.route_id;
+    plan.revision = at.revision;
+    plan.after_descriptor = at.after_descriptor;
+    // [G1400] `NOT_READY`: the lease has no handle to give, and sent nothing, so the consumer may try again (R7).
+    const auto failed = [&plan](std::string_view why) {
+        plan.failure = Failure(ErrorCode::NotReady, std::string(why));
+        return plan;
+    };
+    if (rec.state != RouteState::Ready) return failed("renew_route answered a route that is not ready");
+    plan.renewed = true;
+    if (rec.expires_at.has_value()) plan.end = LeaseLimit::at_wall(*rec.expires_at, at.now);
+    if (!rec.session.has_value()) {
+        // [SPEC RUNTIME l.3588, l.3622] The same Runtime: applied to the live handles, "without replacing either".
+        plan.what = at.gone ? LeasePlan::Do::Make : LeasePlan::Do::Keep;
+        plan.moves = true;
+        plan.revision.reset();
+        plan.after_descriptor = false;
+        return plan;
+    }
+    const RenewalSession& session = *rec.session;
+    switch (session.outcome) {
+        case RenewalSessionOutcome::Continued: {
+            // [SPEC RUNTIME l.3614-3616, l.3640-3643]
+            if (at.revision.has_value() && session.revision <= *at.revision) {
+                return failed("a renewed session's revision is not newer");
+            }
+            LeaseLimit end = LeaseLimit::earliest(LeaseLimit::at_wall(session.expires_at, at.now),
+                                                  LeaseLimit::after(at.start, session.valid_for_ms));
+            if (plan.end.has_value()) end = LeaseLimit::earliest(end, *plan.end);
+            if (end.left(at.now) <= 0) return failed("a renewed session is over already");
+            plan.what = at.gone ? LeasePlan::Do::Make : LeasePlan::Do::Keep;
+            plan.moves = true;
+            plan.end = end;
+            plan.revision = session.revision;
+            plan.after_descriptor = false;
+            return plan;
+        }
+        case RenewalSessionOutcome::NotContinued:
+            if (!rec.has_invocation) return failed("the remote session was not continued");
+            // [SPEC RUNTIME l.3602-3604] The Runtime answers this as long as an earlier exchange is pending: one new
+            // handle after the first such answer, not one after each.
+            if (!at.gone && at.after_descriptor) return failed("the remote session was not continued again");
+            plan.what = LeasePlan::Do::Make;
+            plan.moves = at.gone;  // beside a live handle the new one may be on the old session [SPEC RUNTIME l.743]
+            plan.revision.reset();
+            plan.after_descriptor = true;
+            return plan;
+        case RenewalSessionOutcome::Unconfirmed: break;
+    }
+    return failed("the remote session's continuation is unconfirmed");
+}
+
 struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     using State = RouteSet::State;
 
-    // A new handle and what the Runtime said of its route.
-    struct Made {
-        Route route;
-        std::string route_id;
-        std::optional<std::uint64_t> expires_at;
-        bool reopened = false;
-        std::optional<std::uint64_t> session_revision;  // set on `continued` (RUNTIME §9.3.16)
-        bool reset_session_revision = false;            // true on open/re-open or `not-continued` with fresh invocation
-    };
-
-    // What one replacement asks the Runtime: a renewal of `route_id`, or an open. `handle_ended`: the current handle's
-    // end was reported when it was asked.
-    struct Ask {
-        bool reopen = false;
-        bool handle_ended = false;
+    // One replacement, from when `renewing` is set until `settle` clears it. Whoever carries it out holds it: the use
+    // that blocks on it, the Runtime Control call's completion, or the helper thread. Should it go before (a throw, a
+    // call that was cancelled, an instance that failed), its end abandons it, so nothing waits for it for ever.
+    struct Job {
+        std::shared_ptr<LeaseShared> lease;
+        std::shared_ptr<State> set;
+        std::uint64_t serial = 0;
+        bool reopen = false;     // an open; else a renewal. Written under the lease's lock
+        bool gone = false;       // no handle, its end was reported, or it refused the call of the use that asked
+        bool on_demand = false;  // `renew_now`, with a live handle
         std::string route_id;
         std::string key;
-        std::optional<std::uint64_t> session_revision;
+        LeaseTime start;
+        std::shared_ptr<BackgroundCall> call;  // under the lease's lock
+        bool armed = false;
+
+        Job() = default;
+        Job(const Job&) = delete;
+        Job& operator=(const Job&) = delete;
+        ~Job() {
+            if (armed) lease->abandon();
+        }
     };
 
-    static constexpr std::uint64_t saturating_add(std::uint64_t a, std::uint64_t b) noexcept {
-        return a > (std::numeric_limits<std::uint64_t>::max)() - b
-                   ? (std::numeric_limits<std::uint64_t>::max)()
-                   : a + b;
-    }
+    // What the last replacement came to, for the uses that waited for it.
+    struct Outcome {
+        std::optional<Failure> failure;
+        bool renewed = false;
+    };
+
+    // What a use needs. `refused`: the SDK identifier of a handle that refused its call.
+    struct Need {
+        std::optional<std::uint64_t> deadline;
+        std::uint64_t refused = 0;
+        bool on_demand = false;
+    };
+
+    // [ROUTE-LEASE R8] A use that is called back: with a handle, or with what a renewal on demand answered.
+    struct Waiter {
+        Need need;
+        LeaseRouteCallback on_route;
+        LeaseDoneCallback on_done;
+    };
+    using Answers = std::vector<std::pair<Waiter, Result<Route>>>;
+
+    // [ROUTE-LEASE R12] What the lease has to tell its consumer, in order, once its own work is done.
+    struct Task {
+        std::optional<LeaseReplacement> replaced;
+        bool hook = true;                                // else only the carried subscriptions
+        std::optional<ErrorCode> over;                   // the lease's end
+        std::vector<std::shared_ptr<CarriedSub>> ended;  // with it, before the lease's own
+    };
 
     // Set when the lease is made, then only read.
     std::weak_ptr<State> set;
     std::uint64_t set_closes = 0;  // `State::closes` when the lease was made
+    std::uint64_t remote_rc_id = 0;
     InstanceCore* core = nullptr;
+    Silence silence;
     RouteRequest request;  // cardinality single
     WallClock clock;
-    LeaseReplacedCallback on_replaced;
+    MonotonicClock monotonic;
 
     std::mutex mu;
     std::condition_variable cv;
     bool closed = false;
-    bool renewing = false;  // one renewal or open at a time [G348]
+    std::optional<ErrorCode> over;     // R11: ended with its remote binding, and what every use answers from then on
+    LeaseReplacedCallback on_replaced;  // these two until the close or the end takes them
+    EndCallback on_end;
+
+    std::string route_id;
+    bool opened = false;                      // `route_id` is a route
+    bool route_over = false;                  // a renewal was refused, and its handle was gone (R4)
+    std::optional<ErrorCode> route_refusal;   // that refusal
+    bool route_closed = false;                // closed by name, by this lease
     bool first_key_used = false;
     Route current;
-    std::string route_id;
-    std::optional<std::uint64_t> expires_at;
-    std::optional<std::uint64_t> session_revision;  // RUNTIME §9.3.16: last verified `continued` revision on this session
-    std::int64_t validity = 0;            // R1: `expires_at` minus the clock when the lease learned it
-    bool route_ended = false;             // a renewal said the route ended (R4, `route_gone`)
-    std::optional<Failure> last_failure;  // of the last renewal or open
-    std::deque<Route> retired;            // R5
-    std::deque<LeaseReplacement> hooks;   // R6, in the order of the replacements
-    bool hooks_running = false;
-    std::vector<std::pair<std::optional<std::uint64_t>, LeaseRouteCallback>> waiters;  // R8
-    std::optional<PreparedCall> pending;  // R8: the renewal's or the open's Runtime Control call
-    std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
+    bool stale = false;             // `current` is of the route before: the new one's handle could not be made
+    bool after_descriptor = false;  // R2: `current` was made after a `not-continued` with a descriptor
+    std::optional<std::uint64_t> session_revision;  // of the last `continued` [SPEC RUNTIME l.3642-3643]
+    LeaseTerm term;
 
-    std::uint64_t now() const { return clock ? clock() : system_wall_clock_ms(); }
+    bool renewing = false;  // one renewal or open at a time [G348]
+    std::weak_ptr<Job> running;
+    std::uint64_t started = 0;
+    std::uint64_t settled = 0;
+    Outcome last;
+    std::vector<Waiter> waiters;
+
+    std::deque<Route> retired;  // R5
+    std::deque<Task> tasks;
+    bool tasks_running = false;
+    bool tasks_posted = false;
+    std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
+    std::size_t closing_calls = 0;                   // `close_route` calls in the background
+    std::vector<DoneCallback> closers;               // `close_async`'s, until the last of its work is done
+
+    // [ROUTE-LEASE R3; G1401] A lease that is given a wall clock and no monotonic one uses that for both.
+    LeaseTime now() const {
+        LeaseTime t;
+        t.wall = clock ? clock() : system_wall_clock_ms();
+        t.mono = monotonic ? monotonic() : (clock ? t.wall : system_monotonic_ms());
+        return t;
+    }
 
     // The route set, unless it was dropped or closed since the lease was made.
     std::shared_ptr<State> live_set() const noexcept {
@@ -4362,175 +4911,596 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
     bool closed_locked() const noexcept { return closed || !live_set(); }
     static Failure closed_failure() { return Failure(ErrorCode::NotReady, "the lease is closed"); }
+    static Failure over_failure(ErrorCode code) {
+        return Failure(code, "the lease ended with its remote Runtime Control binding");
+    }
+    static Failure short_failure() {
+        return Failure(ErrorCode::NotReady, "no handle of the lease has the deadline left");
+    }
 
-    std::int64_t left_locked(std::uint64_t t) const noexcept {
-        return static_cast<std::int64_t>(*expires_at) - static_cast<std::int64_t>(t);
+    // No callback of the module begins on a failed instance, after its own `destroy()`, or once a remote binding's
+    // release has silenced it.
+    bool may_call() const noexcept {
+        return !instance_failed(core) && !silenced(silence) &&
+               (core == nullptr || !core->module_gone.load(std::memory_order_acquire));
     }
-    // [ROUTE-LEASE R2; G348] Less than max(validity / 10, 5 s) left, or less than the deadline. Never without an
-    // `expires_at` [SPEC RUNTIME l.2893]; always with a validity of zero or less.
-    bool due_locked(std::uint64_t t, std::optional<std::uint64_t> deadline) const noexcept {
-        if (!expires_at.has_value()) return false;
-        if (validity <= 0) return true;
-        const std::int64_t left = left_locked(t);
-        if (left < std::max<std::int64_t>(validity / 10, kLeaseRenewFloorMs)) return true;
-        return deadline.has_value() && left < static_cast<std::int64_t>(*deadline);
+    template <class F>
+    void call_back(const char* what, F&& f) const noexcept {
+        if (!may_call()) return;
+        const ActiveRemoteRcCallbackGuard rrc(remote_rc_id);
+        if (!catch_all(std::forward<F>(f)) && core != nullptr) core->mark_failed_and_report(what, /*deferred=*/true);
     }
-    // [ROUTE-LEASE R8] The current handle has the deadline left (none: any time).
-    bool fits_locked(std::uint64_t t, std::optional<std::uint64_t> deadline) const noexcept {
-        if (!expires_at.has_value()) return true;
-        const std::int64_t left = left_locked(t);
-        return left > 0 && (!deadline.has_value() || left >= static_cast<std::int64_t>(*deadline));
-    }
-    // A call may still use the current handle: its end was not reported, its route is not known to have ended, and it is
-    // not `refused`.
-    bool usable_locked(std::uint64_t refused) const noexcept {
-        return current && !route_ended && current.route_id() != refused && !current.end_reason().has_value();
-    }
-    // [ROUTE-LEASE R4] The next replacement opens a new route: there is none, or a renewal said it ended. A handle's
-    // end alone does not: the next replacement renews first (`route_gone`).
-    bool reopen_locked() const noexcept { return !current || route_ended; }
 
-    // [ROUTE-LEASE R4] A refused renewal says the route ended: `NOT_AUTHORISED` [SPEC RUNTIME l.3094, l.3342-3344], or
-    // `NOT_READY` once the handle's end was reported (a closed or failed route is not renewed either, l.3094, and its
-    // refusal is classified by cause, l.3343, l.1261-1262). A handle's end alone does not say it: `observe_end` reports
-    // the loss of the handle's invocation path [SPEC INTERFACE l.1443], `TRANSPORT_ERROR` when no cause is known
-    // (l.1456), and connection loss alone need not make the route terminal [SPEC RUNTIME l.3335]. A renewal then makes
-    // a replacement session for the same route (l.3338).
-    static bool route_gone(ErrorCode refusal, bool handle_ended) noexcept {
-        return refusal == ErrorCode::NotAuthorised || (handle_ended && refusal == ErrorCode::NotReady);
+    // Runs `fn` later: on the module thread of a confined instance, else on the instance's service thread (a raw route
+    // set's resume executor). False when it never will.
+    template <class F>
+    bool post(F&& fn) noexcept {
+        bool ok = false;
+        catch_all([&] {
+            Closure c(std::forward<F>(fn));
+            if (core != nullptr) {
+                if (Executor* ex = core->resume_executor_ensure_started()) ok = ex->post(std::move(c));
+                return;
+            }
+            const std::shared_ptr<State> s = set.lock();
+            if (!s) return;
+            if (Executor* ex = s->effective_resume_exec()) {
+                ok = ex->post(std::move(c));
+            } else if (const auto own = s->ensure_raw_handoff()) {
+                ok = own->post(std::move(c));
+            }
+        });
+        return ok;
     }
+
+    // --- What the lease holds -----------------------------------------------------------------------
+
+    // A call may use the current handle: it is the route's, its end was not reported, and it is not `refused`.
+    bool has_handle_locked(std::uint64_t refused) const noexcept {
+        return current && !stale && !route_over && current.route_id() != refused && !current.end_reason().has_value();
+    }
+    // As far as the lease knows it lives, too.
+    bool lives_locked(std::uint64_t refused, const LeaseTime& t) const noexcept {
+        return has_handle_locked(refused) && term.left(t) > 0;
+    }
+
+    // What every use of the lease answers once it is over or closed; none while it is neither. It finds the end that an
+    // admission's deadline makes (R11).
+    std::optional<Failure> refusal_locked(const LeaseTime& t) {
+        if (!over.has_value() && !closed_locked() && term.over(t)) end_locked(ErrorCode::NotAuthorised);
+        if (over.has_value()) return over_failure(*over);
+        const std::shared_ptr<State> s = closed ? nullptr : live_set();
+        if (!s) return closed_failure();
+        if (s->is_remote) {  // its release has begun, and will come to this lease
+            const auto remote = s->remote_rc.lock();
+            if (!remote || !remote->is_live()) return over_failure(ErrorCode::NotReady);
+        }
+        return std::nullopt;
+    }
+
+    // [ROUTE-LEASE R11; G1403] The lease is over: its consumer is told, and nothing is asked of the Runtime again.
+    void end_locked(ErrorCode code) {
+        over = code;
+        tell_end_locked(code);
+        if (current) retired.push_back(std::exchange(current, Route{}));
+    }
+    void tell_end_locked(ErrorCode code) {
+        Task end;
+        end.over = code;
+        for (const auto& w : carried) {
+            if (auto c = w.lock()) end.ended.push_back(std::move(c));
+        }
+        carried.clear();
+        tasks.push_back(std::move(end));
+    }
+
+    // --- One replacement ----------------------------------------------------------------------------
 
     // [ROUTE-LEASE R4; G339] The first open has the request's key (a fresh one when it has none), every later open and
-    // every renewal a fresh one [SPEC RUNTIME l.3072-3082].
-    Ask ask_locked() {
-        Ask a;
-        a.reopen = reopen_locked();
-        a.handle_ended = current && current.end_reason().has_value();
-        a.route_id = route_id;
-        a.session_revision = a.reopen ? std::nullopt : session_revision;
-        if (a.reopen && !first_key_used && !request.request_key.empty()) {
-            a.key = request.request_key;
-        } else {
-            a.key = RouteSet::fresh_request_key();
-        }
-        if (a.reopen) first_key_used = true;
-        return a;
+    // every renewal a fresh one [SPEC RUNTIME l.3310-3320].
+    void aim_locked(Job& job, bool reopen) {
+        job.reopen = reopen;
+        job.key = reopen && !first_key_used && !request.request_key.empty() ? request.request_key
+                                                                           : RouteSet::fresh_request_key();
+        if (reopen) first_key_used = true;
     }
 
-    std::vector<std::uint8_t> establish_bytes(const std::string& key) const {
+    std::shared_ptr<Job> begin_locked(const Need& need, const LeaseTime& t) {
+        auto job = std::make_shared<Job>();
+        job->lease = shared_from_this();
+        job->set = live_set();
+        job->gone = !has_handle_locked(need.refused);
+        job->on_demand = need.on_demand && lives_locked(need.refused, t);
+        job->route_id = route_id;
+        job->start = t;
+        aim_locked(*job, !opened || route_over);
+        running = job;
+        job->serial = ++started;
+        renewing = true;
+        job->armed = true;
+        return job;
+    }
+
+    std::vector<std::uint8_t> request_bytes(const Job& job) const {
+        if (!job.reopen) return encode_renew_route_request(job.route_id, job.key);
         RouteRequest req = request;
         req.cardinality = RouteCardinality::Single;
-        req.request_key = key;
+        req.request_key = job.key;
         return encode_establish_route_request(req);
     }
-
-    Result<Made> made_from_open(const std::shared_ptr<State>& s, Result<EstablishedRoutes> opened) const {
-        if (!opened) return unexpected(std::move(opened).error());
-        if (opened->records.size() != 1) {
-            return unexpected(module_error("establish_route answered " + std::to_string(opened->records.size()) +
-                                           " routes to a single one"));
-        }
-        RouteRecordSummary& rec = opened->records.front();
-        auto route = RouteSet::materialize_in(s, rec.route_id, request.contract_root, request.schema_cbor, {}, {});
-        if (!route) return unexpected(std::move(route).error());
-        return Made{std::move(*route), std::move(rec.route_id), rec.expires_at, true, std::nullopt, true};
+    static std::string_view method_of(const Job& job) noexcept {
+        return job.reopen ? "establish_route" : "renew_route";
     }
 
-    Result<Made> made_from_renewal(const std::shared_ptr<State>& s, const std::string& rid,
-                                   std::uint64_t attempt_start_ms,
-                                   std::optional<std::uint64_t> current_session_revision,
-                                   Result<RouteRecordSummary> rec) const {
-        if (!rec) return unexpected(std::move(rec).error());
-        if (rec->state != RouteState::Ready) {
-            return unexpected(Failure(ErrorCode::NotReady, "renew_route answered a route that is not ready"));
-        }
-        std::optional<std::uint64_t> effective_exp = rec->expires_at;
-        std::optional<std::uint64_t> new_session_revision;
-        bool reset_session_revision = false;
-        if (rec->session.has_value()) {
-            const RenewalSession& sess = *rec->session;
-            switch (sess.outcome) {
-                case RenewalSessionOutcome::Continued: {
-                    // [SPEC RUNTIME §9.3.16 l.3614-3616, l.3640-3643]
-                    if (sess.valid_for_ms == 0u) {
-                        return unexpected(Failure(ErrorCode::Transport, "renewal session has zero validity"));
-                    }
-                    if (current_session_revision.has_value() && sess.revision <= *current_session_revision) {
-                        return unexpected(Failure(ErrorCode::Transport, "stale renewal session revision"));
-                    }
-                    std::uint64_t bound = std::min(sess.expires_at, saturating_add(attempt_start_ms, sess.valid_for_ms));
-                    if (effective_exp.has_value()) bound = std::min(bound, *effective_exp);
-                    if (bound <= now()) {
-                        return unexpected(Failure(ErrorCode::Transport, "elapsed renewal session validity"));
-                    }
-                    effective_exp = bound;
-                    new_session_revision = sess.revision;
-                    break;
+    // The answer to the job's Runtime Control call. After `Do::Open` the job is the open.
+    LeasePlan read_answer(Job& job, Result<std::vector<std::uint8_t>> raw, const LeaseTime& t) {
+        LeasePlan plan = job.reopen ? read_open(std::move(raw), t) : LeasePlan{};
+        Result<RouteRecordSummary> rec = unexpected(Failure(ErrorCode::Module));
+        if (!job.reopen) rec = raw ? parse_renew_response(*raw) : unexpected(std::move(raw).error());
+        std::lock_guard<std::mutex> lock(mu);
+        const bool dead = closed_locked() || over.has_value();
+        if (!job.reopen) {
+            // The handle may have ended since the renewal was asked for.
+            const bool gone = job.gone || !has_handle_locked(0);
+            if (rec) {
+                plan = read_renewal(*rec, RenewalContext{gone, after_descriptor, session_revision, job.start, t});
+                plan.route_id = job.route_id;
+            } else {
+                plan.failure = std::move(rec).error();
+                const ErrorCode code = plan.failure->code;
+                // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2840] A refusal alone does not say that the route ended.
+                const bool refused = code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
+                if (refused && !dead && (gone || term.left(t) <= 0)) {
+                    route_over = true;
+                    route_refusal = code;
+                    aim_locked(job, /*reopen=*/true);
+                    plan.what = LeasePlan::Do::Open;
                 }
-                case RenewalSessionOutcome::NotContinued: {
-                    // [SPEC RUNTIME §9.3.16 l.3630-3631]
-                    if (!rec->has_invocation) {
-                        return unexpected(Failure(ErrorCode::Transport, "remote session was not continued"));
-                    }
-                    reset_session_revision = true;
-                    break;
-                }
-                case RenewalSessionOutcome::Unconfirmed:
-                    // [SPEC RUNTIME §9.3.16 l.3636] Predecessor's verified bound remains the limit.
-                    return unexpected(Failure(ErrorCode::Transport, "remote session continuation unconfirmed"));
             }
         }
-        // [SPEC RUNTIME l.3337-3338] The renewed authority reaches only a handle made after it.
-        auto route = RouteSet::materialize_in(s, rid, request.contract_root, request.schema_cbor, {}, {});
-        if (!route) return unexpected(std::move(route).error());
-        return Made{std::move(*route), rid, effective_exp, false, new_session_revision, reset_session_revision};
+        if (dead && plan.what == LeasePlan::Do::Make) {
+            plan.what = LeasePlan::Do::Keep;
+            plan.failure = closed_failure();
+        }
+        return plan;
     }
 
-    // One replacement with blocking Runtime Control calls: a renewal, then an open when its refusal says the route
-    // ended (`route_gone`), which `ended` reports (R4).
-    Result<Made> replace_blocking(const std::shared_ptr<State>& s, const Ask& a, bool& ended) const {
-        if (!a.reopen) {
-            const std::uint64_t attempt_start_ms = now();
-            auto raw = RouteSet::call_rc_raw_in(s, "renew_route", encode_renew_route_request(a.route_id, a.key));
-            if (raw) {
-                return made_from_renewal(s, a.route_id, attempt_start_ms, a.session_revision,
-                                         parse_renew_response(*raw));
+    static LeasePlan read_open(Result<std::vector<std::uint8_t>> raw, const LeaseTime& t) {
+        LeasePlan plan;
+        auto opened = raw ? parse_establish_response(*raw)
+                          : Result<EstablishedRoutes>(unexpected(std::move(raw).error()));
+        if (!opened) {
+            plan.failure = std::move(opened).error();
+        } else if (opened->records.size() != 1) {
+            plan.failure = module_error("establish_route answered " + std::to_string(opened->records.size()) +
+                                        " routes to a single one");
+        } else {
+            RouteRecordSummary& rec = opened->records.front();
+            plan.what = LeasePlan::Do::Make;
+            plan.renewed = true;
+            plan.reopened = true;
+            plan.moves = true;
+            if (rec.expires_at.has_value()) plan.end = LeaseLimit::at_wall(*rec.expires_at, t);
+            plan.route_id = std::move(rec.route_id);
+        }
+        return plan;
+    }
+
+    Result<Route> make_handle(const Job& job, const LeasePlan& plan) const {
+        return RouteSet::materialize_in_checked(job.set, set_closes, nullptr, plan.route_id, request.contract_root,
+                                                request.schema_cbor, {}, {});
+    }
+
+    // The whole replacement on this thread, with blocking calls.
+    void run_blocking(const std::shared_ptr<Job>& job) {
+        for (;;) {
+            auto raw = RouteSet::call_rc_raw_in(job->set, method_of(*job), request_bytes(*job));
+            LeasePlan plan = read_answer(*job, std::move(raw), now());
+            if (plan.what == LeasePlan::Do::Open) continue;
+            std::optional<Result<Route>> made;
+            if (plan.what == LeasePlan::Do::Make) made.emplace(make_handle(*job, plan));
+            settle(*job, std::move(plan), std::move(made), /*here=*/true);
+            return;
+        }
+    }
+
+    // [ROUTE-LEASE R8] The same as a prepared Runtime Control call, whose answer comes on a thread of the Runtime's, or
+    // before this returns.
+    void run_async(const std::shared_ptr<Job>& job) {
+        auto call = BackgroundCall::start(
+            job->set, method_of(*job), request_bytes(*job),
+            [job](Result<std::vector<std::uint8_t>> raw) { job->lease->on_answer(job, std::move(raw)); },
+            /*outlives_close=*/false);
+        if (!call) {
+            // Not asked: a failure of the renewal, and no refusal by the Runtime.
+            LeasePlan plan;
+            plan.failure = std::move(call).error();
+            settle(*job, std::move(plan), std::nullopt, /*here=*/false);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        // A completion that ran already may have begun the open, which is the job's call now.
+        if (job->armed && !(*call)->is_over()) job->call = *call;
+    }
+
+    void on_answer(const std::shared_ptr<Job>& job, Result<std::vector<std::uint8_t>> raw) {
+        LeasePlan plan = read_answer(*job, std::move(raw), now());
+        switch (plan.what) {
+            case LeasePlan::Do::Open: run_async(job); return;
+            case LeasePlan::Do::Make: make_on_helper(job, std::move(plan)); return;
+            case LeasePlan::Do::Keep: settle(*job, std::move(plan), std::nullopt, /*here=*/false); return;
+        }
+    }
+
+    // [ROUTE-LEASE R8; G1404] The handle on a thread of the lease's own. No thread: `NOT_READY`, and never this thread
+    // instead, which may be the module's.
+    void make_on_helper(const std::shared_ptr<Job>& job, LeasePlan plan) {
+        const std::shared_ptr<ReleaseSet> releases = job->set->release_set;
+        const std::uint64_t id = ReleaseSet::alloc_id();
+        Executor* const joiner = job->set->effective_handoff_exec();
+        auto entry = std::make_shared<HelperThreadEntry>();
+        releases->insert_with_id(id, entry, kReleasePhaseHelper);
+        const bool started_it = entry->start([held = job, plan, releases, id, joiner]() mutable {
+            const GuardedScope guarded;
+            const InOperation here;
+            {
+                const std::shared_ptr<Job> own = std::move(held);  // the lease's and the set's last use here
+                catch_all([&] {
+                    auto made = own->lease->make_handle(*own, plan);
+                    own->lease->settle(*own, std::move(plan), std::move(made), /*here=*/false);
+                });
             }
-            if (!route_gone(raw.error().code, a.handle_ended)) return unexpected(std::move(raw).error());
-            ended = true;
-        }
-        auto raw = RouteSet::call_rc_raw_in(s, "establish_route",
-                                            establish_bytes(a.reopen ? a.key : RouteSet::fresh_request_key()));
-        if (!raw) return unexpected(std::move(raw).error());
-        return made_from_open(s, parse_establish_response(*raw));
+            // Refused (teardown), or a raw route set without an executor: it stays for the release set's end.
+            if (joiner != nullptr) (void)joiner->post(Closure([releases, id] { releases->release_one(id); }));
+        });
+        if (started_it) return;
+        releases->release_one(id);
+        plan.what = LeasePlan::Do::Keep;
+        plan.failure = Failure(ErrorCode::NotReady, "no thread for the lease's new handle");
+        settle(*job, std::move(plan), std::nullopt, /*here=*/false);
     }
 
-    void install_locked(Made m, std::uint64_t t) {
-        Route old = std::move(current);
-        current = std::move(m.route);
-        route_id = std::move(m.route_id);
-        expires_at = m.expires_at;
-        if (m.reset_session_revision) {
-            session_revision.reset();
-        } else if (m.session_revision.has_value()) {
-            session_revision = *m.session_revision;
+    // The end of a replacement, in either form: what it changed, then the waiting uses, then what there is to tell.
+    // `here`: a use blocks on it on this thread; else this is a completion or the helper thread, on which nothing of
+    // the module runs (R12).
+    void settle(Job& job, LeasePlan plan, std::optional<Result<Route>> made, bool here) {
+        const LeaseTime t = now();
+        std::vector<Route> drop;
+        Answers answers;
+        std::vector<Waiter> unanswered;
+        std::vector<DoneCallback> done;
+        std::string stray;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            job.armed = false;
+            job.call.reset();
+            running.reset();
+            renewing = false;
+            settled = job.serial;
+            const AtEnd wake([this]() noexcept { cv.notify_all(); });  // also when something below throws
+            if (made.has_value() && !*made) {
+                plan.failure = std::move(*made).error();
+                made.reset();
+            }
+            if (closed_locked() || over.has_value()) {
+                if (made.has_value()) drop.push_back(std::move(**made));
+                if (plan.reopened) {
+                    // Nobody else knows this route. A lease that is not closed yet closes it by its name later.
+                    if (closed) {
+                        stray = std::move(plan.route_id);
+                    } else {
+                        route_id = std::move(plan.route_id);
+                        opened = true;
+                        route_closed = false;
+                    }
+                }
+                last = Outcome{over.has_value() ? over_failure(*over) : closed_failure(), false};
+            } else {
+                apply_locked(job, plan, std::move(made), t);
+            }
+            if (closed_locked() && !over.has_value()) {
+                unanswered.swap(waiters);  // a closed lease calls back no more
+            } else {
+                for (auto& w : waiters) {
+                    Result<Route> r = waiter_answer_locked(w.need, t);
+                    answers.emplace_back(std::move(w), std::move(r));
+                }
+                waiters.clear();
+            }
+            done = take_closers_locked();
         }
-        validity = expires_at.has_value() ? static_cast<std::int64_t>(*expires_at) - static_cast<std::int64_t>(t) : 0;
-        route_ended = false;
-        last_failure.reset();
-        if (old) {
-            retired.push_back(old);
-            hooks.push_back(LeaseReplacement{std::move(old), current, m.reopened});
+        // [ROUTE-LEASE R12] The tasks before the waiting uses, so that a hook comes first where it can.
+        dispatch(here);
+        deliver(std::move(answers));
+        release_routes(drop);
+        if (!stray.empty()) close_by_name(job.set, stray, /*may_block=*/here);
+        tell_closed(std::move(done));
+        sweep();
+    }
+
+    // [ROUTE-LEASE R2, R4] Takes what the replacement gave, in a lease that goes on.
+    void apply_locked(const Job& job, LeasePlan& plan, std::optional<Result<Route>> made, const LeaseTime& t) {
+        last = Outcome{plan.failure, plan.renewed};
+        const bool fresh = made.has_value();
+        if (plan.reopened) {
+            route_id = plan.route_id;
+            opened = true;
+            route_closed = false;
+            route_over = false;
+            route_refusal.reset();
+            stale = !fresh;  // the route is open: the next use renews it, and tries for a handle again
+        }
+        bool gained = false;
+        if (!plan.failure.has_value()) {
+            session_revision = plan.revision;
+            after_descriptor = plan.after_descriptor;
+            if (plan.moves) gained = term.take(plan.end, t, fresh);
+        }
+        if (fresh) {
+            Route old = std::exchange(current, std::move(**made));
+            stale = false;
+            if (old) {
+                retired.push_back(old);
+                Task task;
+                task.replaced.emplace(LeaseReplacement{std::move(old), current, plan.reopened});
+                tasks.push_back(std::move(task));
+            }
+        }
+        // [G1402, G1411] A renewal on demand begins no pause, and only a gain ends one.
+        if (gained) {
+            term.paused = false;
+        } else if (!job.on_demand) {
+            term.pause(t, plan.failure.has_value());
+        }
+        if (term.over(t)) {
+            end_locked(ErrorCode::NotAuthorised);
+            return;
+        }
+        // [ROUTE-LEASE R11; SPEC RUNTIME l.2840, l.2999] Both refused, and the handle's end reported: an admission that
+        // ends closes its sessions. The two refusals alone prove nothing.
+        if (term.cap.has_value() && job.reopen && !plan.renewed && plan.failure.has_value() &&
+            plan.failure->code == ErrorCode::NotAuthorised && route_refusal == ErrorCode::NotAuthorised && current &&
+            current.end_reason().has_value()) {
+            end_locked(ErrorCode::NotAuthorised);
         }
     }
 
-    // [ROUTE-LEASE R5] The replaced handles to release now: each that ended with no prepared call open, then, past
-    // `kLeaseRetiredKept` that have not ended, the oldest without one. A call in flight is never cancelled by it.
+    // A replacement that ended before `settle`: whoever waits for it gets a failure.
+    void abandon() noexcept {
+        Answers answers;
+        std::vector<Waiter> unanswered;
+        std::vector<DoneCallback> done;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            renewing = false;
+            settled = started;
+            catch_all([&] {
+                last = Outcome{module_error("the lease's renewal or open did not end"), false};
+                if (!closed_locked()) {
+                    for (auto& w : waiters) answers.emplace_back(std::move(w), Result<Route>(unexpected(*last.failure)));
+                    waiters.clear();
+                }
+                done = take_closers_locked();
+            });
+            unanswered.swap(waiters);
+        }
+        cv.notify_all();
+        deliver(std::move(answers));
+        tell_closed(std::move(done));
+    }
+
+    // --- The uses -----------------------------------------------------------------------------------
+
+    // [ROUTE-LEASE R2] For a use that waited for a replacement, or ran it: the handle, whatever it has left, since no
+    // better one exists; after a failure the handle while it has the deadline left, else the failure.
+    Result<Route> after_locked(const Need& need, const LeaseTime& t, std::optional<Failure>* renewal) const {
+        const bool alive = has_handle_locked(need.refused);
+        if (need.on_demand && last.renewed && alive) return current;
+        if (last.failure.has_value()) {
+            if (need.on_demand || !alive || !term.fits(t, need.deadline)) return unexpected(*last.failure);
+            if (renewal != nullptr) *renewal = *last.failure;
+            return current;
+        }
+        if (alive) return current;
+        return unexpected(Failure(ErrorCode::NotReady, "the lease has no usable handle"));
+    }
+    // [ROUTE-LEASE R8] For one that is called back: never a handle with less than its deadline left.
+    Result<Route> waiter_answer_locked(const Need& need, const LeaseTime& t) const {
+        if (over.has_value()) return unexpected(over_failure(*over));
+        if (!need.on_demand && !last.failure.has_value() && !(lives_locked(0, t) && term.fits(t, need.deadline))) {
+            return unexpected(short_failure());
+        }
+        return after_locked(need, t, nullptr);
+    }
+
+    // [ROUTE-LEASE R6] Inside the hook: the new handle, and no renewal.
+    Result<Route> in_hook() {
+        std::lock_guard<std::mutex> lock(mu);
+        if (over.has_value()) return unexpected(over_failure(*over));
+        if (closed_locked()) return unexpected(closed_failure());
+        if (!current) return unexpected(Failure(ErrorCode::NotReady, "the lease has no handle"));
+        return current;
+    }
+
+    // [ROUTE-LEASE R2, R4, R7] A handle for the use. It blocks on a renewal or an open where the thread may. A renewal
+    // that failed behind a handle that still fits goes to `renewal`.
+    Result<Route> acquire(const Need& need, std::optional<Failure>* renewal = nullptr) {
+        if (g_in_lease_hook == this) return in_hook();
+        if (is_non_blocking_thread()) return acquire_here(need, nullptr);
+        std::uint64_t waited_for = 0;  // the replacement that this use waited for or ran
+        bool ran = false;
+        for (;;) {
+            const LeaseTime t = now();
+            std::shared_ptr<Job> job;
+            std::optional<Result<Route>> out;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                if (auto refusal = refusal_locked(t)) {
+                    out.emplace(unexpected(std::move(*refusal)));
+                } else if (waited_for != 0 && settled >= waited_for) {
+                    // One that waited for another's renewal may still have only the handle that refused its call.
+                    if (ran || last.failure.has_value() || need.refused == 0 || current.route_id() != need.refused) {
+                        out.emplace(after_locked(need, t, renewal));
+                    } else {
+                        waited_for = 0;
+                    }
+                }
+                if (!out.has_value() && renewing) {
+                    // [G348] Rather than take a handle that may end first.
+                    waited_for = started;
+                    cv.wait(lock, [&] { return settled >= waited_for || closed || over.has_value(); });
+                    continue;
+                }
+                if (!out.has_value()) {
+                    const bool lives = lives_locked(need.refused, t);
+                    if (lives && !need.on_demand && term.next(t, need.deadline) != LeaseStep::Renew) {
+                        out.emplace(current);
+                    } else {
+                        job = begin_locked(need, t);
+                    }
+                }
+            }
+            if (out.has_value()) {
+                dispatch(/*here=*/true);
+                sweep();
+                return std::move(*out);
+            }
+            run_blocking(job);
+            waited_for = job->serial;
+            ran = true;
+        }
+    }
+
+    // [ROUTE-LEASE R8] On a thread that no blocking call may hold: the current handle while it has the deadline left,
+    // with the renewal or the open begun in the background when due; `NOT_READY` meanwhile. With a `waiter` that is not
+    // answered at once the use gets nothing here, and the waiter is called back.
+    Result<Route> acquire_here(const Need& need, Waiter* waiter, bool* waits = nullptr) {
+        const LeaseTime t = now();
+        std::shared_ptr<Job> job;
+        Result<Route> out = unexpected(Failure(ErrorCode::NotReady, "the lease is renewing its route"));
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (auto refusal = refusal_locked(t)) {
+                out = unexpected(std::move(*refusal));
+            } else {
+                const bool lives = lives_locked(need.refused, t);
+                const LeaseStep step = lives && !need.on_demand ? term.next(t, need.deadline) : LeaseStep::Renew;
+                if (step == LeaseStep::Renew && !renewing) job = begin_locked(need, t);
+                if (lives && !need.on_demand && term.fits(t, need.deadline)) {
+                    out = current;
+                } else if (waiter != nullptr && renewing) {
+                    waiters.push_back(std::move(*waiter));
+                    *waits = true;
+                } else if (step == LeaseStep::Short) {
+                    out = unexpected(short_failure());
+                }
+            }
+        }
+        dispatch(/*here=*/true);
+        sweep();
+        if (job) run_async(job);
+        return out;
+    }
+
+    void route_async(std::optional<std::uint64_t> deadline, LeaseRouteCallback cb) {
+        if (!cb) return;
+        const Need need{deadline, 0, false};
+        if (g_in_lease_hook == this || !is_non_blocking_thread()) {
+            answer(Waiter{need, std::move(cb), {}}, acquire(need));
+            return;
+        }
+        bool waits = false;
+        Waiter w{need, cb, {}};
+        auto r = acquire_here(need, &w, &waits);
+        if (!waits) answer(w, std::move(r));
+    }
+
+    Result<void> renew_if_due() {
+        if (is_non_blocking_thread() && g_in_lease_hook != this) return begin_here(Need{});
+        std::optional<Failure> renewal;
+        auto r = acquire(Need{}, &renewal);
+        if (!r) return unexpected(std::move(r).error());
+        if (renewal.has_value()) return unexpected(std::move(*renewal));
+        return {};
+    }
+
+    // [ROUTE-LEASE R2; G1411]
+    Result<void> renew_now() {
+        const Need need{std::nullopt, 0, true};
+        if (is_non_blocking_thread() && g_in_lease_hook != this) return begin_here(need);
+        auto r = acquire(need);
+        if (!r) return unexpected(std::move(r).error());
+        return {};
+    }
+    void renew_now_async(LeaseDoneCallback cb) {
+        if (!cb) return;
+        const Need need{std::nullopt, 0, true};
+        Waiter w{need, {}, std::move(cb)};
+        if (g_in_lease_hook == this || !is_non_blocking_thread()) {
+            answer(w, acquire(need));
+            return;
+        }
+        const Waiter kept = w;
+        bool waits = false;
+        auto r = acquire_here(need, &w, &waits);
+        if (!waits) answer(kept, std::move(r));
+    }
+
+    // Begins a renewal in the background when one is needed; only a lease that is over or closed refuses.
+    Result<void> begin_here(const Need& need) {
+        (void)acquire_here(need, nullptr);
+        std::lock_guard<std::mutex> lock(mu);
+        if (over.has_value()) return unexpected(over_failure(*over));
+        if (closed_locked()) return unexpected(closed_failure());
+        return {};
+    }
+
+    // [ROUTE-LEASE R2; G1411] What is left of the current handle; none when there is no live one.
+    std::optional<std::uint64_t> left_ms() {
+        const LeaseTime t = now();
+        std::lock_guard<std::mutex> lock(mu);
+        if (over.has_value() || closed_locked() || !lives_locked(0, t)) return std::nullopt;
+        const std::int64_t l = term.left(t);
+        return l == kNoLeaseEnd ? (std::numeric_limits<std::uint64_t>::max)() : static_cast<std::uint64_t>(l);
+    }
+
+    void answer(const Waiter& w, Result<Route> r) const noexcept {
+        call_back("lease_route", [&] {
+            if (w.on_route) {
+                w.on_route(std::move(r));
+            } else if (w.on_done) {
+                w.on_done(r ? Result<void>{} : Result<void>(unexpected(std::move(r).error())));
+            }
+        });
+    }
+    // [ROUTE-LEASE R8] The waiting callbacks, where the module's code runs. A lease closed meanwhile calls none.
+    void deliver(Answers answers) noexcept {
+        if (answers.empty()) return;
+        catch_all([&] {
+            auto box = std::make_shared<Answers>(std::move(answers));
+            (void)post([self = shared_from_this(), box] {
+                for (auto& a : *box) {
+                    {
+                        std::lock_guard<std::mutex> lock(self->mu);
+                        if (self->closed) return;
+                    }
+                    self->answer(a.first, std::move(a.second));
+                }
+            });
+        });
+    }
+
+    // --- The replaced handles (R5) --------------------------------------------------------------------
+
+    // [ROUTE-LEASE R5] The replaced handles to release now: each that ended and is idle, then, past `kLeaseRetiredKept`
+    // that have not ended, the oldest idle one. A call in flight is never cancelled by it, and no event is dropped.
+    // Not before the consumer was told of the replacement: what it has on the old handle is still to be moved.
     std::vector<Route> sweep_locked() noexcept {
         std::vector<Route> out;
+        if (!tasks.empty() || tasks_running) return out;
         catch_all([&] {
             for (auto it = retired.begin(); it != retired.end();) {
-                if (it->end_reason().has_value() && it->open_calls() == 0) {
+                if (it->end_reason().has_value() && it->is_idle()) {
                     out.push_back(std::move(*it));
                     it = retired.erase(it);
                 } else {
@@ -4541,7 +5511,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             auto live = static_cast<std::size_t>(std::count_if(retired.begin(), retired.end(), unended));
             while (live > kLeaseRetiredKept) {
                 auto it = std::find_if(retired.begin(), retired.end(),
-                                       [&](const Route& r) { return unended(r) && r.open_calls() == 0; });
+                                       [&](const Route& r) { return unended(r) && r.is_idle(); });
                 if (it == retired.end()) break;
                 out.push_back(std::move(*it));
                 retired.erase(it);
@@ -4549,6 +5519,15 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             }
         });
         return out;
+    }
+    void sweep() noexcept {
+        std::vector<Route> drop;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (retired.empty()) return;
+            drop = sweep_locked();
+        }
+        release_routes(drop);
     }
 
     // Outside `mu`: the set holds them no more either.
@@ -4563,43 +5542,116 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         routes.clear();
     }
 
-    // [ROUTE-LEASE R6] The hooks, one at a time in the order of the replacements, never under `mu`. A thread that
-    // finds another one running them leaves its own to it.
-    void run_hooks() noexcept {
+    // --- What the consumer is told (R6, R11, R12) -----------------------------------------------------
+
+    // [ROUTE-LEASE R12] Has the tasks run: on the module thread, as a task of its own, in a confined instance; else on
+    // this thread, when a use waits `here` and no callback or handler of a route is below it on the stack; else on the
+    // service thread.
+    void dispatch(bool here) noexcept {
+        const bool confined = core != nullptr && core->confined;
+        const bool now_here = here && !confined && ActiveCompletionGuard::top == nullptr &&
+                              ActiveRouteHandlerGuard::top == nullptr && OnHandleGuard::top == nullptr;
         {
             std::lock_guard<std::mutex> lock(mu);
-            if (hooks_running || hooks.empty()) return;
-            hooks_running = true;
+            if (tasks.empty() || tasks_running || (tasks_posted && !now_here)) return;
+            if (!now_here) tasks_posted = true;
         }
-        for (;;) {
-            std::optional<LeaseReplacement> next;
-            {
-                std::lock_guard<std::mutex> lock(mu);
-                if (hooks.empty() || closed) {
-                    hooks_running = false;
-                    break;
-                }
-                next.emplace(std::move(hooks.front()));
-                hooks.pop_front();
-            }
-            if (instance_failed(core)) continue;
-            carry_all(next->new_route);  // before the hook, which then finds them on the new handle
-            if (!on_replaced) continue;
-            const void* outer = g_in_lease_hook;
-            g_in_lease_hook = this;
-            if (!catch_all([&] { on_replaced(*next); })) {
-                if (core != nullptr) core->mark_failed_and_report("lease_replaced", /*deferred=*/true);
-            }
-            g_in_lease_hook = outer;
+        if (now_here) return run_tasks();
+        if (!post([self = shared_from_this()] { self->run_tasks(); })) {
+            std::lock_guard<std::mutex> lock(mu);
+            tasks_posted = false;
         }
     }
 
-    // [ROUTE-LEASE R6] The end callback of a carried subscription's part on the handle `rid`. Only the SDK's own end of
-    // the subscription (MODULE_ERROR: past the delivery bound, an event that does not decode) ends it for the consumer.
-    // Any other end (its handle's, its route's, the provider's) is carried past at the next replacement.
+    // One at a time, in their order, never under `mu`. A thread that finds another one running them leaves its own to
+    // it. A close stops the rest.
+    void run_tasks() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            tasks_posted = false;
+            if (tasks_running || tasks.empty()) return;
+            tasks_running = true;
+        }
+        for (;;) {
+            std::optional<Task> next;
+            LeaseReplacedCallback hook;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                if (tasks.empty() || closed) {
+                    tasks_running = false;
+                    break;
+                }
+                next.emplace(std::move(tasks.front()));
+                tasks.pop_front();
+                if (next->replaced.has_value() && next->hook) hook = on_replaced;
+            }
+            if (next->over.has_value()) {
+                tell_end(*next);
+                continue;
+            }
+            if (!may_call()) continue;
+            carry_all(next->replaced->new_route);  // before the hook, which then finds them on the new handle
+            if (!hook) continue;
+            const void* outer = std::exchange(g_in_lease_hook, this);
+            call_back("lease_replaced", [&] { hook(*next->replaced); });
+            g_in_lease_hook = outer;
+        }
+        cv.notify_all();  // a release that waits for them
+        sweep();
+    }
+
+    // [ROUTE-LEASE R11] The lease's end: each carried subscription's, then its own. A close in one of them stops it.
+    void tell_end(Task& task) noexcept {
+        for (const auto& c : task.ended) {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                if (closed) break;
+            }
+            finish_carried(c, *task.over);
+        }
+        LeaseReplacedCallback hook;
+        EndCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (closed) {
+                // The others end without their callbacks.
+            } else {
+                hook = std::move(on_replaced);
+                on_replaced = {};
+                cb = std::move(on_end);
+                on_end = {};
+            }
+        }
+        for (const auto& c : task.ended) carried_end(*c);
+        if (cb) call_back("lease_end", [&] { cb(*task.over); });
+    }
+
+    // Ends one of them for the consumer, unless it has ended already: no handler of it starts any more, then its end
+    // callback runs, as the Runtime's own end would run it.
+    void finish_carried(const std::shared_ptr<CarriedSub>& c, ErrorCode code) noexcept {
+        Subscription part;
+        EndCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(c->mu);
+            if (c->over) return;
+            c->over = true;
+            part = std::move(c->current);
+            cb = std::move(c->on_end);
+            c->on_end = {};
+        }
+        const std::shared_ptr<SubShared> sub = part.held();
+        part = Subscription{};
+        if (!cb) return;
+        const ActiveRouteHandlerGuard rg(sub ? sub->route_id : 0);
+        const ActiveSubHandlerGuard sg(sub.get());
+        call_back("subscription_end", [&] { cb(code); });
+    }
+
+    // [ROUTE-LEASE R6] The end callback of a carried subscription's part on the handle `rid`. A handle's end is never a
+    // subscription's [SPEC INTERFACE l.1477], so each end that comes here is the subscription's own: the Runtime's
+    // [SPEC RUNTIME l.961], or the SDK's (past the delivery bound, an event that does not decode).
     static EndCallback part_end(const std::shared_ptr<CarriedSub>& c, std::uint64_t rid) {
         return EndCallback([weak = std::weak_ptr<CarriedSub>(c), rid](ErrorCode reason) {
-            if (reason != ErrorCode::Module) return;
             const auto held = weak.lock();
             if (!held) return;
             EndCallback cb;
@@ -4608,6 +5660,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 if (held->over || held->on != rid) return;
                 held->over = true;
                 cb = std::move(held->on_end);
+                held->on_end = {};
             }
             if (cb) cb(reason);
         });
@@ -4618,41 +5671,37 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady || code == ErrorCode::Transport;
     }
 
-    // [ROUTE-LEASE R6] Moves `c` to the handle `to`: subscribes there, then ends the part on the old handle. A refusal
-    // that `carry_again` allows leaves the old part, which ends with its handle, and the next replacement tries again;
-    // any other ends the subscription, with that code to the consumer's `on_end`.
+    // [ROUTE-LEASE R6; G1412] Moves `c` to the handle `to`: subscribes there, ends the part on the old handle at the
+    // binding, and lets the new part deliver first what the old one had left. It waits for no handler. A refusal that
+    // `carry_again` allows leaves the old part, which goes on as long as its handle, and the next replacement tries
+    // again; any other ends the subscription, with that code, once its events are delivered.
     void carry_one(const std::shared_ptr<CarriedSub>& c, const Route& to) noexcept {
         catch_all([&] {
+            std::shared_ptr<SubShared> old;
             {
                 std::lock_guard<std::mutex> lock(c->mu);
                 if (c->over || c->on == to.route_id()) return;
+                old = c->current.held();
             }
-            auto next = c->make(to, part_end(c, to.route_id()));
-            Subscription old;  // ends at the end of this scope, after the new part was made
-            EndCallback ended;
-            ErrorCode code = ErrorCode::Ok;
-            {
-                std::lock_guard<std::mutex> lock(c->mu);
-                if (next) {
-                    if (c->over) {
-                        old = std::move(*next);
-                    } else {
-                        old = std::move(c->current);
-                        c->current = std::move(*next);
-                        c->on = to.route_id();
-                    }
-                } else if (!c->over && !carry_again(next.error().code)) {
-                    c->over = true;
-                    old = std::move(c->current);
-                    ended = std::move(c->on_end);
-                    code = next.error().code;
-                }
+            if (!old) return;
+            auto next = c->make(to, part_end(c, to.route_id()), /*held=*/true);
+            if (!next) {
+                const ErrorCode code = next.error().code;
+                if (carry_again(code)) return;
+                (void)old->unsubscribe();
+                old->signal_runtime_end(code);
+                return;
             }
-            old = Subscription{};
-            if (ended) ended(code);
+            (void)old->unsubscribe();
+            const std::shared_ptr<SubShared> heir = next->held();
+            if (!old->hand_over(heir)) return;  // its own end is on its way: `next` goes
+            std::lock_guard<std::mutex> lock(c->mu);
+            if (c->over) return;                // ended meanwhile, and so is `next`
+            (void)c->current.take();            // over: its route's release has the rest
+            c->current = std::move(*next);
+            c->on = to.route_id();
         });
     }
-
     void carry_all(const Route& to) noexcept {
         std::vector<std::shared_ptr<CarriedSub>> list;
         catch_all([&] {
@@ -4664,451 +5713,214 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         for (const auto& c : list) carry_one(c, to);
     }
 
-    // [ROUTE-LEASE R6] A subscription the lease carries: its first part on the handle a use gets now.
-    Result<Subscription> subscribe_carried(std::function<Result<Subscription>(const Route&, EndCallback)> make,
-                                           EndCallback on_end) {
-        auto r = acquire(std::nullopt, 0);
+    // [ROUTE-LEASE R6] A subscription the lease carries: its first part on the handle a use gets now. `keep` is the
+    // consumer's hold of the lease, which the subscription shares.
+    Result<Subscription> subscribe_carried(
+        std::function<Result<Subscription>(const Route&, EndCallback, bool)> make, EndCallback on_sub_end,
+        std::shared_ptr<void> keep) {
+        auto r = acquire(Need{});
         if (!r) return unexpected(std::move(r).error());
         auto c = std::make_shared<CarriedSub>();
         c->make = std::move(make);
-        c->on_end = std::move(on_end);
-        auto first = c->make(*r, part_end(c, r->route_id()));
+        c->on_end = std::move(on_sub_end);
+        c->on = r->route_id();  // before the part, whose end may come at once
+        auto first = c->make(*r, part_end(c, r->route_id()), /*held=*/false);
         if (!first) return unexpected(std::move(first).error());
         {
             std::lock_guard<std::mutex> lock(c->mu);
             c->current = std::move(*first);
-            c->on = r->route_id();
         }
-        Route now_current;
+        bool moved = false;
         {
             std::lock_guard<std::mutex> lock(mu);
+            if (over.has_value()) return unexpected(over_failure(*over));
             if (closed_locked()) return unexpected(closed_failure());
             std::erase_if(carried, [](const std::weak_ptr<CarriedSub>& w) { return w.expired(); });
             carried.push_back(c);
-            now_current = current;
+            moved = current && current.route_id() != r->route_id();
+            if (moved) {  // a replacement since the use: carried now, as at the replacement
+                Task task;
+                task.replaced.emplace(LeaseReplacement{*r, current, false});
+                task.hook = false;
+                tasks.push_back(std::move(task));
+            }
         }
-        // A replacement since the use: carried now, as at the replacement.
-        if (now_current && now_current.route_id() != r->route_id()) carry_one(c, now_current);
-        return Subscription::carried_by_lease(std::move(c));
+        if (moved) dispatch(/*here=*/true);
+        return Subscription::carried_by_lease(std::move(c), std::move(keep));
     }
 
-    void answer(const LeaseRouteCallback& cb, Result<Route> r) const noexcept {
-        if (!cb || instance_failed(core)) return;
-        if (!catch_all([&] { cb(std::move(r)); })) {
-            if (core != nullptr) core->mark_failed_and_report("lease_route", /*deferred=*/true);
-        }
-    }
+    // --- The close (R4, R8, R11, R12) -----------------------------------------------------------------
 
-    // [ROUTE-LEASE R6] Inside the hook: the new handle, and no renewal.
-    Result<Route> in_hook() {
-        std::lock_guard<std::mutex> lock(mu);
-        if (closed_locked()) return unexpected(closed_failure());
-        if (!current) return unexpected(Failure(ErrorCode::NotReady, "the lease has no handle"));
-        return current;
-    }
-
-    using Answers = std::vector<std::pair<LeaseRouteCallback, Result<Route>>>;
-
-    // [ROUTE-LEASE R8] The waiting `route_async` callbacks run on the module's thread, where they were given: at once
-    // when this is it, else posted there (a renewal that blocked on another thread ended). A lease closed meanwhile
-    // calls back no more.
-    void deliver(Answers answers) noexcept {
-        if (answers.empty()) return;
-        Executor* ex = core != nullptr && !is_on_module_thread() ? core->resume_executor_ensure_started() : nullptr;
-        if (ex == nullptr) {
-            for (auto& a : answers) answer(a.first, std::move(a.second));
-            return;
-        }
+    // [ROUTE-LEASE R11] Closes a route by its name: until then it keeps an admission alive [SPEC RUNTIME l.2988]. On a
+    // thread that may not block it is a prepared call that nobody waits for.
+    void close_by_name(const std::shared_ptr<State>& s, const std::string& rid, bool may_block) noexcept {
+        if (!s || rid.empty()) return;
         catch_all([&] {
-            auto box = std::make_shared<Answers>(std::move(answers));
-            (void)ex->post(Closure([self = shared_from_this(), box] {
-                {
-                    std::lock_guard<std::mutex> lock(self->mu);
-                    if (self->closed_locked()) return;
-                }
-                for (auto& a : *box) self->answer(a.first, std::move(a.second));
-            }));
-        });
-    }
-
-    // [Fable F3] The renewal or open that `renewing` marks, from the moment it is set until `settle` clears it, or until
-    // it is handed to the prepared call whose answer settles it. Should anything throw before (an allocation in an
-    // exceptions build, or the caller's clock), its end abandons it.
-    class Renewal {
-    public:
-        explicit Renewal(LeaseShared& lease) noexcept : lease_(&lease) {}
-        Renewal(const Renewal&) = delete;
-        Renewal& operator=(const Renewal&) = delete;
-        ~Renewal() {
-            if (lease_ != nullptr) lease_->abandon_renewal();
-        }
-        void done() noexcept { lease_ = nullptr; }
-
-    private:
-        LeaseShared* lease_;
-    };
-
-    // A renewal or open that ended with a throw before `settle`: the flag is cleared, the waiting threads wake, and the
-    // waiting callbacks get a failure. Nothing waits for it for ever.
-    void abandon_renewal() noexcept {
-        decltype(waiters) left;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            renewing = false;
-            left.swap(waiters);
-        }
-        cv.notify_all();
-        catch_all([&] {
-            Answers answers;
-            for (auto& w : left) {
-                answers.emplace_back(std::move(w.second),
-                                     Result<Route>(unexpected(module_error("the lease's renewal or open failed"))));
-            }
-            deliver(std::move(answers));
-        });
-    }
-
-    // The blocking use that ran a renewal or an open: what it asked, and what it gets.
-    struct Use {
-        std::optional<std::uint64_t> deadline;
-        std::uint64_t refused = 0;
-        std::optional<Failure>* renewal = nullptr;
-        std::optional<Result<Route>> out;
-    };
-
-    // [ROUTE-LEASE R2, R4, R8] The end of a renewal or an open, in either form. It installs `made`, or records its
-    // failure: a failed renewal keeps the current handle unless the route ended. Then the waiting threads wake, the
-    // hooks run, the waiting `route_async` callbacks are answered (the current handle to each that it fits, else the
-    // failure), and the replaced handles that may go are released. `use`, the blocking use that ran it, gets the new
-    // handle, or after a failure the current one while it has the deadline left.
-    void settle(Renewal& held, Result<Made> made, bool ended, Use* use) {
-        const std::uint64_t t = now();
-        const AtEnd wake([this]() noexcept { cv.notify_all(); });  // also when something below throws
-        std::vector<Route> drop;
-        Answers answers;
-        decltype(waiters) dropped_waiters;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            renewing = false;
-            held.done();
-            if (ended) route_ended = true;
-            if (closed_locked()) {
-                if (made) drop.push_back(std::move(made->route));
-                dropped_waiters.swap(waiters);  // a closed lease calls back no more
-            } else {
-                const bool ok = made.has_value();
-                if (ok) {
-                    install_locked(std::move(*made), t);
-                } else {
-                    last_failure = made.error();
-                }
-                if (use != nullptr) {
-                    if (ok) {
-                        use->out = current;
-                    } else if (usable_locked(use->refused) && fits_locked(t, use->deadline)) {
-                        if (use->renewal != nullptr) *use->renewal = made.error();
-                        use->out = current;
-                    } else {
-                        use->out = Result<Route>(unexpected(made.error()));
-                    }
-                }
-                for (auto& w : waiters) {
-                    if (usable_locked(0) && fits_locked(t, w.first)) {
-                        answers.emplace_back(std::move(w.second), Result<Route>(current));
-                    } else if (ok) {
-                        answers.emplace_back(std::move(w.second),
-                                             Result<Route>(unexpected(Failure(
-                                                 ErrorCode::NotReady, "no handle of the lease has the deadline left"))));
-                    } else {
-                        answers.emplace_back(std::move(w.second), Result<Route>(unexpected(made.error())));
-                    }
-                }
-                waiters.clear();
-            }
-            for (Route& r : sweep_locked()) drop.push_back(std::move(r));
-        }
-        cv.notify_all();
-        if (core != nullptr && core->confined && !is_on_module_thread()) {
-            if (Executor* ex = core->resume_executor_ensure_started()) {
-                (void)ex->post(Closure([self = shared_from_this()] { self->run_hooks(); }));
-            }
-        } else {
-            run_hooks();
-        }
-        deliver(std::move(answers));
-        release_routes(drop);
-    }
-
-    // [ROUTE-LEASE R2, R4, R7] A handle for a call that needs `deadline` ms (none: any time left), never the one with
-    // the SDK identifier `refused`. A renewal that failed behind a current handle that still fits goes to `renewal`.
-    Result<Route> acquire(std::optional<std::uint64_t> deadline, std::uint64_t refused,
-                          std::optional<Failure>* renewal = nullptr) {
-        if (g_in_lease_hook == this) return in_hook();
-        if (is_non_blocking_thread()) return acquire_confined(deadline, refused);
-        bool waited = false;
-        for (;;) {
-            const std::uint64_t t = now();
-            std::vector<Route> drop;
-            const AtEnd release_drop([&]() noexcept { release_routes(drop); });
-            std::shared_ptr<State> s;
-            Ask a;
-            std::optional<Renewal> held;
-            {
-                std::unique_lock<std::mutex> lock(mu);
-                if (closed_locked()) return unexpected(closed_failure());
-                if (renewing) {
-                    // [G348] Rather than take a handle that may end first.
-                    cv.wait(lock, [&] { return !renewing || closed; });
-                    waited = true;
-                    continue;
-                }
-                drop = sweep_locked();
-                const bool usable = usable_locked(refused);
-                if (usable && !due_locked(t, deadline)) return current;
-                if (waited) {
-                    // The renewal waited for was this use's: at most one per use (R4). Like the use that ran it, this
-                    // one gets the new handle whatever it has left, since no better handle exists [IMPL; Fable F5];
-                    // after a failure, the current handle while it has the deadline left.
-                    if (usable && (!last_failure.has_value() || fits_locked(t, deadline))) return current;
-                    if (last_failure.has_value()) return unexpected(*last_failure);
-                    return unexpected(Failure(ErrorCode::NotReady, "the lease has no usable handle"));
-                }
-                s = live_set();
-                a = ask_locked();
-                renewing = true;
-                held.emplace(*this);
-            }
-            bool ended = false;
-            Result<Made> made = replace_blocking(s, a, ended);
-            return finish(*held, std::move(made), ended, deadline, refused, renewal);
-        }
-    }
-
-    // `settle` for the blocking use that ran the renewal or the open.
-    Result<Route> finish(Renewal& held, Result<Made> made, bool ended, std::optional<std::uint64_t> deadline,
-                         std::uint64_t refused, std::optional<Failure>* renewal) {
-        Use use{deadline, refused, renewal, std::nullopt};
-        settle(held, std::move(made), ended, &use);
-        if (!use.out.has_value()) return unexpected(closed_failure());
-        return std::move(*use.out);
-    }
-
-    // [ROUTE-LEASE R8] On a confined module's thread, which no blocking call may hold: the current handle while it has
-    // the deadline left, with the renewal or open started in the background when due; `NOT_READY` meanwhile.
-    Result<Route> acquire_confined(std::optional<std::uint64_t> deadline, std::uint64_t refused) {
-        const std::uint64_t t = now();
-        std::vector<Route> drop;
-        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
-        std::optional<Ask> start;
-        std::optional<Renewal> held;
-        Result<Route> out = unexpected(Failure(ErrorCode::NotReady, "the lease is renewing its route"));
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            if (closed_locked()) return unexpected(closed_failure());
-            drop = sweep_locked();
-            const bool usable = usable_locked(refused);
-            if (usable && !due_locked(t, deadline)) return current;
-            if (!renewing) {
-                start = ask_locked();
-                renewing = true;
-                held.emplace(*this);
-            }
-            if (usable && fits_locked(t, deadline)) out = current;
-        }
-        if (start.has_value()) begin_async(*held, *start);
-        return out;
-    }
-
-    // [ROUTE-LEASE R8] The renewal or open as a prepared Runtime Control call; its answer comes on the module thread.
-    void begin_async(Renewal& held, const Ask& a) {
-        const std::shared_ptr<State> s = live_set();
-        if (!s) {
-            finish_async(held, unexpected(closed_failure()));
-            return;
-        }
-        const std::uint64_t attempt_start_ms = a.reopen ? 0u : now();
-        std::weak_ptr<LeaseShared> weak = weak_from_this();
-        CompletionCallback cb([weak, reopen = a.reopen, handle_ended = a.handle_ended, rid = a.route_id,
-                               attempt_start_ms,
-                               prev_rev = a.session_revision](Result<std::vector<std::uint8_t>> raw) {
-            if (auto self = weak.lock()) {
-                self->on_async_answer(reopen, handle_ended, rid, attempt_start_ms, prev_rev, std::move(raw));
-            }
-        });
-        const std::vector<std::uint8_t> bytes =
-            a.reopen ? establish_bytes(a.key) : encode_renew_route_request(a.route_id, a.key);
-        auto prep = RouteSet::prepare_rc_worker_in(
-            s, a.reopen ? "establish_route" : "renew_route", bytes, std::nullopt, std::move(cb), CompletionCallback{},
-            false, nullptr, nullptr, nullptr);
-        if (!prep) {
-            finish_async(held, unexpected(std::move(prep).error()));
-            return;
-        }
-        PreparedCall call = std::move(*prep);
-        if (auto st = call.submit(); !st) {
-            call.release();
-            finish_async(held, unexpected(std::move(st).error()));
-            return;
-        }
-        held.done();                      // its answer settles it: `on_async_answer`
-        std::optional<PreparedCall> old;  // released outside `mu`
-        std::lock_guard<std::mutex> lock(mu);
-        old = std::move(pending);
-        pending.emplace(std::move(call));
-    }
-
-    void on_async_answer(bool reopen, bool handle_ended, const std::string& rid, std::uint64_t attempt_start_ms,
-                         std::optional<std::uint64_t> prev_rev, Result<std::vector<std::uint8_t>> raw) {
-        Renewal held(*this);  // the renewal or open in the background, which this answer ends
-        std::optional<PreparedCall> done;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            done = std::move(pending);
-            pending.reset();
-        }
-        done.reset();  // inside its own completion: handed off (IF l.2043)
-        const std::shared_ptr<State> s = live_set();
-        if (!s) {
-            finish_async(held, unexpected(closed_failure()));
-            return;
-        }
-        if (reopen) {
-            if (!raw) {
-                finish_async(held, unexpected(std::move(raw).error()));
+            const auto params = encode_close_route_request(rid, std::nullopt);
+            if (may_block && !is_non_blocking_thread()) {
+                (void)RouteSet::call_rc_raw_in(s, "close_route", params, false, /*during_closing=*/true);
                 return;
             }
-            finish_async(held, made_from_open(s, parse_establish_response(*raw)));
-            return;
-        }
-        if (raw) {
-            finish_async(held, made_from_renewal(s, rid, attempt_start_ms, prev_rev, parse_renew_response(*raw)));
-            return;
-        }
-        if (!route_gone(raw.error().code, handle_ended)) {
-            finish_async(held, unexpected(std::move(raw).error()));
-            return;
-        }
-        // [SPEC RUNTIME l.3094, l.3342-3344] The route ended: a new one (R4).
-        Ask a;
-        a.reopen = true;
-        a.key = RouteSet::fresh_request_key();
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            route_ended = true;
-        }
-        begin_async(held, a);
-    }
-
-    // `settle` for a renewal or an open that ran in the background.
-    void finish_async(Renewal& held, Result<Made> made) { settle(held, std::move(made), false, nullptr); }
-
-    void route_async(std::optional<std::uint64_t> deadline, LeaseRouteCallback cb) {
-        if (!cb) return;
-        if (g_in_lease_hook == this || !is_non_blocking_thread()) {
-            answer(cb, acquire(deadline, 0));
-            return;
-        }
-        const std::uint64_t t = now();
-        std::vector<Route> drop;
-        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
-        std::optional<Ask> start;
-        std::optional<Renewal> held;
-        Result<Route> at_once = unexpected(closed_failure());
-        bool waits = false;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            if (!closed_locked()) {
-                drop = sweep_locked();
-                const bool usable = usable_locked(0);
-                if ((!usable || due_locked(t, deadline)) && !renewing) {
-                    start = ask_locked();
-                    renewing = true;
-                    held.emplace(*this);
+            // Counted until its answer came, or the call went without one.
+            struct Ticket {
+                std::shared_ptr<LeaseShared> lease;
+                ~Ticket() {
+                    if (lease) lease->close_answered();
                 }
-                if (usable && fits_locked(t, deadline)) {
-                    at_once = current;
-                } else {
-                    waiters.emplace_back(deadline, cb);
-                    waits = true;
-                }
+            };
+            auto ticket = std::make_shared<Ticket>();
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                ++closing_calls;
             }
-        }
-        if (start.has_value()) begin_async(*held, *start);
-        if (!waits) answer(cb, std::move(at_once));
+            ticket->lease = shared_from_this();
+            (void)BackgroundCall::start(
+                s, "close_route", params, [ticket](const Result<std::vector<std::uint8_t>>&) {}, /*outlives_close=*/true);
+        });
     }
-
-    Result<void> renew_if_due() {
-        if (g_in_lease_hook == this) {
-            auto r = in_hook();
-            if (!r) return unexpected(std::move(r).error());
-            return {};
-        }
-        if (!is_non_blocking_thread()) {
-            std::optional<Failure> renewal;
-            auto r = acquire(std::nullopt, 0, &renewal);
-            if (!r) return unexpected(std::move(r).error());
-            if (renewal.has_value()) return unexpected(std::move(*renewal));
-            return {};
-        }
-        const std::uint64_t t = now();
-        std::vector<Route> drop;
-        const AtEnd release_drop([&]() noexcept { release_routes(drop); });
-        std::optional<Ask> start;
-        std::optional<Renewal> held;
+    void close_answered() noexcept {
+        std::vector<DoneCallback> done;
         {
             std::lock_guard<std::mutex> lock(mu);
-            if (closed_locked()) return unexpected(closed_failure());
-            drop = sweep_locked();
-            if ((!usable_locked(0) || due_locked(t, std::nullopt)) && !renewing) {
-                start = ask_locked();
-                renewing = true;
-                held.emplace(*this);
-            }
-        }
-        if (start.has_value()) begin_async(*held, *start);
-        return {};
-    }
-
-    void close() noexcept {
-        std::vector<Route> drop;
-        std::optional<PreparedCall> call;
-        std::string rid;
-        decltype(waiters) dropped_waiters;
-        decltype(hooks) dropped_hooks;
-        decltype(carried) carried_subs;
-        {
-            std::lock_guard<std::mutex> lock(mu);
-            if (closed) return;
-            closed = true;
-            carried_subs.swap(carried);
-            catch_all([&] {
-                if (current) drop.push_back(current);
-                for (Route& r : retired) drop.push_back(std::move(r));
-                rid = route_id;
-            });
-            current = Route{};
-            retired.clear();
-            call = std::move(pending);
-            pending.reset();
-            dropped_waiters.swap(waiters);
-            dropped_hooks.swap(hooks);
+            --closing_calls;
+            catch_all([&] { done = take_closers_locked(); });
         }
         cv.notify_all();
+        tell_closed(std::move(done));
+    }
+
+    bool all_done_locked() const noexcept { return closed && !renewing && closing_calls == 0; }
+    std::vector<DoneCallback> take_closers_locked() {
+        return all_done_locked() ? std::exchange(closers, {}) : std::vector<DoneCallback>{};
+    }
+    void tell_closed(std::vector<DoneCallback> done) noexcept {
+        for (auto& cb : done) {
+            catch_all([&] {
+                (void)post([self = shared_from_this(), cb = std::move(cb)] {
+                    self->call_back("lease_closed", [&] { cb(); });
+                });
+            });
+        }
+    }
+
+    // `by_set`: the route set that closes, which cancels an open too. Else one that has been asked for goes on, and its
+    // route is closed when the answer names it.
+    void close(const std::shared_ptr<State>& by_set) noexcept {
+        const std::shared_ptr<State> s = by_set ? by_set : set.lock();
+        // What the lease lets go of, outside `mu` and on this thread: the module's callbacks with what they captured.
+        std::vector<Route> drop;
+        LeaseReplacedCallback dropped_hook;
+        EndCallback dropped_end;
+        std::vector<Waiter> dropped_waiters;
+        std::deque<Task> dropped_tasks;
+        std::vector<std::weak_ptr<CarriedSub>> carried_subs;
+        std::string rid;
+        std::shared_ptr<Job> job;
+        std::shared_ptr<BackgroundCall> call;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            job = running.lock();
+            if (job && (by_set || !job->reopen)) call = job->call;
+            if (!closed) {
+                closed = true;
+                dropped_hook = std::move(on_replaced);
+                on_replaced = {};
+                dropped_end = std::move(on_end);
+                on_end = {};
+                dropped_waiters.swap(waiters);
+                dropped_tasks.swap(tasks);
+                carried_subs.swap(carried);
+                catch_all([&] {
+                    if (current) drop.push_back(current);
+                    for (Route& r : retired) drop.push_back(std::move(r));
+                });
+                current = Route{};
+                retired.clear();
+                if (opened && !std::exchange(route_closed, true)) catch_all([&] { rid = route_id; });
+            }
+        }
+        cv.notify_all();
+        if (call) call->release();
         call.reset();
-        // [ROUTE-LEASE R6] Its carried subscriptions end, without their `on_end`.
+        job.reset();
+        // [ROUTE-LEASE R6] Its carried subscriptions end, without their `on_end`; an end that was still to be told too.
         for (const auto& w : carried_subs) {
             if (const auto c = w.lock()) carried_end(*c);
         }
+        for (const Task& task : dropped_tasks) {
+            for (const auto& c : task.ended) carried_end(*c);
+        }
         release_routes(drop);
-        // [ROUTE-LEASE R4] Never re-opened; closed at the Runtime where this thread may block. On a confined or
-        // non-blocking thread the route is left to its expiry.
-        if (!rid.empty() && !is_non_blocking_thread()) {
-            if (const std::shared_ptr<State> s = live_set()) {
-                catch_all([&] {
-                    (void)RouteSet::call_rc_raw_in(s, "close_route", encode_close_route_request(rid, std::nullopt));
-                });
+        close_by_name(s, rid, /*may_block=*/true);
+    }
+
+    // [ROUTE-LEASE R8] Closes, and tells when nothing of the lease runs any more.
+    void close_async(DoneCallback cb) noexcept {
+        close(nullptr);
+        if (!cb) return;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!all_done_locked()) {
+                catch_all([&] { closers.push_back(cb); });
+                return;
             }
         }
+        call_back("lease_closed", [&] { cb(); });
+    }
+
+    // [ROUTE-LEASE R11; G1409] Its remote binding is released, on a thread that may wait. In order: no use begins and
+    // none is left, the route is closed by its name, the handles are released, the consumer is told, unless it is
+    // silenced, and the lease is closed.
+    void end_with_binding(const std::shared_ptr<State>& s) noexcept {
+        std::vector<Route> drop;
+        std::string rid;
+        std::shared_ptr<Job> job;
+        std::shared_ptr<BackgroundCall> call;
+        bool tells = false;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!closed && !over.has_value()) {
+                over = ErrorCode::NotReady;
+                tells = true;
+            }
+            job = running.lock();
+            if (job && !job->reopen) call = job->call;
+        }
+        cv.notify_all();
+        if (call) call->release();
+        call.reset();
+        job.reset();
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [this] { return !renewing && closing_calls == 0; });
+            if (closed) return;
+            catch_all([&] {
+                if (current) drop.push_back(std::exchange(current, Route{}));
+                for (Route& r : retired) drop.push_back(std::move(r));
+            });
+            retired.clear();
+            if (opened && !std::exchange(route_closed, true)) catch_all([&] { rid = route_id; });
+        }
+        close_by_name(s, rid, /*may_block=*/true);
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [this] { return closing_calls == 0; });  // destroy's sweep on a thread that may not block
+        }
+        release_routes(drop);
+        if (tells) {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!closed) catch_all([&] { tell_end_locked(ErrorCode::NotReady); });
+        }
+        if (core != nullptr && core->confined && core->module_thread) {
+            (void)core->module_thread->call_sync([this] { run_tasks(); });
+        } else {
+            run_tasks();
+        }
+        {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [this] { return !tasks_running; });
+        }
+        close(s);
     }
 
     std::string runtime_route_id() {
@@ -5117,89 +5929,167 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
     std::optional<std::uint64_t> current_expires_at() {
         std::lock_guard<std::mutex> lock(mu);
-        return expires_at;
+        return term.end.has_value() ? std::optional<std::uint64_t>(term.end->wall) : std::nullopt;
     }
 };
 
-inline void close_lease(LeaseShared& lease) noexcept { lease.close(); }
+template <class F>
+Result<std::shared_ptr<BackgroundCall>> BackgroundCall::start(const std::shared_ptr<RouteSet::State>& set,
+                                                              std::string_view method,
+                                                              const std::vector<std::uint8_t>& params, F on_answer,
+                                                              bool outlives_close) {
+    auto self = std::make_shared<BackgroundCall>();
+    CompletionCallback cb([self, fn = std::move(on_answer)](Result<std::vector<std::uint8_t>> raw) mutable {
+        self->release();  // inside its own completion: handed off (IF l.2043)
+        fn(std::move(raw));
+    });
+    auto prep = RouteSet::prepare_rc_worker_in(set, method, params, std::nullopt, std::move(cb), CompletionCallback{},
+                                               /*sensitive_resp=*/false, nullptr, nullptr, nullptr, outlives_close);
+    if (!prep) return unexpected(std::move(prep).error());
+    PreparedCall call = std::move(*prep);
+    if (auto st = call.submit(); !st) return unexpected(std::move(st).error());
+    std::lock_guard<std::mutex> lock(self->mu);
+    if (!self->over) self->call.emplace(std::move(call));
+    return self;
+}
+
+inline void close_lease(LeaseShared& lease, const std::shared_ptr<void>& by_set) noexcept {
+    lease.close(std::static_pointer_cast<LeaseShared::State>(by_set));
+}
+
+// The consumer's hold of a lease: its copies share it, and so does each subscription that the lease carries. With the
+// last one the lease closes. The lease's own parts (a helper thread, a call's completion, a posted task) hold the lease
+// only.
+struct LeaseHold {
+    std::shared_ptr<LeaseShared> lease;
+    explicit LeaseHold(std::shared_ptr<LeaseShared> l) noexcept : lease(std::move(l)) {}
+    LeaseHold(const LeaseHold&) = delete;
+    LeaseHold& operator=(const LeaseHold&) = delete;
+    ~LeaseHold() { lease->close(nullptr); }
+};
 
 }  // namespace detail
 
+inline void RouteSet::end_leases() noexcept {
+    const std::shared_ptr<State> state = state_;
+    if (!state) return;
+    for (const auto& weak : state->known_leases()) {
+        if (const auto lease = weak.lock()) lease->end_with_binding(state);
+    }
+}
+
 // [ROUTE-LEASE] One route kept usable for as long as a consumer needs it: renewed ahead of its expiry, or after its
-// handle's end, onto a new handle (R2), re-opened after the route's end (R4), the replaced handles kept until their own
-// end (R5), and a hook that carries subscriptions to each new handle (R6). Copies share one lease. Made by
-// `RouteSet::lease`; closed with its route set.
+// handle's end (R2), re-opened after the route's end (R4). A renewal keeps the handle and its subscriptions wherever the
+// Runtime applied it to them. Where a new handle is needed, the old one is kept until its own end (R5), the lease
+// carries its subscriptions over, and a hook tells (R6). Made by `RouteSet::lease`.
 //
-// Off a confined module's thread a use may block on the renewal or the open. On it (R8) they run as prepared Runtime
-// Control calls: `route` hands out the current handle while it has the deadline left, and refuses with `NOT_READY`
-// (retry-safe, nothing dispatched) meanwhile; `route_async` calls back once a handle has it.
+// Copies share one lease, and so does each subscription made through it. It is closed by `close`, with its route set, or
+// with the last copy.
+//
+// Off a confined module's thread a use may block on the renewal or the open. On it (R8) they run in the background:
+// `route` hands out the current handle while it has the deadline left, and refuses with `NOT_READY` (retry-safe, nothing
+// dispatched) meanwhile; `route_async` calls back once a handle has it.
+//
+// The lease's callbacks (R12) run after its own work and never under its lock: on the module thread of a confined
+// instance; else on the thread of the use that found them due, or on the service thread when that use is made inside a
+// route's handler or a completion. Each may close the lease. Off the module thread, one that another thread has begun
+// may still run when `close` returns.
 class RouteLease {
 public:
     RouteLease() noexcept = default;
-    explicit operator bool() const noexcept { return shared_ != nullptr; }
+    explicit operator bool() const noexcept { return hold_ != nullptr; }
 
     // The handle for a call that needs `deadline_ms` (none: any time left). It renews first when due (R2) or when the
-    // handle's end was reported, and opens a new route when the renewal says the route ended (R4). A failed renewal
-    // keeps the current handle while it has the deadline left.
+    // handle's end was reported, and opens a new route when a refused renewal finds the handle gone (R4). A failed
+    // renewal keeps the current handle while it has the deadline left.
     Result<Route> route(std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
-        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
-        return shared_->acquire(deadline_ms, 0);
+        if (!hold_) return unexpected(empty_failure());
+        return hold_->lease->acquire({deadline_ms, 0, false});
     }
 
     // [ROUTE-LEASE R7] A handle other than `refused`, which refused a call with a code that `retry_is_safe` allows:
     // after a renewal, or an open when the route ended. The failure when there is none.
     Result<Route> route_instead_of(const Route& refused, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
-        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
-        return shared_->acquire(deadline_ms, refused.route_id());
+        if (!hold_) return unexpected(empty_failure());
+        return hold_->lease->acquire({deadline_ms, refused.route_id(), false});
     }
 
     // [ROUTE-LEASE R8] Calls `on_route` with a handle that has `deadline_ms` left, or with the renewal's or the open's
-    // failure: at once when the current handle has it, else when the renewal or the open ends. On a confined module's
-    // thread it never blocks and calls back there; elsewhere it is `route`, called back before it returns. A lease
-    // that is closed meanwhile calls back no more.
+    // failure: at once when the current handle has it, or when no renewal can give it; else when the renewal or the open
+    // ends. On a confined module's thread it never blocks and calls back there; elsewhere it is `route`, called back
+    // before it returns. A lease that is closed meanwhile calls back no more.
     void route_async(std::optional<std::uint64_t> deadline_ms, LeaseRouteCallback on_route) const {
-        if (!shared_) {
-            if (on_route) on_route(unexpected(Failure(ErrorCode::NotReady, "the lease is empty")));
+        if (!hold_) {
+            if (on_route) on_route(unexpected(empty_failure()));
             return;
         }
-        shared_->route_async(deadline_ms, std::move(on_route));
+        hold_->lease->route_async(deadline_ms, std::move(on_route));
     }
 
     // [ROUTE-LEASE R6] For a consumer that only listens, and so never uses the lease for a call: renews when due and
-    // re-opens when the route ended. Call it at least once per max(validity / 10, 5 s). Off a confined module's thread
-    // it answers a failed renewal, the current handle staying; on it, the renewal runs in the background.
+    // re-opens when the route ended. Call it from a loop or a timer, at most half of max(validity / 10, 5 s) apart; once
+    // a second is a good default. Off a confined module's thread it answers a failed renewal, the current handle
+    // staying: act on it, since nothing else tells a listener that the lease has nothing for it. On that thread the
+    // renewal runs in the background, and only a lease that is over or closed is refused.
     Result<void> renew_if_due() const {
-        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
-        return shared_->renew_if_due();
+        if (!hold_) return unexpected(empty_failure());
+        return hold_->lease->renew_if_due();
     }
 
-    // [ROUTE-LEASE R6] A typed subscription that the lease carries. It is made on the current handle, then, at each
-    // replacement and before the hook runs, on the new handle, with the part on the old one ended after it. The consumer
-    // holds one `Subscription` throughout; `unsubscribe` or its end stops it.
-    // - `on_end` hears only the subscription's own end: the SDK's (MODULE_ERROR, as `Route::subscribe`'s), or a
-    //   resubscription refused with a contract error (that code). A handle's end is carried past. A resubscription
-    //   refused with NOT_AUTHORISED, NOT_READY or TRANSPORT_ERROR is tried again at the next replacement, and the old
-    //   part delivers until its handle ends. A closed lease ends it without `on_end`.
-    // - During a replacement both parts may deliver, the same event too, and in shared mode on two threads at once.
-    //   Nothing is replayed, and a gap is possible (R6). A consumer that only listens calls `renew_if_due`.
+    // [ROUTE-LEASE R2; G1411] One renewal although none is due, also in the pause after one that gained nothing. For a
+    // listener whose provider ends an admission that had no traffic for a while (R11). It answers success when the
+    // Runtime renewed the route and the lease has a handle, also when nothing was gained. While a renewal runs it takes
+    // that one's answer. On a confined module's thread it only begins it: `renew_now_async` calls back with the answer,
+    // and elsewhere before it returns.
+    Result<void> renew_now() const {
+        if (!hold_) return unexpected(empty_failure());
+        return hold_->lease->renew_now();
+    }
+    void renew_now_async(LeaseDoneCallback on_done) const {
+        if (!hold_) {
+            if (on_done) on_done(unexpected(empty_failure()));
+            return;
+        }
+        hold_->lease->renew_now_async(std::move(on_done));
+    }
+
+    // [ROUTE-LEASE R2; G1411] How many milliseconds the current handle still lives, as far as the lease knows: the
+    // largest value when it has no known end, none when there is no live handle. It asks the Runtime nothing.
+    std::optional<std::uint64_t> left_ms() const {
+        return hold_ ? hold_->lease->left_ms() : std::optional<std::uint64_t>();
+    }
+
+    // [ROUTE-LEASE R6] A typed subscription that the lease carries. It is made on the current handle, and stays there
+    // across each renewal that keeps the handle. At a replacement, before the hook runs, it goes on on the new handle:
+    // subscribed there first, then ended on the old one, whose events that were waiting for the handler come first. The
+    // consumer holds one `Subscription` throughout; `unsubscribe` or its end stops it.
+    // - `on_end` hears the subscription's own end, once: the Runtime's (`NOT_AUTHORISED` when the consumer may no longer
+    //   receive the event), the SDK's (`MODULE_ERROR`, as `Route::subscribe`'s), a resubscription refused with a
+    //   contract error (that code), or the lease's end (R11). A handle's end is none, and is carried past. A
+    //   resubscription refused with NOT_AUTHORISED, NOT_READY or TRANSPORT_ERROR is tried again at the next replacement,
+    //   and the old part goes on until its handle ends. A closed lease ends it without `on_end`.
+    // - An event may come twice at a replacement. Nothing is replayed, and a gap is possible when the old session ended
+    //   before the new part was made (R6): read the state again where that matters. A consumer that only listens calls
+    //   `renew_if_due`.
     template <class Ev, class OnEvent>
     Result<Subscription> subscribe(std::string_view event_name, OnEvent&& on_event, EndCallback on_end = {},
                                    bool sensitive = false,
                                    std::size_t delivery_bound = kMaxSubscriptionDeliveries) const {
-        if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "the lease is empty"));
+        if (!hold_) return unexpected(empty_failure());
         auto fn = std::make_shared<std::decay_t<OnEvent>>(std::forward<OnEvent>(on_event));
         std::string name(event_name);
-        return shared_->subscribe_carried(
-            [fn, name, sensitive, delivery_bound](const Route& r, EndCallback end) {
-                return r.subscribe<Ev>(
-                    name, [fn](Ev& ev) { (*fn)(ev); }, std::move(end), sensitive, delivery_bound);
+        return hold_->lease->subscribe_carried(
+            [fn, name, sensitive, delivery_bound](const Route& r, EndCallback end, bool held) {
+                return r.subscribe_part(name, delivery_bound,
+                                        Route::typed_handler<Ev>(name, [fn](Ev& ev) { (*fn)(ev); }, sensitive),
+                                        std::move(end), held);
             },
-            std::move(on_end));
+            std::move(on_end), hold_);
     }
 
     // [ROUTE-LEASE R7] `f(route)` on the lease's handle, and once more on another one when it failed with a code that
     // `retry_is_safe` allows. `f` returns a `Result`. Build the request outside it, so a retry reuses its idempotency
-    // values.
+    // values. The lease's own refusal is not retried: no handle refused anything.
     template <class F>
     std::invoke_result_t<F&, const Route&> call(F&& f, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
         using R = std::invoke_result_t<F&, const Route&>;
@@ -5213,23 +6103,33 @@ public:
     }
 
     // The Runtime's identifier of the current route (`RouteRecordSummary::route_id`), empty before the first open.
-    std::string runtime_route_id() const { return shared_ ? shared_->runtime_route_id() : std::string(); }
-    // The current route's `expires_at`, Unix milliseconds; none when it has no validity end or before the first open.
+    std::string runtime_route_id() const { return hold_ ? hold_->lease->runtime_route_id() : std::string(); }
+    // The end that the lease counts to, Unix milliseconds: the route's `expires_at`, or the earlier end of a remote
+    // session or of an admission (R2). None when it knows none, or before the first open.
     std::optional<std::uint64_t> expires_at() const {
-        return shared_ ? shared_->current_expires_at() : std::optional<std::uint64_t>();
+        return hold_ ? hold_->lease->current_expires_at() : std::optional<std::uint64_t>();
     }
 
-    // Releases the lease's handles and, off a confined module's thread, closes its route at the Runtime. The lease opens
-    // nothing more, and calls no waiting `route_async` callback.
+    // Releases the lease's handles and closes its route at the Runtime. The lease opens nothing more, and calls no
+    // callback any more; what they captured goes on this thread. It returns at once on a confined module's thread, where
+    // `close_route` and a handle that is being made end in the background: `close_async` calls back when they have.
     void close() const noexcept {
-        if (shared_) shared_->close();
+        if (hold_) hold_->lease->close(nullptr);
+    }
+    void close_async(DoneCallback on_closed) const noexcept {
+        if (hold_) {
+            hold_->lease->close_async(std::move(on_closed));
+        } else if (on_closed) {
+            catch_all([&] { on_closed(); });
+        }
     }
 
 private:
     friend class RouteSet;
-    explicit RouteLease(std::shared_ptr<detail::LeaseShared> shared) noexcept : shared_(std::move(shared)) {}
+    explicit RouteLease(std::shared_ptr<detail::LeaseHold> hold) noexcept : hold_(std::move(hold)) {}
+    static Failure empty_failure() { return Failure(ErrorCode::NotReady, "the lease is empty"); }
 
-    std::shared_ptr<detail::LeaseShared> shared_;
+    std::shared_ptr<detail::LeaseHold> hold_;
 };
 
 inline Result<RouteLease> RouteSet::lease(const RouteRequest& request, LeaseOptions options) const {
@@ -5244,16 +6144,30 @@ inline Result<RouteLease> RouteSet::lease(const RouteRequest& request, LeaseOpti
     auto shared = std::make_shared<detail::LeaseShared>();
     shared->set = state;
     shared->set_closes = state->closes.load(std::memory_order_acquire);
+    shared->remote_rc_id = state->remote_rc_id;
     shared->core = state->core;
+    shared->silence = state->silence;
     shared->request = request;
     shared->clock = std::move(options.clock);
+    shared->monotonic = std::move(options.monotonic);
     shared->on_replaced = std::move(options.on_replaced);
+    shared->on_end = std::move(options.on_end);
+    if (state->is_remote) {
+        const auto remote = state->remote_rc.lock();
+        if (!remote || !remote->is_live()) {
+            return unexpected(Failure(ErrorCode::NotReady, "the remote Runtime Control binding is released"));
+        }
+        // [ROUTE-LEASE R11] None under Mutual Runtime Enrollment.
+        if (remote->admission_valid_until != 0u) {
+            shared->term.cap = detail::LeaseLimit::at_wall(remote->admission_valid_until, shared->now());
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(state->mu);
         std::erase_if(state->leases, [](const std::weak_ptr<detail::LeaseShared>& w) { return w.expired(); });
         state->leases.push_back(shared);
     }
-    return RouteLease(std::move(shared));
+    return RouteLease(std::make_shared<detail::LeaseHold>(std::move(shared)));
 }
 
 // [ROUTE-LEASE R9] What a generated typed client calls through: one handle, or a lease's at each call, retried as

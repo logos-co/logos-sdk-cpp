@@ -13,6 +13,7 @@
 #include "expected.hpp"
 #include "failure.hpp"
 #include "guard.hpp"
+#include "lease_term.hpp"
 #include "owner.hpp"
 #include "payload.hpp"
 #include "provider.hpp"

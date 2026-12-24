@@ -379,6 +379,10 @@ struct InstanceCore : std::enable_shared_from_this<InstanceCore> {
     mutable std::size_t binding_uses = 0;
     bool bindings_ended = false;
 
+    // Destroy's step 2 is over: the author's `destroy()` has returned, and no route lease calls the module back any
+    // more (ROUTE-LEASE R12). What it captured may be gone.
+    std::atomic<bool> module_gone{false};
+
     // Shared per-binding Runtime Control subscription hub (one `observe_subscription_end`
     // registration per binding, INTERFACE l.1475; created lazily by `consumer.hpp`).
     mutable std::mutex rc_sub_hub_mu;
@@ -1428,12 +1432,18 @@ struct ProviderContext {
         // publisher are still running [G437]; inline in shared mode).
         if (instance) {
             if (core->confined && core->module_thread) {
-                core->module_thread->call_sync([&] { guarded_destroy([&] { instance->destroy(); }); },
-                                               /*system=*/true);
+                // The flag on the module thread too: what is queued behind it there must see it.
+                core->module_thread->call_sync(
+                    [&] {
+                        guarded_destroy([&] { instance->destroy(); });
+                        core->module_gone.store(true, std::memory_order_release);
+                    },
+                    /*system=*/true);
             } else {
                 guarded_destroy([&] { instance->destroy(); });
             }
         }
+        core->module_gone.store(true, std::memory_order_release);
 
         // Step 3: close lanes (queued -> NOT_READY, join running workers); then wait up to 2 s
         // for any remaining outstanding invocations and complete survivors NOT_READY (G338).
