@@ -29,7 +29,8 @@
 #include <unordered_map>
 #include <vector>
 
-namespace lease_mock {
+// Hidden, as the SDK's types that it holds are (gcc 13 refuses a more visible holder).
+namespace lease_mock LOGOS_SDK_HIDDEN {
 
 using namespace logos::sdk;
 using Detail = ::logos::invalid_params_detail;
