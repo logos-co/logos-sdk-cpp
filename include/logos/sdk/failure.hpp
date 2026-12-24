@@ -39,16 +39,30 @@
 
 LOGOS_SDK_BEGIN
 
+// [ROUTE-LEASE R7] Why this SDK refused a blocking call before it asked the binding. The code is NOT_READY, as when a
+// handle refused, but a route lease's retry goes by the cause.
+enum class OwnRefusal : std::uint8_t {
+    None,     // not such a refusal
+    Thread,   // the calling thread may not block: another handle is refused as well
+    Handler,  // made inside a handler of the handle's own route: another handle may take it
+};
+
 struct Failure {
     ErrorCode code = ErrorCode::Module;
     std::optional<std::string> message;
     std::vector<std::uint8_t> detail;  // an encoded `logos.invalid_params_detail`; empty: none
+    OwnRefusal own_refusal = OwnRefusal::None;
 
     Failure() = default;
     explicit Failure(ErrorCode c) : code(c) {}
     Failure(ErrorCode c, std::string m) : code(c), message(std::move(m)) {}
     Failure(ErrorCode c, std::string m, std::vector<std::uint8_t> d)
         : code(c), message(std::move(m)), detail(std::move(d)) {}
+    static Failure refused_here(OwnRefusal why, std::string m) {
+        Failure f(ErrorCode::NotReady, std::move(m));
+        f.own_refusal = why;
+        return f;
+    }
 
     Failure(const Failure&) = default;
     Failure& operator=(const Failure& o) {
@@ -57,10 +71,12 @@ struct Failure {
             code = o.code;
             message = o.message;
             detail = o.detail;
+            own_refusal = o.own_refusal;
         }
         return *this;
     }
-    Failure(Failure&& o) noexcept : code(o.code), message(std::move(o.message)), detail(std::move(o.detail)) {
+    Failure(Failure&& o) noexcept
+        : code(o.code), message(std::move(o.message)), detail(std::move(o.detail)), own_refusal(o.own_refusal) {
         o.wipe_all();
     }
     Failure& operator=(Failure&& o) noexcept {
@@ -69,6 +85,7 @@ struct Failure {
             code = o.code;
             message = std::move(o.message);
             detail = std::move(o.detail);
+            own_refusal = o.own_refusal;
             o.wipe_all();
         }
         return *this;

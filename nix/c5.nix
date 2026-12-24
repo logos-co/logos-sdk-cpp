@@ -154,10 +154,10 @@ let
             exit 1
           }
 
-          # [ROUTE-LEASE R10] 15 cases under each of the 5 orders, and `retry` under `endWithin`.
+          # [ROUTE-LEASE R10] 16 cases under each of the 5 orders, and `retry` under `endWithin`.
           leases=$(grep -c '^\[PASS\] lease\[' out_consumer.txt || true)
-          test "$leases" -eq 76 || {
-            echo "FAIL: watch_module passed $leases lease rows, not 76" >&2
+          test "$leases" -eq 81 || {
+            echo "FAIL: watch_module passed $leases lease rows, not 81" >&2
             exit 1
           }
 
@@ -167,10 +167,10 @@ let
             --provider:${meterMod}/lib/libmeter_module.${ext} \
             --provider-module:meter_module \
             --lease-confined | tee out_confined.txt
-          # [ROUTE-LEASE R8] 6 cases under each of the 5 orders.
+          # [ROUTE-LEASE R8] 7 cases under each of the 5 orders.
           confined=$(grep -c '^\[PASS\] lease\[confined' out_confined.txt || true)
-          test "$confined" -eq 30 || {
-            echo "FAIL: the confined watch_module passed $confined lease rows, not 30" >&2
+          test "$confined" -eq 35 || {
+            echo "FAIL: the confined watch_module passed $confined lease rows, not 35" >&2
             exit 1
           }
 

@@ -769,6 +769,186 @@ TEST(lease_retries_no_more_than_once) {
     CHECK_EQ(other.runtime_route_id(), std::string("route-2"));
 }
 
+// [ROUTE-LEASE R7] A thread that may not block is refused by this SDK, on every handle: no retry, and nothing starts,
+// not even the renewal that is due. With a Runtime that refuses, a retry would open a second route.
+TEST(lease_blocking_call_where_none_may_block_starts_nothing) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client(lease);
+    CHECK(lease.route().has_value());
+    f.now = kT0 + kValidity - 1000;  // due
+    {
+        const NonBlockingThreadGuard guard;
+        for (int i = 0; i < 6; ++i) {
+            if (i == 5) f.rc.renew_code = LOGOS_ERR_NOT_READY;
+            auto r = client.call_typed<Detail, Detail>("m", Detail{});
+            CHECK(!r.has_value() && r.error().code == ErrorCode::NotReady);
+        }
+        CHECK_EQ(f.rc.prepared_count(), 0u);
+    }
+    f.rc.renew_code = LOGOS_OK;
+    // The app's own function is given the handle, so the lease knows the cause only from what it returns.
+    f.now = kT0;
+    int attempts = 0;
+    {
+        const NonBlockingThreadGuard guard;
+        auto r = lease.call([&](const Route& route) {
+            ++attempts;
+            return route.call_raw("m", kEmptyMap);
+        });
+        CHECK(!r.has_value() && !retry_is_safe(r.error()));
+        CHECK_EQ(f.rc.prepared_count(), 0u);
+    }
+    CHECK_EQ(attempts, 1);
+    CHECK_EQ(f.rc.renews.load(), 0);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+    CHECK_EQ(f.rc.handle_count(), 1u);
+    CHECK_EQ(f.rc.handle(0).calls.load(), 0);
+    CHECK_EQ(f.replacements(), 0u);
+}
+
+// [ROUTE-LEASE R4, R7] Inside a handler of its route a handle refuses a blocking call. Another handle for the same
+// route takes it; when the Runtime refuses the renewal, the first failure stands and no second route opens, unless the
+// handle has ended.
+TEST(lease_blocking_call_in_a_handler_opens_no_second_route) {
+    enum class Handle { Lives, HasEnded, EndsMeanwhile };
+    for (const Handle handle : {Handle::Lives, Handle::HasEnded, Handle::EndsMeanwhile}) {
+        const bool lives = handle == Handle::Lives;
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::atomic<int> code{-1};
+        auto sub = client.subscribe<Detail>("e", [&](const Detail&) {
+            if (handle == Handle::HasEnded) f.rc.handle(1).end(LOGOS_ERR_TRANSPORT);
+            auto r = client.call_typed<Detail, Detail>("m", Detail{});
+            code = r ? 0 : static_cast<int>(r.error().code);
+        });
+        CHECK(sub.has_value());
+        f.rc.handle(0).deliver(numbered(1));
+        CHECK(eventually([&] { return code.load() == 0; }));
+        CHECK(eventually([&] { return f.rc.handle(1).subscriptions() == 1u; }));
+        CHECK_EQ(f.rc.handle_count(), 2u);
+        CHECK_EQ(f.rc.renews.load(), 1);
+        CHECK_EQ(f.rc.establishes.load(), 1);
+        code = -1;
+        f.rc.renew_code = LOGOS_ERR_NOT_READY;
+        if (handle == Handle::EndsMeanwhile) {
+            f.rc.before_blocking = [&](std::string_view method) {
+                if (method == "renew_route") f.rc.handle(1).end(LOGOS_ERR_TRANSPORT);
+            };
+        }
+        f.rc.handle(1).deliver(numbered(2));
+        CHECK(eventually([&] { return code.load() != -1; }));
+        CHECK_EQ(code.load(), lives ? static_cast<int>(LOGOS_ERR_NOT_READY) : 0);
+        CHECK_EQ(f.rc.renews.load(), 2);
+        CHECK_EQ(f.rc.establishes.load(), lives ? 1 : 2);
+        CHECK_EQ(f.rc.handle_count(), lives ? 2u : 3u);
+    }
+}
+
+// [ROUTE-LEASE R4, R7] A call that the Runtime refused waits for the renewal that a handler's call began. That refusal
+// counts, so the refused renewal opens the route again, for both.
+TEST(lease_refused_call_joins_a_renewal_begun_in_a_handler) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client(lease);
+    std::atomic<bool> renewing{false};
+    std::atomic<bool> go{false};
+    f.rc.before_blocking = [&](std::string_view method) {
+        if (method != "renew_route") return;
+        renewing = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    std::atomic<int> code{-1};
+    auto sub = client.subscribe<Detail>("e", [&](const Detail&) {
+        auto r = client.call_typed<Detail, Detail>("m", Detail{});
+        code = r ? 0 : static_cast<int>(r.error().code);
+    });
+    CHECK(sub.has_value());
+    f.rc.renew_code = LOGOS_ERR_NOT_READY;
+    std::atomic<bool> has_handle{false};
+    std::atomic<bool> asked{false};
+    std::atomic<int> other{-1};
+    // It has its handle before the renewal begins, and is refused while that runs.
+    std::thread caller([&] {
+        int attempts = 0;
+        auto r = lease.call([&](const Route& route) {
+            const bool first = ++attempts == 1;
+            has_handle = true;
+            if (first) {
+                (void)eventually([&] { return renewing.load(); });
+                f.rc.handle(0).code = LOGOS_ERR_NOT_READY;
+            }
+            auto out = route.call_raw("m", kEmptyMap);
+            if (first) asked = true;
+            return out;
+        });
+        other = r ? 0 : static_cast<int>(r.error().code);
+    });
+    CHECK(eventually([&] { return has_handle.load(); }));
+    f.rc.handle(0).deliver(numbered(1));
+    CHECK(eventually([&] { return asked.load(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // until it waits
+    go = true;
+    caller.join();
+    CHECK(eventually([&] { return code.load() != -1; }));
+    CHECK_EQ(other.load(), 0);
+    CHECK_EQ(code.load(), 0);
+    CHECK_EQ(f.rc.renews.load(), 1);
+    CHECK_EQ(f.rc.establishes.load(), 2);
+}
+
+// [ROUTE-LEASE R6, R7; G1412] Such a call replaces the handle whose handler is running. Events that wait behind it are
+// heard once each and in their order, although each of their handlers calls too.
+TEST(lease_call_in_a_handler_loses_no_event) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client(lease);
+    std::mutex mu;
+    std::vector<std::uint64_t> heard;
+    std::atomic<bool> go{false};
+    std::atomic<int> inside{0};
+    std::atomic<int> failed{0};
+    auto sub = client.subscribe<Detail>("e", [&](const Detail& d) {
+        inside.fetch_add(1);
+        (void)eventually([&] { return go.load(); });
+        if (!client.call_typed<Detail, Detail>("m", Detail{})) failed.fetch_add(1);
+        std::lock_guard<std::mutex> lock(mu);
+        heard.push_back(number_of(d));
+    });
+    CHECK(sub.has_value());
+    const auto count = [&] {
+        std::lock_guard<std::mutex> lock(mu);
+        return heard.size();
+    };
+    std::uint64_t next = 0;
+    std::vector<std::uint64_t> sent;
+    for (int round = 0; round < 3; ++round) {
+        const std::size_t at = f.rc.handle_count() - 1;
+        CHECK_EQ(f.rc.handle(at).subscriptions(), 1u);
+        go = false;
+        const int before = inside.load();
+        for (int i = 0; i < 4; ++i) {
+            sent.push_back(++next);
+            f.rc.handle(at).deliver(numbered(next));
+        }
+        CHECK(eventually([&] { return inside.load() == before + 1; }));  // one runs, three wait
+        go = true;
+        CHECK(eventually([&] { return count() == sent.size(); }));
+        // The subscription goes on on the newest handle alone.
+        CHECK(eventually([&] {
+            const std::size_t last = f.rc.handle_count() - 1;
+            return last > at && f.rc.handle(last).subscriptions() == 1u && f.rc.handle(at).subscriptions() == 0u;
+        }));
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        CHECK(heard == sent);
+    }
+    CHECK_EQ(failed.load(), 0);
+    CHECK_EQ(f.rc.establishes.load(), 1);
+}
+
 // --- R9, and the lease's end ---------------------------------------------------------------------------
 
 TEST(lease_typed_client_follows_the_lease) {

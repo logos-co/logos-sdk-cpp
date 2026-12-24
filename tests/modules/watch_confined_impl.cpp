@@ -202,6 +202,13 @@ public:
                 co_return make_answer(r ? 0u : code_of(r.error()), lease.expires_at().value_or(0u),
                                       lease.runtime_route_id());
             }
+            case 53u: {  // [ROUTE-LEASE R7] A blocking call, which this thread refuses.
+                ::meter::Read_request mr;
+                mr.channel = req.channel;
+                auto resp = MeterModuleClient(lease).read(mr);
+                if (!resp) co_return make_answer(code_of(resp.error()), 0u, lease.runtime_route_id());
+                co_return make_answer(0u, resp->reading.value, lease.runtime_route_id());
+            }
             case 52u: {
                 const auto left = lease.left_ms();
                 if (!left) co_return make_answer(static_cast<std::uint32_t>(LOGOS_ERR_NOT_READY), 0u, "");

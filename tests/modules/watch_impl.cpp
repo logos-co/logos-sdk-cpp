@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -35,6 +36,7 @@ using logos::client::MeterModuleClient;
 using logos::module::WatchModuleBase;
 
 constexpr std::uint32_t kPending = 255u;
+constexpr std::uint32_t kNoCall = 0xffffffffu;  // no channel: op 54 asks for nothing
 
 std::uint32_t code_of(const Failure& f) noexcept { return static_cast<std::uint32_t>(static_cast<int>(f.code)); }
 
@@ -148,11 +150,13 @@ struct RouteEntry {
 };
 
 // Subscribes to the meter's changes on `route`, counting them into `counters` (op 6's handler).
-Result<Subscription> subscribe_changes(const MeterModuleClient& client, const std::shared_ptr<Counters>& counters) {
+// `then` runs at the end of each event's handler.
+Result<Subscription> subscribe_changes(const MeterModuleClient& client, const std::shared_ptr<Counters>& counters,
+                                       std::function<void()> then = {}) {
     auto c_ev = counters;
     auto c_end = counters;
     return client.subscribe_changed_event(
-        [c_ev](const ::meter::Changed_event& ev) {
+        [c_ev, then = std::move(then)](const ::meter::Changed_event& ev) {
             c_ev->heard.fetch_add(1, std::memory_order_seq_cst);
             c_ev->last.store(ev.value, std::memory_order_seq_cst);
             c_ev->holding.fetch_add(1, std::memory_order_seq_cst);
@@ -160,6 +164,7 @@ Result<Subscription> subscribe_changes(const MeterModuleClient& client, const st
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             c_ev->holding.fetch_sub(1, std::memory_order_seq_cst);
+            if (then) then();
         },
         [c_end](ErrorCode reason) {
             Counters::bump(c_end->sub_ends, static_cast<std::uint32_t>(static_cast<int>(reason)));
@@ -182,6 +187,9 @@ struct LeaseProbe {
     std::atomic<std::uint64_t> reopens{0};
     std::atomic<std::uint64_t> attempts{0};
     std::atomic<bool> carry{false};
+    std::atomic<std::uint32_t> call_channel{kNoCall};  // op 54's, for the next event's handler
+    std::atomic<std::uint32_t> call_code{kPending};
+    std::atomic<std::uint64_t> call_value{0};
     std::mutex mu;
     std::optional<RouteLease> lease;
     std::shared_ptr<Subscription> sub;
@@ -415,6 +423,7 @@ public:
             case 49u:
             case 51u:
             case 52u:
+            case 54u:
                 return lease_op(req);
             case 48u:
                 lease_->monotonic.store(req.value, std::memory_order_seq_cst);
@@ -438,8 +447,24 @@ private:
     // monotonic clock (0: it follows the wall clock); 49 closes the lease (route 0) or the route set (1), or releases the
     // remote binding (3); 50 answers the lease's own end (code 255: none yet; value: how often its callback ran; note:
     // `subends=N`, the subscription ends heard before the first); 51 is `renew_now` (value: the expires_at after it,
-    // note: the route id); 52 is `left_ms` (value, or NOT_READY).
+    // note: the route id); 52 is `left_ms` (value, or NOT_READY); 54 has the next event's handler read `channel`
+    // through a client made from the lease (slot 1), and answers that read (slot 0; code 255: none yet).
     // With `remote:HEX` in `watch.cmd`, 40 first connects to that endpoint, and the lease is over that binding (R11).
+    static void call_in_handler(LeaseProbe& probe) {
+        const std::uint32_t channel = probe.call_channel.exchange(kNoCall, std::memory_order_seq_cst);
+        if (channel == kNoCall) return;
+        std::optional<RouteLease> lease;
+        {
+            std::lock_guard<std::mutex> lock(probe.mu);
+            lease = probe.lease;
+        }
+        ::meter::Read_request mr;
+        mr.channel = channel;
+        auto resp = MeterModuleClient(*lease).read(mr);
+        if (resp) probe.call_value.store(resp->reading.value, std::memory_order_seq_cst);
+        probe.call_code.store(resp ? 0u : code_of(resp.error()), std::memory_order_seq_cst);
+    }
+
     Result<::watch::Probe_response> lease_op(const ::watch::Probe_request& req) {
         if (req.value > 0 && req.op != 44u && req.op != 45u) lease_->now.store(req.value, std::memory_order_seq_cst);
         if (req.op == 40u) return open_lease();
@@ -478,7 +503,8 @@ private:
                 lease_->carry.store(req.route == 2u, std::memory_order_seq_cst);
                 Result<Subscription> sub = unexpected(Failure(ErrorCode::NotReady));
                 if (req.route == 1u) {
-                    sub = subscribe_changes(MeterModuleClient(lease), counters_);
+                    sub = subscribe_changes(MeterModuleClient(lease), counters_,
+                                            [probe = lease_] { call_in_handler(*probe); });
                 } else {
                     auto route = lease.route();
                     if (!route) return make_answer(code_of(route.error()), 0u, "");
@@ -518,6 +544,15 @@ private:
                 const auto left = lease.left_ms();
                 return left ? make_answer(0u, *left, "")
                             : make_answer(static_cast<std::uint32_t>(LOGOS_ERR_NOT_READY), 0u, "");
+            }
+            case 54u: {
+                if (req.slot == 0u) {
+                    return make_answer(lease_->call_code.load(std::memory_order_seq_cst),
+                                       lease_->call_value.load(std::memory_order_seq_cst), "");
+                }
+                lease_->call_code.store(kPending, std::memory_order_seq_cst);
+                lease_->call_channel.store(req.channel, std::memory_order_seq_cst);
+                return make_answer(0u, 0u, "");
             }
             default: {  // 46
                 ::meter::Read_request mr;

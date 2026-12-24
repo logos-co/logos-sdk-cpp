@@ -2690,16 +2690,21 @@ public:
         shared_->release_set->release_and_wait(eid);
     }
 
+    static Failure refused_on_this_thread() {
+        return Failure::refused_here(OwnRefusal::Thread,
+                                     "blocking call is forbidden on a confined or non-blocking thread");
+    }
+
     // Blocking raw call on this route (refused on confined/non-blocking threads and inside own handler).
     Result<std::vector<std::uint8_t>> call_raw(std::string_view method, std::span<const std::uint8_t> params_cbor,
                                                bool sensitive_resp = false) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "route is empty"));
         if (is_non_blocking_thread()) {
-            return unexpected(
-                Failure(ErrorCode::NotReady, "blocking call is forbidden on a confined or non-blocking thread"));
+            return unexpected(refused_on_this_thread());
         }
         if (detail::is_in_route_handler(shared_->route_id)) {
-            return unexpected(Failure(ErrorCode::NotReady, "cannot call route from inside its own handler"));
+            return unexpected(
+                Failure::refused_here(OwnRefusal::Handler, "cannot call route from inside its own handler"));
         }
         std::string m(method);
         const detail::RouteShared::Operation op(*shared_);
@@ -2742,7 +2747,8 @@ public:
                                      bool sensitive_resp = false) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "route is empty"));
         if (detail::is_in_route_handler(shared_->route_id)) {
-            return unexpected(Failure(ErrorCode::NotReady, "cannot prepare call from inside route's own handler"));
+            return unexpected(
+                Failure::refused_here(OwnRefusal::Handler, "cannot prepare call from inside route's own handler"));
         }
         if (on_done.unallocated()) return unexpected(module_error("out of memory for the completion callback"));
         const std::uint64_t call_id = shared_->release_set->alloc_id();
@@ -3142,6 +3148,11 @@ private:
 // did not execute the call" (RUNTIME l.1271-1272): never, nor TIMEOUT, CANCELLED, MODULE or a contract error.
 inline constexpr bool retry_is_safe(ErrorCode code) noexcept {
     return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
+}
+// The same for a failure, whose cause this SDK knows: a call refused because its thread may not block is refused there
+// on every handle.
+inline bool retry_is_safe(const Failure& failure) noexcept {
+    return failure.own_refusal != OwnRefusal::Thread && retry_is_safe(failure.code);
 }
 
 // [ROUTE-LEASE R5; IMPL] Replaced handles that have not ended, kept for whoever still holds one; past so many, the
@@ -4807,6 +4818,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::uint64_t serial = 0;
         bool reopen = false;     // an open; else a renewal. Written under the lease's lock
         bool gone = false;       // no handle, its end was reported, or it refused the call of the use that asked
+        bool in_handler = false;  // `gone` only by a refusal in a handler of its route (R7). Under the lease's lock
         bool on_demand = false;  // `renew_now`, with a live handle
         std::string route_id;
         std::string key;
@@ -4833,6 +4845,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::optional<std::uint64_t> deadline;
         std::uint64_t refused = 0;
         bool on_demand = false;
+        bool in_handler = false;  // `refused` did so because the call was made inside a handler of its route
     };
 
     // [ROUTE-LEASE R8] A use that is called back: with a handle, or with what a renewal on demand answered.
@@ -5010,6 +5023,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         job->lease = shared_from_this();
         job->set = live_set();
         job->gone = !has_handle_locked(need.refused);
+        job->in_handler = need.in_handler && has_handle_locked(0);
         job->on_demand = need.on_demand && lives_locked(need.refused, t);
         job->route_id = route_id;
         job->start = t;
@@ -5019,6 +5033,13 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         renewing = true;
         job->armed = true;
         return job;
+    }
+
+    // A use whose call the Runtime refused on the current handle waits for a renewal that a call in a handler began:
+    // from now on a refused renewal re-opens (R4).
+    void join_locked(const Need& need) {
+        if (need.refused == 0 || need.in_handler || current.route_id() != need.refused) return;
+        if (const auto job = running.lock()) job->in_handler = false;
     }
 
     std::vector<std::uint8_t> request_bytes(const Job& job) const {
@@ -5050,7 +5071,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 const ErrorCode code = plan.failure->code;
                 // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2840] A refusal alone does not say that the route ended.
                 const bool refused = code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
-                if (refused && !dead && (gone || term.left(t) <= 0)) {
+                // [ROUTE-LEASE R7] Nor does a call that this SDK refused in a handler of the route: that handle lives.
+                const bool ended = job.in_handler ? !has_handle_locked(0) : gone;
+                if (refused && !dead && (ended || term.left(t) <= 0)) {
                     route_over = true;
                     route_refusal = code;
                     aim_locked(job, /*reopen=*/true);
@@ -5346,6 +5369,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                     }
                 }
                 if (!out.has_value() && renewing) {
+                    join_locked(need);
                     // [G348] Rather than take a handle that may end first.
                     waited_for = started;
                     cv.wait(lock, [&] { return settled >= waited_for || closed || over.has_value(); });
@@ -5385,7 +5409,11 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             } else {
                 const bool lives = lives_locked(need.refused, t);
                 const LeaseStep step = lives && !need.on_demand ? term.next(t, need.deadline) : LeaseStep::Renew;
-                if (step == LeaseStep::Renew && !renewing) job = begin_locked(need, t);
+                if (step == LeaseStep::Renew && !renewing) {
+                    job = begin_locked(need, t);
+                } else if (renewing) {
+                    join_locked(need);
+                }
                 if (lives && !need.on_demand && term.fits(t, need.deadline)) {
                     out = current;
                 } else if (waiter != nullptr && renewing) {
@@ -6019,10 +6047,13 @@ public:
     }
 
     // [ROUTE-LEASE R7] A handle other than `refused`, which refused a call with a code that `retry_is_safe` allows:
-    // after a renewal, or an open when the route ended. The failure when there is none.
+    // after a renewal, or an open when the route ended. The failure when there is none. Inside a handler of `refused`'s
+    // route it opens none, for the refusal may be this SDK's own: only a renewal gives another handle there. Not for a
+    // call that was refused because its thread may not block: `retry_is_safe(failure)` is false for it.
     Result<Route> route_instead_of(const Route& refused, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
         if (!hold_) return unexpected(empty_failure());
-        return hold_->lease->acquire({deadline_ms, refused.route_id(), false});
+        return hold_->lease->acquire(
+            {deadline_ms, refused.route_id(), false, detail::is_in_route_handler(refused.route_id())});
     }
 
     // [ROUTE-LEASE R8] Calls `on_route` with a handle that has `deadline_ms` left, or with the renewal's or the open's
@@ -6100,15 +6131,19 @@ public:
 
     // [ROUTE-LEASE R7] `f(route)` on the lease's handle, and once more on another one when it failed with a code that
     // `retry_is_safe` allows. `f` returns a `Result`. Build the request outside it, so a retry reuses its idempotency
-    // values. The lease's own refusal is not retried: no handle refused anything.
+    // values. The lease's own refusal is not retried: no handle refused anything. Nor is a blocking call that this SDK
+    // refused because the thread may not block. One refused inside a handler of the lease's own route runs once more on
+    // another handle for the same route: each such call costs a renewal, a handle and a move of the subscriptions, so
+    // use the asynchronous forms outside the handler. When that renewal is refused, the first failure stands.
     template <class F>
     std::invoke_result_t<F&, const Route&> call(F&& f, std::optional<std::uint64_t> deadline_ms = std::nullopt) const {
         using R = std::invoke_result_t<F&, const Route&>;
         auto first_route = route(deadline_ms);
         if (!first_route) return R(unexpected(std::move(first_route).error()));
         R first = f(*first_route);
-        if (first.has_value() || !retry_is_safe(first.error().code)) return first;
-        auto again = route_instead_of(*first_route, deadline_ms);
+        if (first.has_value() || !retry_is_safe(first.error())) return first;
+        const bool in_handler = first.error().own_refusal == OwnRefusal::Handler;
+        auto again = hold_->lease->acquire({deadline_ms, first_route->route_id(), false, in_handler});
         if (!again || again->route_id() == first_route->route_id()) return first;
         return f(*again);
     }
@@ -6201,6 +6236,8 @@ public:
     Result<Resp> call_typed(std::string_view method, const Req& req, bool sensitive_req = false,
                             bool sensitive_resp = false) const {
         if (!lease_) return route_.call_typed<Req, Resp>(method, req, sensitive_req, sensitive_resp);
+        // [ROUTE-LEASE R7] Before the lease looks at its end: nothing starts, a renewal that is due included.
+        if (is_non_blocking_thread()) return unexpected(Route::refused_on_this_thread());
         return lease_.call(
             [&](const Route& r) { return r.call_typed<Req, Resp>(method, req, sensitive_req, sensitive_resp); });
     }

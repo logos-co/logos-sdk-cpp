@@ -439,9 +439,14 @@ The C++ choices:
     handle's session ends with `TRANSPORT_ERROR`, which is never retried.
   - A deadline longer than the route's validity can never be met: keep a call's deadline below it.
   - `renew_if_due()` and `renew_now()` only begin the renewal there; `renew_now_async(cb)` calls back with its answer.
-  - A blocking call there is refused by the SDK with `NOT_READY` before the binding is asked. Through `lease.call` or
-    a lease client that refusal is retried as the Runtime's is (R7): it asks for another handle, which starts a
-    renewal each time. Harmless and wasteful: use the prepared and coroutine calls there.
+  - A blocking call there is refused by the SDK with `NOT_READY` before the binding is asked, and is not retried (R7):
+    a lease client starts nothing for it, not even a renewal that is due. Use the prepared and coroutine calls there.
+    `lease.call` cannot know that your function blocks, so it asks for a handle first, which may begin a due renewal.
+    In your own retry use `retry_is_safe(failure)`, which knows the cause, not `retry_is_safe(failure.code)`.
+- **A blocking call inside a handler of the lease's own route** (R7) is refused for that handle, and runs once more on
+  another handle for the same route. Each event whose handler calls this way costs a renewal, a new handle, a run of the
+  hook and a move of the subscriptions. When the Runtime refuses the renewal, the call fails with `NOT_READY`, and no
+  second route is opened. Make the call outside the handler, with the asynchronous forms.
 - **Callbacks** (R12) run after the lease's own work and never under its lock: on the module thread of a confined
   instance; else on the thread of the use that found them due, or on the service thread when that use is made inside a
   route's handler or a completion. Hooks run one at a time, in the order of the replacements; inside one, `route()`
