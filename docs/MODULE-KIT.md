@@ -468,8 +468,8 @@ make a new lease, subscribe, and read your state again.
 
 - It ends with `NOT_AUTHORISED` when the admission's deadline is reached, or when a renewal and an open were both
   refused and the handle has ended, and with `NOT_READY` when the binding is released. Each carried subscription hears
-  its `on_end` first, then the lease its own, once. Every later use answers the same code and asks nothing of the
-  Runtime.
+  its `on_end` first. When all of those have returned, the lease hears its own, once. Every later use answers the same
+  code and asks nothing of the Runtime.
 - **`conn.release()` does it all before it returns:** it closes each lease's route by name, calls the end callbacks,
   closes what else was made over the binding, waits for what still runs, and gives the binding back.
 - **On a confined module's thread, release with `conn.release_async(cb)`,** and also inside a callback and under a

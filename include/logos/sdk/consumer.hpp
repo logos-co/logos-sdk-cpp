@@ -5661,6 +5661,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 on_end = {};
             }
         }
+        // It waits for an end handler that the subscription's own end has begun: the lease's comes last (R12).
         for (const auto& c : task.ended) carried_end(*c);
         if (cb) call_back("lease_end", [&] { cb(*task.over); });
     }

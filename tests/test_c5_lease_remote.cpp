@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,7 @@ struct Remote {
     std::mutex mu;
     std::vector<std::string> log;
     std::atomic<int> off_thread{0};
+    std::function<void()> in_sub_end;  // in the subscription's end handler, before it says so
     std::optional<RemoteRuntimeControl> remote;
     std::optional<RouteLease> lease;
     std::optional<Subscription> sub;
@@ -86,7 +88,10 @@ struct Remote {
         lease = std::move(*l);
         run([this] {
             auto s = ClientRoute(*lease).subscribe<Detail>("e", [this](const Detail&) { say("event ", ErrorCode::Ok); },
-                                                           [this](ErrorCode code) { say("subscription ", code); });
+                                                           [this](ErrorCode code) {
+                                                               if (in_sub_end) in_sub_end();
+                                                               say("subscription ", code);
+                                                           });
             CHECK(s.has_value());
             if (s) sub.emplace(std::move(*s));
         });
@@ -219,6 +224,26 @@ TEST(lease_remote_ends_at_the_admission_deadline) {
             CHECK_EQ(r.far.closes.load(), 1);
             CHECK((r.told() == Log{kSubDenied, kLeaseDenied, "close_route"}));
         }
+    }
+}
+
+// The lease's end waits for an end handler that runs already, of the subscription's own end.
+TEST(lease_remote_end_comes_after_a_running_end_handler) {
+    for (const bool confined : {false, true}) {
+        Remote r(confined);
+        std::atomic<bool> begun{false};
+        r.in_sub_end = [&] {
+            begun = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));  // longer than an end that does not wait takes
+        };
+        r.open();
+        std::thread own([&] { r.far.handles.front().end_subscriptions(LOGOS_ERR_TIMEOUT); });
+        CHECK(eventually([&] { return begun.load(); }));
+        r.now = kT0 + kAdmission;
+        CHECK(r.use().error().code == ErrorCode::NotAuthorised);
+        CHECK(eventually([&] { return r.told().size() >= 2u; }));
+        own.join();
+        CHECK(r.told() == (Log{with("subscription ", ErrorCode::Timeout), kLeaseDenied}));
     }
 }
 
