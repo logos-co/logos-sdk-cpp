@@ -33,7 +33,8 @@ Everything is built through Nix (`flake.nix`).
 | `executor.hpp`, `resume.hpp`, `task.hpp` | the serial executor, the posted resume, and the coroutine type `Task<T>` with the instance's frame tracker |
 | `runtime.hpp` | the instance's threads: the confined module thread and publisher, the service thread, blocking lanes; the release set |
 | `provider.hpp` | the provider: `ModuleInit`, `Services`, `Invocation`, `run_on_lane`, and what the exported symbols do, `_MODULE_async_api` included, in shared and confined mode |
-| `consumer.hpp` | the consumer: `RouteSet` (Runtime Control), `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>` |
+| `lease_term.hpp` | how long a route lease's handle lives and when to renew it (ROUTE-LEASE R2, R3): plain values, no I/O |
+| `consumer.hpp` | the consumer: `RouteSet` (Runtime Control), `RemoteRuntimeControl`, `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>`, `RouteLease` |
 | `codec.hpp`, `schema.hpp` | what generated code builds on: `Box<T>`, the coders, `decode<T>` and `encode<T>`, the erasure of typed values (`wipe_typed`), and the schema tables and their validator |
 | `gen/` | the renders of the system contracts that ship with the SDK: the common schema, storage fetch, runtime control |
 
@@ -82,7 +83,7 @@ The conformance checks build test modules (`tests/modules/`) and run `lcn-confor
 |---|---|
 | `c3-*` (`nix/c3.nix`) | eight shared-mode providers: `check`, `vectors`, and `coload` of libraries from gcc and clang |
 | `c4-*` (`nix/c4.nix`) | the probe and the sensor in confined mode with the deferred API: `check` and `coload` |
-| `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders, the delivery bound and the route lease (`--lease`); the same contract rendered confined, for the lease on a confined module thread (`--lease-confined`) |
+| `c5-*` (`nix/c5.nix`) | the consumer `watch_module` against a C++ provider: the end-report orders, the delivery bound and the route lease (`--lease`), also over a remote binding (`--lease-remote`); the same contract rendered confined, for the lease on a confined module thread (`--lease-confined`) |
 | `c6-*` (`nix/c6.nix`) | the template built with CMake, `logos-module-check` on every test module, on Linux a gcc and a clang module in a process that has preloaded the shared C++ runtime, and the installed package as a consumer sees it: each shipped header compiled alone against the prefix, and `find_package(LogosSdk <version>)` building a program that includes them all |
 | `template-android-*` (`nix/mobile.nix`, x86_64 Linux) | the template built by `mkLogosCppModule` with an Android `target` (CMake and logos-sdk-common's NDK, `android-ndk`) for `x86_64` and `arm64-v8a`, API 33, with exceptions on and off, and once asking the NDK for its shared C++ runtime; logos-sdk-common's `mobile-audit` on each library |
 
