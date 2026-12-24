@@ -2,7 +2,7 @@
 
 > **Audience:** module authors writing a Logos module in C++, and contributors to this SDK.
 >
-> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `513c8faa` (C mapping revision 7, Runtime Control vtable ABI v5, Invocation Context ABI v2), which reaches this repository through `logos-sdk-common` (at `2df183c9`).
+> **Specification baseline:** logos-lips `draft/logos-core-module-specs` at `513c8faa` (C mapping revision 7, Runtime Control vtable ABI v5, Invocation Context ABI v2), which reaches this repository through `logos-sdk-common` (at `76743146`).
 >
 > > [!WARNING]
 > > **Provisional `[D32]` Overlay Notice:** Local builds and conformance checks in this tree include provisional `shared-module-host` overlay material alongside the `513c8faa` upstream baseline pending upstream review.
@@ -50,7 +50,7 @@ Beside the headers it ships `logos-cpp-gen`, which renders a binding description
 
 ```mermaid
 flowchart TB
-  subgraph Common["logos-sdk-common (flake input only, 2df183c9)"]
+  subgraph Common["logos-sdk-common (flake input only, 76743146)"]
     LCNC["lcn-common\n(logos-types, describe)"]
     LCNF["lcn-conform\n(check, vectors, coload, consumer)"]
     DATA[".lcnbd files, CBOR vectors,\nfixture contracts, Nim reference code,\nandroid-ndk, mobile-audit"]
