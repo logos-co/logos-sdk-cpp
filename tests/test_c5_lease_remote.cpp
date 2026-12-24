@@ -427,6 +427,8 @@ TEST(lease_remote_end_callbacks_may_close_and_release) {
 }
 
 // A close in the first subscription's end stops the rest: the second one's end, and the lease's own.
+// [ROUTE-LEASE R11] The handle's release is handed to the service thread there. However late that comes to it, the
+// binding's release waits for it (`far.before_release` looks).
 TEST(lease_remote_close_in_an_end_stops_the_rest) {
     for (const bool confined : {false, true}) {
         Remote r(confined);
@@ -437,6 +439,8 @@ TEST(lease_remote_close_in_an_end_stops_the_rest) {
             r.sub.reset();
             auto a = ClientRoute(*r.lease).subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode code) {
                 r.say("first ", code);
+                LazyServiceThread& service = r.confined ? r.c.core->service_thread : r.f.svc;
+                CHECK(service.post(Closure([] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); })));
                 r.lease->close();
             });
             auto b = ClientRoute(*r.lease).subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { second.fetch_add(1); });

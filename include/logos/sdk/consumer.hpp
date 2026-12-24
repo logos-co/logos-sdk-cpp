@@ -5530,14 +5530,25 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         release_routes(drop);
     }
 
-    // Outside `mu`: the set holds them no more either.
+    // Outside `mu`: the set holds them no more either. One whose release was handed off, since this is a callback of it,
+    // stays the set's until then: the set's close waits for it, and so does the release of a remote binding (R11).
     void release_routes(std::vector<Route>& routes) const noexcept {
         if (routes.empty()) return;
         const std::shared_ptr<State> s = set.lock();
         for (Route& r : routes) {
             const std::uint64_t id = r.route_id();
             r.release();
-            if (s) s->forget(id);
+            if (!s) continue;
+            if (!s->release_set->lookup(id)) {
+                s->forget(id);
+            } else if (Executor* const ex = s->effective_handoff_exec()) {  // behind the release, on the same thread
+                catch_all([&] {
+                    (void)ex->post(Closure([w = std::weak_ptr<State>(s), id] {
+                        const auto held = w.lock();
+                        if (held && !held->release_set->lookup(id)) held->forget(id);
+                    }));
+                });
+            }
         }
         routes.clear();
     }
