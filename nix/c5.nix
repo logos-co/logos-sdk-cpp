@@ -241,10 +241,12 @@ in
     // (if isDarwin then {
       c5-watch-clang21 = watchClang21;
       c5-watch-clang21-noexc = watchClang21NoExc;
+      c5-watch-confined-clang21 = watchConfinedClang21;
     } else {
       c5-watch-gcc15 = watchGcc15;
       c5-watch-gcc15-noexc = watchGcc15NoExc;
       c5-watch-clang21 = watchClang21;
+      c5-watch-confined-gcc15 = watchConfinedGcc15;
     })
     // (if isDarwin then darwinChecks else linuxChecks);
 }

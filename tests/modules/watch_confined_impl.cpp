@@ -8,16 +8,22 @@
 //   route id);
 // - 41 reads `channel` through a `MeterModuleClient` made from the lease, as a coroutine call (value: the reading,
 //   note: the route id after it);
+// - 13 answers what op 43's subscription heard (value: the last event's; note: `heard N | subends CODE:N ...`);
+// - 43 subscribes to `meter.changed_event` through a client on the lease, which carries it (R6);
 // - 44 answers `replaced=N reopens=N attempts=N` (value: the lease's expires_at);
 // - 47 asks the lease's plain form once for a handle with `slot` ms left (0: no deadline): code 0 and its route id,
-//   or the refusal.
+//   or the refusal;
+// - 49 closes, without waiting: the lease (route 0) or its route set (route 1); with route 2 nothing, and the
+//   module's destroy closes nothing either, so what is left is the kit's.
 // Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
 #include "watch_module.hpp"
 #include "meter_module_client.hpp"
 #include <logos/sdk/consumer.hpp>
 
+#include <array>
 #include <atomic>
 #include <coroutine>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -85,6 +91,9 @@ private:
 };
 
 struct LeaseProbe {
+    std::atomic<std::uint64_t> heard{0};
+    std::atomic<std::uint64_t> last{0};
+    std::array<std::atomic<std::uint64_t>, 16> sub_ends{};
     std::atomic<std::uint64_t> now{0};
     std::atomic<std::uint64_t> replaced{0};
     std::atomic<std::uint64_t> reopens{0};
@@ -96,6 +105,12 @@ public:
     explicit WatchConfinedModule(RouteSet set) : set_(std::move(set)), probe_(std::make_shared<LeaseProbe>()) {}
 
     void destroy() noexcept override {
+        if (leave_open_) {
+            // Never closed and never destroyed, as a module's own global would be: `set_`'s destructor would close it.
+            [[maybe_unused]] static Kept* kept = nullptr;
+            kept = new Kept{std::move(set_), std::move(lease_), std::move(sub_)};
+            return;
+        }
         if (lease_.has_value()) lease_->close();
         lease_.reset();
         set_.close();
@@ -105,6 +120,7 @@ public:
         (void)inv;
         if (req.value > 0 && req.op != 44u) probe_->now.store(req.value, std::memory_order_seq_cst);
         if (req.op == 40u) co_return co_await open_lease();
+        if (req.op == 13u) co_return make_answer(0u, probe_->last.load(std::memory_order_seq_cst), heard_note());
         if (!lease_.has_value()) co_return unexpected(Failure(ErrorCode::InvalidParams, "no lease"));
         const RouteLease lease = *lease_;
         switch (req.op) {
@@ -119,6 +135,21 @@ public:
                 if (!resp) co_return make_answer(code_of(resp.error()), 0u, lease.runtime_route_id());
                 co_return make_answer(0u, resp->reading.value, lease.runtime_route_id());
             }
+            case 43u: {
+                auto heard = probe_;
+                auto sub = MeterModuleClient(lease).subscribe_changed_event(
+                    [heard](const ::meter::Changed_event& ev) {
+                        heard->heard.fetch_add(1, std::memory_order_seq_cst);
+                        heard->last.store(ev.value, std::memory_order_seq_cst);
+                    },
+                    [heard](ErrorCode reason) {
+                        const auto code = static_cast<std::uint32_t>(static_cast<int>(reason));
+                        heard->sub_ends[code < 16u ? code : 15u].fetch_add(1, std::memory_order_seq_cst);
+                    });
+                if (!sub) co_return make_answer(code_of(sub.error()), 0u, "");
+                sub_ = std::move(*sub);
+                co_return make_answer(0u, 0u, "");
+            }
             case 44u: {
                 const std::string note = "replaced=" + std::to_string(probe_->replaced.load()) +
                                          " reopens=" + std::to_string(probe_->reopens.load()) +
@@ -132,12 +163,33 @@ public:
                 if (!r) co_return make_answer(code_of(r.error()), 0u, "");
                 co_return make_answer(0u, lease.expires_at().value_or(0u), lease.runtime_route_id());
             }
+            case 49u: {
+                if (req.route == 0u) lease.close();
+                if (req.route == 1u) set_.close();
+                if (req.route == 2u) leave_open_ = true;
+                co_return make_answer(0u, 0u, "");
+            }
             default:
                 co_return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));
         }
     }
 
 private:
+    struct Kept {  // op 49, route 2
+        RouteSet set;
+        std::optional<RouteLease> lease;
+        Subscription sub;
+    };
+
+    std::string heard_note() const {
+        std::string s = "heard " + std::to_string(probe_->heard.load(std::memory_order_seq_cst)) + " | subends";
+        for (std::size_t i = 0; i < probe_->sub_ends.size(); ++i) {
+            const std::uint64_t n = probe_->sub_ends[i].load(std::memory_order_seq_cst);
+            if (n > 0) s += " " + std::to_string(i) + ":" + std::to_string(n);
+        }
+        return s;
+    }
+
     Task<Result<::watch::Probe_response>> open_lease() {
         LeaseOptions options;
         auto probe = probe_;
@@ -156,7 +208,9 @@ private:
 
     RouteSet set_;
     std::shared_ptr<LeaseProbe> probe_;
-    std::optional<RouteLease> lease_;  // the module thread's alone
+    std::optional<RouteLease> lease_;  // the module thread's alone, as the two below
+    Subscription sub_;
+    bool leave_open_ = false;
 };
 
 }  // namespace

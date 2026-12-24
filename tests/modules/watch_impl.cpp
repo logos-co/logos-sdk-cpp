@@ -3,7 +3,8 @@
 // Consumes `meter_module` through `::logos::sdk::RouteSet` and the generated
 // `::logos::client::MeterModuleClient`, proving all 5 `standin` end-report orders and G339's
 // 1024-event delivery bound under `lcn-conform consumer --delivery-bound`, the route lease
-// (logos-sdk-common docs/ROUTE-LEASE.md) under `lcn-conform consumer --lease`, plus `lcn-conform check`.
+// (logos-sdk-common docs/ROUTE-LEASE.md) under `lcn-conform consumer --lease`, a lease over `connect_remote`
+// under `--lease-remote`, plus `lcn-conform check`.
 // Written to compile cleanly with both exceptions ON and `-fno-exceptions`.
 #include "watch_module.hpp"
 #include "meter_module_client.hpp"
@@ -169,10 +170,14 @@ Result<Subscription> subscribe_changes(const Route& route, const std::shared_ptr
     return subscribe_changes(MeterModuleClient(route), counters);
 }
 
-// The lease operations' state (ops 40-46): the clock the case gives, what the hook saw, and op 43's
-// subscription, which the lease carries (route 1) or the hook carries (`carry`, route 2) to each new handle.
+// The lease operations' state (ops 40-50): the clocks the case gives, what the hook and the lease's end saw, and op
+// 43's subscription, which the lease carries (route 1) or the hook carries (`carry`, route 2) to each new handle.
 struct LeaseProbe {
     std::atomic<std::uint64_t> now{0};
+    std::atomic<std::uint64_t> monotonic{0};  // op 48's; 0: follows `now`
+    std::atomic<std::uint32_t> end_code{kPending};
+    std::atomic<std::uint64_t> end_runs{0};
+    std::atomic<std::size_t> sub_ends_at_end{0};
     std::atomic<std::uint64_t> replaced{0};
     std::atomic<std::uint64_t> reopens{0};
     std::atomic<std::uint64_t> attempts{0};
@@ -184,10 +189,11 @@ struct LeaseProbe {
 
 class WatchModule final : public WatchModuleBase {
 public:
-    WatchModule(RouteSet set, bool all, std::string state_dir)
+    WatchModule(RouteSet set, bool all, std::string state_dir, std::vector<std::uint8_t> remote_endpoint)
         : set_(std::move(set)),
           all_(all),
           state_dir_(std::move(state_dir)),
+          remote_endpoint_(std::move(remote_endpoint)),
           counters_(std::make_shared<Counters>()) {}
 
     Result<std::pair<std::uint64_t, std::string>> open_routes() {
@@ -245,6 +251,7 @@ public:
             }
             if (sub) (void)sub->unsubscribe();
         }
+        remote_.release();
         set_.close();
 
         // Write `watch.counts` summary in `state_dir_` (no-throw C stdio).
@@ -405,7 +412,15 @@ public:
             case 44u:
             case 45u:
             case 46u:
+            case 49u:
                 return lease_op(req);
+            case 48u:
+                lease_->monotonic.store(req.value, std::memory_order_seq_cst);
+                return make_answer(0u, 0u, "");
+            case 50u:
+                return make_answer(lease_->end_code.load(std::memory_order_seq_cst),
+                                   lease_->end_runs.load(std::memory_order_seq_cst),
+                                   "subends=" + std::to_string(lease_->sub_ends_at_end.load(std::memory_order_seq_cst)));
             default:
                 return unexpected(Failure(ErrorCode::InvalidParams, "no op " + std::to_string(req.op)));
         }
@@ -417,7 +432,10 @@ private:
     // with a deadline of `slot` ms (value: the reading, note: the route id after it); 42 is `renew_if_due` (value: the
     // expires_at after it); 43 subscribes on the lease's handle, carried by the hook when `route` is 1; 44 answers
     // `replaced=N reopens=N attempts=N` (value: expires_at); 45 renews the lease's route directly (value: the answer's
-    // expires_at); 46 reads `channel` through a `MeterModuleClient` made from the lease (ROUTE-LEASE R9).
+    // expires_at); 46 reads `channel` through a `MeterModuleClient` made from the lease (ROUTE-LEASE R9). 48 sets the
+    // monotonic clock (0: it follows the wall clock); 49 closes the lease; 50 answers the lease's own end (code 255:
+    // none yet; value: how often its callback ran; note: `subends=N`, the subscription ends heard before the first).
+    // With `remote:HEX` in `watch.cmd`, 40 first connects to that endpoint, and the lease is over that binding (R11).
     Result<::watch::Probe_response> lease_op(const ::watch::Probe_request& req) {
         if (req.value > 0 && req.op != 44u && req.op != 45u) lease_->now.store(req.value, std::memory_order_seq_cst);
         if (req.op == 40u) return open_lease();
@@ -479,10 +497,13 @@ private:
                 return make_answer(0u, expires(), note);
             }
             case 45u: {
-                auto r = set_.renew_route(lease.runtime_route_id());
+                auto r = lease_set().renew_route(lease.runtime_route_id());
                 if (!r) return make_answer(code_of(r.error()), 0u, "");
                 return make_answer(0u, r->expires_at.value_or(0u), r->route_id);
             }
+            case 49u:
+                lease.close();
+                return make_answer(0u, 0u, "");
             default: {  // 46
                 ::meter::Read_request mr;
                 mr.channel = req.channel;
@@ -494,7 +515,16 @@ private:
         }
     }
 
+    // The route set the lease is made from: the remote binding's once there is one.
+    const RouteSet& lease_set() const noexcept { return remote_ ? remote_.route_set() : set_; }
+
     Result<::watch::Probe_response> open_lease() {
+        if (!remote_endpoint_.empty()) {
+            auto remote = set_.connect_remote(remote_endpoint_,
+                                              ::logos::sdk::gen::desc_logos_runtime_control::expected_rc_schema_root);
+            if (!remote) return make_answer(code_of(remote.error()), 0u, remote.error().message.value_or(""));
+            remote_ = std::move(*remote);
+        }
         LeaseOptions options;
         auto probe = lease_;
         auto counters = counters_;
@@ -514,7 +544,7 @@ private:
             }
             if (old) (void)old->unsubscribe();
         };
-        auto lease = set_.lease(MeterModuleClient::route_request(), std::move(options));
+        auto lease = lease_set().lease(MeterModuleClient::route_request(), std::move(options));
         if (!lease) return make_answer(code_of(lease.error()), 0u, lease.error().message.value_or(""));
         auto first = lease->route();
         if (!first) return make_answer(code_of(first.error()), 0u, first.error().message.value_or(""));
@@ -594,6 +624,8 @@ private:
     RouteSet set_;
     bool all_ = false;
     std::string state_dir_;
+    std::vector<std::uint8_t> remote_endpoint_;  // empty: the lease is over the module's own binding
+    RemoteRuntimeControl remote_;                // op 40's, set once
     std::shared_ptr<Counters> counters_;
     std::shared_ptr<LeaseProbe> lease_ = std::make_shared<LeaseProbe>();
     std::mutex routes_mu_;
@@ -668,9 +700,16 @@ namespace module LOGOS_SDK_HIDDEN {
 
     bool all = false;
     bool noopen = false;
+    std::vector<std::uint8_t> remote_endpoint;
+    constexpr std::string_view kRemote = "remote:";
     for (std::size_t i = 2; i < lines.size(); ++i) {
         if (lines[i] == "all") all = true;
         if (lines[i] == "noopen") noopen = true;
+        if (lines[i].substr(0, kRemote.size()) == kRemote) {
+            auto endpoint = parse_hex(lines[i].substr(kRemote.size()));
+            if (!endpoint) return ::logos::sdk::unexpected(std::move(endpoint).error());
+            remote_endpoint = std::move(*endpoint);
+        }
     }
 
     auto set = ::logos::sdk::RouteSet::create(init.services);
@@ -679,7 +718,7 @@ namespace module LOGOS_SDK_HIDDEN {
             ::logos::sdk::Failure(::logos::sdk::ErrorCode::Module, "Runtime Control binding unavailable"));
     }
 
-    auto mod = std::make_unique<WatchModule>(std::move(set), all, state_dir);
+    auto mod = std::make_unique<WatchModule>(std::move(set), all, state_dir, std::move(remote_endpoint));
     if (!noopen) {
         auto opened = mod->open_routes();
         if (!opened) {
