@@ -451,6 +451,45 @@ TEST(lease_remote_end_callbacks_may_close_and_release) {
     }
 }
 
+// [ROUTE-LEASE R11, R12] The release of the binding closes its route set, so it waits for an end that runs on another
+// thread, of the subscription or of the lease, also when that one has closed the lease.
+TEST(lease_remote_release_waits_for_an_end_callback) {
+    for (const bool in_subscription : {true, false}) {
+        for (const bool closes : {false, true}) {
+            Remote r(false);
+            std::atomic<bool> inside{false};
+            std::atomic<bool> go{false};
+            std::atomic<bool> released{false};
+            const auto callback = [&] {
+                if (closes) r.lease->close();
+                inside = true;
+                (void)eventually([&] { return go.load(); });
+            };
+            LeaseOptions o;
+            o.on_end = [&](ErrorCode) {
+                if (!in_subscription) callback();
+            };
+            r.open(std::move(o));
+            if (in_subscription) r.in_sub_end = callback;
+            r.now = kT0 + kAdmission;
+            std::thread uses([&] { CHECK(!r.use().has_value()); });
+            CHECK(eventually([&] { return inside.load(); }));
+            std::thread releases([&] {
+                r.remote->release();
+                released = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(!released.load());
+            CHECK_EQ(r.far.binding_releases.load(), 0);
+            go = true;
+            releases.join();
+            uses.join();
+            CHECK_EQ(r.far.binding_releases.load(), 1);
+            CHECK_EQ(r.far.closes.load(), 1);
+        }
+    }
+}
+
 // A close in the first subscription's end stops the rest: the second one's end, and the lease's own.
 // [ROUTE-LEASE R11] The handle's release is handed to the service thread there. However late that comes to it, the
 // binding's release waits for it (`far.before_release` looks).

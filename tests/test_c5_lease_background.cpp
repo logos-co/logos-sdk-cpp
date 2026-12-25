@@ -5,14 +5,16 @@
 //   answer on the module thread;
 // - a close, of the lease or its route set, returns at once and leaves no route, handle, thread or waiting use behind,
 //   whatever is on its way;
-// - the module's callbacks run in their order, on the thread they belong to, may close the lease, and never run for a
-//   module that is gone.
+// - the module's callbacks run in their order, on the thread they belong to, may close the lease and the route set, and
+//   never run for a module that is gone. The set's close waits for one that runs on another thread.
 #include "lease_mock.hpp"
 
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -757,6 +759,117 @@ TEST(lease_callbacks_may_close_the_lease) {
             }
             on_thread([] {});
             CHECK_EQ(ran.load(), 1);
+        }
+    }
+}
+
+// [ROUTE-LEASE R12] The route set's close returns when no callback of its leases runs on another thread, so whoever
+// closes the set may then free what the callback uses. So does the set's destructor, and also when the lease was closed
+// before: the lease's own close waits for no hook. And when the end callback has given up its subscription first.
+TEST(lease_set_close_waits_for_a_callback) {
+    enum class In { Hook, HookOfAClosedLease, SubscriptionEnd, EndThatUnsubscribes };
+    for (const In in : {In::Hook, In::HookOfAClosedLease, In::SubscriptionEnd, In::EndThatUnsubscribes}) {
+        const bool at_end = in == In::SubscriptionEnd || in == In::EndThatUnsubscribes;
+        for (const bool dropped : {false, true}) {
+            Fixture f;
+            const auto held = std::make_shared<int>(0);
+            std::atomic<bool> inside{false};
+            std::atomic<bool> go{false};
+            std::atomic<bool> closed{false};
+            std::atomic<long> holders{0};
+            RouteLease lease;
+            std::optional<Subscription> sub;
+            {
+                const auto callback = [held, &inside, &go] {
+                    inside = true;
+                    (void)eventually([&] { return go.load(); });
+                };
+                if (at_end) {
+                    lease = f.lease();
+                    const auto on_end = [callback, in, &sub](ErrorCode) {
+                        if (in == In::EndThatUnsubscribes) (void)sub->unsubscribe();
+                        callback();
+                    };
+                    auto s = ClientRoute(lease).subscribe<Detail>("e", [](const Detail&) {}, on_end);
+                    CHECK(s.has_value());
+                    if (s) sub.emplace(std::move(*s));
+                } else {
+                    auto l = f.routes.lease(request(), f.options([callback](const LeaseReplacement&) { callback(); }));
+                    CHECK(l.has_value() && l->route().has_value());
+                    lease = std::move(*l);
+                }
+            }
+            std::thread runs([&] {
+                if (at_end) {
+                    f.rc.handle(0).end_subscriptions(LOGOS_ERR_NOT_AUTHORISED);
+                } else {
+                    f.rc.replace_handles(true);
+                    (void)lease.renew_now();
+                }
+            });
+            CHECK(eventually([&] { return inside.load(); }));
+            if (in == In::HookOfAClosedLease) {
+                lease.close();
+                CHECK(!go.load());
+            }
+            std::thread closes([&] {
+                if (dropped) {
+                    const RouteSet gone = std::move(f.routes);
+                } else {
+                    f.routes.close();
+                }
+                holders = held.use_count();
+                closed = true;
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(!closed.load());
+            go = true;
+            closes.join();
+            runs.join();
+            CHECK_EQ(holders.load(), 1);  // this test's own: the callback's went before the close returned
+        }
+    }
+}
+
+// [ROUTE-LEASE R12] The hook may close the set, and then returns at once, also while another thread closes it, whose
+// close waits for that hook.
+TEST(lease_hook_may_close_the_set_beside_another_close) {
+    for (const bool confined : {false, true}) {
+        for (const bool beside : {false, true}) {
+            Fixture f;
+            Confined c;
+            RouteSet& routes = confined ? *c.routes : f.routes;
+            MockRc& rc = confined ? c.rc : f.rc;
+            RouteLease lease;
+            std::atomic<bool> inside{false};
+            std::atomic<bool> returned{false};
+            std::atomic<bool> other{!beside};
+            LeaseOptions o = f.options([&](const LeaseReplacement&) {
+                inside = true;
+                if (beside) CHECK(eventually([&] { return !lease.left_ms().has_value(); }));  // the other one has begun
+                routes.close();
+                returned = true;
+            });
+            auto l = routes.lease(request(), std::move(o));
+            CHECK(l.has_value() && l->route().has_value());
+            lease = std::move(*l);
+            rc.replace_handles(true);
+            std::thread runs([&] { (void)lease.renew_now(); });
+            CHECK(eventually([&] { return inside.load(); }));
+            std::thread closes([&] {
+                if (beside) routes.close();
+                other = true;
+            });
+            if (!eventually([&] { return returned.load() && other.load(); })) {
+                CHECK(!"the two closes wait for each other");
+                std::fflush(nullptr);
+                std::_Exit(1);  // neither thread can be joined
+            }
+            runs.join();
+            closes.join();
+            if (confined) c.on_module_thread([] {});
+            CHECK(eventually([&] { return rc.closes.load() + static_cast<int>(rc.prepared_of("close_route")) == 1; }));
+            CHECK(!lease.route().has_value());
         }
     }
 }

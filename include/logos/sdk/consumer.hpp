@@ -3375,7 +3375,8 @@ public:
     // in strict phase order (calls -> subscriptions -> routes). A call whose completion this is, and the
     // route of one, are handed off (IF l.2043). Beside another close of it, it returns after that one too, and after
     // the callbacks that the other was made in, unless somebody may be waiting for this thread (`may_be_waited_for`).
-    // Its leases are closed with it (ROUTE-LEASE R4: never re-opened), and their routes by name.
+    // Its leases are closed with it (ROUTE-LEASE R4: never re-opened), and their routes by name. It returns when no
+    // hook and no end of one of them runs on another thread (R12), under the same exception: at once when made in one.
     void close() noexcept {
         const std::shared_ptr<State> state = state_;
         if (!state) return;
@@ -3409,6 +3410,8 @@ public:
                 }
                 for (const auto& r : here.routes) r.release();
             }
+            // Before the look: what they have made meanwhile goes too.
+            if (!detail::may_be_waited_for()) state->wait_lease_callbacks();
             // One look: between two, another close could take what a callback handed off, and be in progress with it.
         } while (!state->release_set->wait_released(state->id, [&] { return state->is_empty(); }));
     }
@@ -3960,6 +3963,9 @@ private:
         std::vector<Route> routes;
         std::atomic<std::uint64_t> closes{0};  // how often `close` began: a lease made before is closed
         std::vector<std::weak_ptr<detail::LeaseShared>> leases;  // made on this set, closed by its `close`
+        std::mutex callbacks_mu;  // nothing else is taken under it
+        std::condition_variable callbacks_cv;
+        std::size_t lease_callbacks = 0;  // threads in a `LeaseCallback`
 
         ~State() override {
             // [S1-C3] For `RouteSet::from_raw` or remote RC child sets, unregister the hub when `State` ends.
@@ -4012,6 +4018,27 @@ private:
             std::lock_guard<std::mutex> lock(mu);
             catch_all([&] { out = leases; });
             return out;
+        }
+
+        // [ROUTE-LEASE R12] This thread runs a callback of one of the set's leases, or is about to: a close on another
+        // thread waits for it, and so it waits for no other close itself.
+        struct LeaseCallback {
+            const std::shared_ptr<State> state;
+            const detail::InOperation here;
+            explicit LeaseCallback(std::shared_ptr<State> s) noexcept : state(std::move(s)) {
+                std::lock_guard<std::mutex> lock(state->callbacks_mu);
+                ++state->lease_callbacks;
+            }
+            LeaseCallback(const LeaseCallback&) = delete;
+            LeaseCallback& operator=(const LeaseCallback&) = delete;
+            ~LeaseCallback() {
+                std::lock_guard<std::mutex> lock(state->callbacks_mu);
+                if (--state->lease_callbacks == 0) state->callbacks_cv.notify_all();
+            }
+        };
+        void wait_lease_callbacks() noexcept {
+            std::unique_lock<std::mutex> lock(callbacks_mu);
+            callbacks_cv.wait(lock, [this] { return lease_callbacks == 0; });
         }
 
         // A route that was released, which the set need not hold for its close any more.
@@ -5670,6 +5697,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             tasks_running = true;
         }
         for (;;) {
+            std::optional<State::LeaseCallback> told;  // first, so that what the callback captured goes before it
             std::optional<Task> next;
             LeaseReplacedCallback hook;
             {
@@ -5678,6 +5706,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                     tasks_running = false;
                     break;
                 }
+                // Under `mu`: a close of the set that finds nothing told has closed the lease before.
+                if (auto s = set.lock()) told.emplace(std::move(s));
                 next.emplace(std::move(tasks.front()));
                 tasks.pop_front();
                 if (next->replaced.has_value() && next->hook) hook = on_replaced;
@@ -6097,6 +6127,8 @@ inline void RouteSet::end_leases() noexcept {
     for (const auto& weak : state->known_leases()) {
         if (const auto lease = weak.lock()) lease->end_with_binding(state);
     }
+    // Also a callback of a lease that was closed before. This is a release, so `close` after it waits for none.
+    state->wait_lease_callbacks();
 }
 
 // [ROUTE-LEASE] One route kept usable for as long as a consumer needs it: renewed ahead of its expiry, or after its
@@ -6113,8 +6145,9 @@ inline void RouteSet::end_leases() noexcept {
 //
 // The lease's callbacks (R12) run after its own work and never under its lock: on the module thread of a confined
 // instance; else on the thread of the use that found them due, or on the service thread when that use is made inside a
-// route's handler or a completion. Each may close the lease. Off the module thread, one that another thread has begun
-// may still run when `close` returns.
+// route's handler or a completion. Each may close the lease, and the hook and the lease's end its route set. Off the
+// module thread, one that another thread has begun may still run when the lease's `close` returns, but not when its
+// route set's does.
 class RouteLease {
 public:
     RouteLease() noexcept = default;

@@ -453,7 +453,10 @@ The C++ choices:
   instance; else on the thread of the use that found them due, or on the service thread when that use is made inside a
   route's handler or a completion. Hooks run one at a time, in the order of the replacements; inside one, `route()`
   gives the new handle and renews nothing. Each callback may close the lease. A subscription's `on_end` should not
-  close the route set.
+  close the route set. `RouteSet::close()` returns when none of them runs on another thread, also of a lease that was
+  closed before; `lease.close()` waits for none. Made in one of them, `RouteSet::close()` returns at once, and a remote
+  binding is released with `release_async`. The answers to `route_async`, `renew_now_async` and `close_async` are not
+  among them: no close waits for those.
 - **Closing.** `lease.close()` releases the lease's handles and closes its route at the Runtime by name; the lease opens
   nothing more and calls nothing back, not even a waiting `route_async`, and what you gave it (the callbacks, the
   clocks) goes, although a copy of the lease lives on. On a confined module's thread it returns at
