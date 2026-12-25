@@ -698,6 +698,38 @@ TEST(lease_carry_keeps_an_end_that_waits) {
     }
 }
 
+// [ROUTE-LEASE R6] And when that part tells it before the lease has noted that it is the subscription's: the end of the
+// old part, which it took over, or its own.
+TEST(lease_carry_hears_an_end_that_overtakes_it) {
+    for (const bool own : {true, false}) {
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::atomic<bool> go{false};
+        std::atomic<int> inside{0};
+        std::atomic<int> ends{0};
+        auto sub = client.subscribe<Detail>("e", [&](const Detail&) {
+            inside = 1;
+            (void)eventually([&] { return go.load(); });
+        }, [&](ErrorCode) { ends.fetch_add(1); });
+        CHECK(sub.has_value());
+        f.rc.handle(0).deliver(encode_unchecked(Detail{}));
+        CHECK(eventually([&] { return inside.load() == 1; }));
+        if (own) f.rc.handle(0).end_subscriptions(LOGOS_ERR_NOT_AUTHORISED);
+        const Pause pause("handed over", [&] {
+            if (!own) f.rc.handle(1).end_subscriptions(LOGOS_ERR_NOT_AUTHORISED);
+            go = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));  // the end has come to the lease
+        });
+        f.replace_handle(lease);
+        CHECK(pause.reached());
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        f.replace_handle(lease);
+        CHECK_EQ(ends.load(), 1);
+        CHECK_EQ(f.rc.handle(2).subscriptions(), 0u);
+    }
+}
+
 // --- R7 -------------------------------------------------------------------------------------------
 
 TEST(lease_retries_once_on_another_handle_only_when_safe) {

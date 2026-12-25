@@ -3146,11 +3146,11 @@ private:
 
 // --- Route leases: what a lease is made with (logos-sdk-common docs/ROUTE-LEASE.md) ----------------
 
-// [ROUTE-LEASE R7; SPEC INTERFACE l.3308-3311; RUNTIME l.1261-1262, l.1269] Whether a call that failed with `code`
+// [ROUTE-LEASE R7; SPEC INTERFACE l.3331-3334; RUNTIME l.1271-1272, l.1279] Whether a call that failed with `code`
 // may run again because it never reached the provider. Provider code completes only with OK, METHOD_NOT_FOUND,
 // INVALID_PARAMS, MODULE or CANCELLED, and any other status of it becomes MODULE; NOT_AUTHORISED and NOT_READY come
 // from the boundary that decides whether to admit a new operation. TRANSPORT_ERROR "does not prove that the provider
-// did not execute the call" (RUNTIME l.1271-1272): never, nor TIMEOUT, CANCELLED, MODULE or a contract error.
+// did not execute the call" (RUNTIME l.1281-1282): never, nor TIMEOUT, CANCELLED, MODULE or a contract error.
 inline constexpr bool retry_is_safe(ErrorCode code) noexcept {
     return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
 }
@@ -3205,7 +3205,7 @@ private:
 }  // namespace detail
 
 // [ROUTE-LEASE R3] The wall clock that a lease compares `expires_at` with at each use, as whole milliseconds since
-// 1970-01-01T00:00:00Z [SPEC RUNTIME l.2940]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
+// 1970-01-01T00:00:00Z [SPEC RUNTIME l.3155]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
 using WallClock = detail::SharedCallback<std::uint64_t()>;
 
 // [ROUTE-LEASE R3; G1401] Milliseconds of a clock that nobody sets, since any fixed moment. Empty: `system_monotonic_ms`,
@@ -3227,7 +3227,7 @@ inline std::uint64_t system_wall_clock_ms() noexcept {
 }
 
 // [ROUTE-LEASE R6] What the replacement hook is given: the handle replaced, which stays valid until its own end
-// [SPEC RUNTIME l.3337-3338], and the new one.
+// [SPEC RUNTIME l.744, l.3590], and the new one.
 struct LeaseReplacement {
     Route old_route;
     Route new_route;
@@ -3240,8 +3240,9 @@ using LeaseDoneCallback = detail::SharedCallback<void(Result<void>)>;
 // Called once, when something that ends in the background has ended.
 using DoneCallback = detail::SharedCallback<void()>;
 
-// Each may stay empty. The two clocks may be called on any thread, until the lease or its route set is closed, and use
-// nothing of the lease; the two callbacks are the module's code, and run where `RouteLease` says (R12).
+// Each may stay empty. The two clocks may be called on any thread, until the lease or its route set is closed; they use
+// nothing of the lease, and close neither. The two callbacks are the module's code, and run where `RouteLease` says
+// (R12).
 struct LeaseOptions {
     WallClock clock{};                    // R3; empty: the system's
     LeaseReplacedCallback on_replaced{};  // R6
@@ -5785,9 +5786,12 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             }
             (void)old->unsubscribe();
             const std::shared_ptr<SubShared> heir = next->held();
-            if (!old->hand_over(heir)) return;  // its own end is on its way: `next` goes
+            // From before the hand-over, so that an end which `next` tells at once finds it to be the subscription's.
+            // Nothing of the module runs meanwhile, and nothing is waited for.
             std::lock_guard<std::mutex> lock(c->mu);
             if (c->over) return;                // ended meanwhile, and so is `next`
+            if (!old->hand_over(heir)) return;  // its own end is on its way: `next` goes
+            pause_for_test("handed over");
             (void)c->current.take();            // over: its route's release has the rest
             c->current = std::move(*next);
             c->on = to.route_id();

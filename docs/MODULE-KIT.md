@@ -384,6 +384,7 @@ The C++ choices:
   - `clock`, the wall clock in Unix milliseconds, and `monotonic`, a clock that is never set. The lease reads both at
     each use, and the smaller rest counts (R3). Without `monotonic` a given `clock` is used for both; without either
     they are the system's. Both may be called on any thread, and no more once the lease or its route set is closed.
+    A close waits for a reading of them that is under way, so a clock closes nothing (R3).
   - `on_replaced`, the replacement hook (R6), and `on_end`, the lease's end (R11).
 - **The handle.** `lease.route(deadline_ms)` gives the handle for a call. It renews first when less than
   `max(validity / 10, kLeaseRenewFloorMs)` is left, or less than the deadline (R2), or when the handle's end was
@@ -419,7 +420,7 @@ The C++ choices:
 - **A consumer that only listens** calls `renew_if_due()` from a loop or a timer, at most half of
   `max(validity / 10, 5 s)` apart; once a second is a good default. Off a confined module's thread it answers a failed
   renewal. Act on it: nothing else tells a listener that the lease has nothing for it. Expect a duplicate or a gap at a
-  replacement: nothing is replayed (RUNTIME l.3337-3338, INTERFACE l.1394), so read the state again where it matters.
+  replacement: nothing is replayed (INTERFACE l.1395), so read the state again where it matters.
   - `renew_now()` renews although nothing is due, for a provider that ends an admission without traffic. It answers
     success when the Runtime renewed the route and the lease has a handle, also when no end moved.
   - `left_ms()` answers what the handle still has, as far as the lease knows, or that there is no live one. After a
