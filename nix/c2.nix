@@ -17,6 +17,7 @@ let
   # format's own description renders the renderer's description reader (G602).
   packaged = [
     "logos_sdk_common/codegen/logos_common.lcnbd"
+    "logos_sdk_common/codegen/lcn_NS_bridge.lcnbd"
     "logos_sdk_common/codegen/lcn_NS_description.lcnbd"
     "logos_sdk_common/contracts/generated/lcn_NS_storage_fetch.lcnbd"
     "logos_sdk_common/contracts/logos_runtime_control.lcnbd"
