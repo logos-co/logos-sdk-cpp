@@ -667,4 +667,32 @@ TEST(lease_remote_connect_waits_for_a_release) {
     r.far.before_release = {};
 }
 
+// Where a connect cannot wait, `on_released` is the place for it in a plain module: the release is over. In a confined
+// one that is the module's thread, which must not connect.
+TEST(lease_remote_connects_when_released) {
+    for (const bool confined : {false, true}) {
+        Remote r(confined);
+        r.open();
+        std::atomic<int> told{0};
+        std::optional<RemoteRuntimeControl> again;
+        r.run([&] {
+            r.remote->release_async([&] {
+                CHECK_EQ(r.far.binding_releases.load(), 1);
+                const auto began = std::chrono::steady_clock::now();
+                auto next = r.routes().connect_remote(kEndpoint, kNoRoot);
+                CHECK(std::chrono::steady_clock::now() - began < kRemoteReleaseWait);
+                CHECK_EQ(next.has_value(), !confined);
+                if (next) {
+                    again.emplace(std::move(*next));
+                } else {
+                    CHECK(next.error().code == ErrorCode::NotReady);
+                }
+                told.fetch_add(1);
+            });
+        });
+        CHECK(eventually([&] { return told.load() == 1; }));
+        CHECK_EQ(r.c.rc.connects.load() + r.f.rc.connects.load(), confined ? 1 : 2);
+    }
+}
+
 }  // namespace

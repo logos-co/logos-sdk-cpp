@@ -486,10 +486,13 @@ make a new lease, subscribe, and read your state again.
   and none of your handlers and callbacks begins any more for what was made over the binding, so nobody hears the end.
   Off a confined module's thread, one that had begun on another thread may still be running when it returns. A
   coroutine that waits for a call is resumed all the same.
+- **When the module's stop finds a release unfinished,** it does the rest itself and calls none of your callbacks, `cb`
+  neither. Whatever they free, your `destroy()` must free too.
 - Dropping `conn` does the same work silently: its owner may be half destroyed.
 - `connect_remote` waits up to `kRemoteReleaseWait` for a release that is still in the background, or it would get the
   admission that the release is about to give up. Inside a callback, a lease's too, it does not wait: release with
-  `release_async(cb)` there, and connect in `cb`.
+  `release_async(cb)` there and, in a plain module, connect in `cb`. In a confined module `cb` runs on the module's
+  thread, where `connect_remote` is refused: once `cb` has run, connect from a thread of your own.
 - Under Mutual Runtime Enrollment there is no deadline, and such a lease does not end by itself: once the connection
   is lost, each use fails with `TRANSPORT_ERROR`.
 
