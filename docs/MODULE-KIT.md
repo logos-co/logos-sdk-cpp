@@ -413,6 +413,8 @@ The C++ choices:
   - Its `on_end` hears only its own end, once: the Runtime's (`NOT_AUTHORISED` when you may no longer receive the
     event), `MODULE_ERROR` from the SDK (the delivery bound, an event that does not decode), a resubscription refused
     with a contract error, or the lease's end. A handle's end is carried past.
+  - At a new handle the delivery bound counts again, so a move alone ends nothing. But never more than two bounds of
+    events wait (2,048), however many handles brought them: past that it ends as at the bound.
   - A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again at the next
     replacement; meanwhile the old part delivers until its handle ends. A closed lease ends them without `on_end`.
   - An event may come twice at a replacement, and in shared mode on two threads at once.

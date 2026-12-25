@@ -691,6 +691,73 @@ TEST(lease_carry_loses_no_event_that_waits) {
     }));
 }
 
+// [G339, G1412] A move alone ends nothing, but while one handler call is held no more than two bounds of events wait,
+// of however many handles: the next one ends the subscription, after them. `late`: that one comes to a new handle
+// before the lease has moved the subscription there.
+TEST(lease_carry_has_one_limit_over_all_moves) {
+    constexpr std::uint64_t kLimit = 2u * kMaxSubscriptionDeliveries;
+    constexpr std::uint64_t kEach = 600;  // for each handle: under its own bound
+    for (const bool late : {false, true}) {
+        Fixture f;
+        RouteLease lease = f.lease();
+        ClientRoute client(lease);
+        std::mutex mu;
+        std::vector<std::uint64_t> heard;
+        std::atomic<bool> go{false};
+        std::atomic<int> inside{0};
+        std::atomic<int> ends{0};
+        std::atomic<int> code{0};
+        auto sub = client.subscribe<Detail>("e", [&](const Detail& d) {
+            inside = 1;
+            (void)eventually([&] { return go.load(); });
+            std::lock_guard<std::mutex> lock(mu);
+            heard.push_back(number_of(d));
+        }, [&](ErrorCode c) {
+            code = static_cast<int>(c);
+            ends.fetch_add(1);
+        });
+        CHECK(sub.has_value());
+        std::uint64_t sent = 0;
+        const auto deliver = [&](std::uint64_t count) {
+            MockHandle& last = f.rc.handle(f.rc.handle_count() - 1);
+            for (std::uint64_t i = 0; i < count; ++i) last.deliver(numbered(++sent));
+        };
+        deliver(1);
+        CHECK(eventually([&] { return inside.load() == 1; }));
+        for (int move = 0; move < 3; ++move) {
+            deliver(kEach);
+            f.replace_handle(lease);
+        }
+        if (late) {
+            const Pause pause("subscribed again", [&] { deliver(kEach); });
+            f.replace_handle(lease);
+            CHECK(pause.reached());
+        } else {
+            deliver(kEach);
+            f.replace_handle(lease);
+        }
+        deliver(kEach);
+        f.replace_handle(lease);
+        CHECK_EQ(ends.load(), 0);  // after what waits
+        go = true;
+        CHECK(eventually([&] { return ends.load() == 1; }));
+        CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            CHECK_EQ(heard.size(), kLimit + 1);  // and the one that was held
+            for (std::size_t i = 0; i < heard.size(); ++i) {
+                if (heard[i] != i + 1) {
+                    CHECK_EQ(heard[i], i + 1);
+                    break;
+                }
+            }
+        }
+        f.replace_handle(lease);
+        CHECK_EQ(f.rc.handle(f.rc.handle_count() - 1).subscriptions(), 0u);
+        CHECK_EQ(ends.load(), 1);
+    }
+}
+
 // The same when it ends: an end that waits behind the events is told once, after them, whichever part it came to.
 TEST(lease_carry_keeps_an_end_that_waits) {
     for (const bool own : {true, false}) {

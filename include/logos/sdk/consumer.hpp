@@ -1220,7 +1220,11 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     // [ROUTE-LEASE R6; G1412] A lease's subscription goes on in another part, on a new handle. That one (`heir`) gets
     // what this one had received and not delivered yet, once this one's running handler has returned, and delivers it
     // first. Until then it is `held`: it takes events and delivers none.
-    std::deque<std::vector<std::uint8_t>> inherited;  // delivered before `events`, and not counted by the bound
+    // The bound counts what each part got itself, so a move alone ends nothing. All that waits, of whichever part,
+    // stays within `kPartsAtBound` bounds: else a handler that does not return would hold more events with each move.
+    std::deque<std::vector<std::uint8_t>> inherited;  // delivered before `events`
+    std::size_t waits_before = 0;                     // while `held`: what the parts before this one hold
+    static constexpr std::size_t kPartsAtBound = 2;
     bool held = false;
     std::shared_ptr<SubShared> heir;
     std::shared_ptr<SubShared> before;  // the part whose heir this one is, until it has passed on
@@ -1263,6 +1267,8 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         }
     }
 
+    std::size_t waits_locked() const noexcept { return waits_before + inherited.size() + events.size(); }
+
     void push_event(std::vector<std::uint8_t> bytes) noexcept {
         bool wake = false;
         {
@@ -1271,7 +1277,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
                 wipe(bytes);
                 return;
             }
-            if (events.size() >= delivery_bound ||
+            if (events.size() >= delivery_bound || waits_locked() >= kPartsAtBound * delivery_bound ||
                 !catch_all([&] { events.push_back(std::move(bytes)); })) {
                 wipe(bytes);
                 overflowed = true;
@@ -1984,18 +1990,31 @@ inline bool SubShared::hand_over(const std::shared_ptr<SubShared>& next) noexcep
         next->before = shared_from_this();
     }
     bool mine = false;
+    std::size_t waits = 0;
     {
         std::lock_guard<std::mutex> lock(q_mu);
         if (!closed && !ending) {
             closed = true;
             heir = next;
             mine = true;
+            waits = waits_locked();  // no more come, and none is delivered before `next` has them
         }
     }
-    if (!mine) {
+    {
         std::lock_guard<std::mutex> lock(next->q_mu);
-        next->before.reset();
-        return false;
+        if (!mine) {
+            next->before.reset();
+            return false;
+        }
+        if (next->held) {  // else it has them already
+            next->waits_before = waits;
+            // What it got before this, past the limit: from the first one that is dropped on, all are, and it ends.
+            while (!next->events.empty() && next->waits_locked() > kPartsAtBound * next->delivery_bound) {
+                wipe(next->events.back());
+                next->events.pop_back();
+                next->overflowed = true;
+            }
+        }
     }
     if (callbacks) {
         callbacks->close();  // this is the module thread, so no handler runs but a frame of its own
@@ -2042,6 +2061,7 @@ inline void SubShared::adopt(std::deque<std::vector<std::uint8_t>> rest, std::op
         done = std::move(before);
         before.reset();
         held = false;
+        waits_before = 0;
         if (closed && !heir) {
             for (auto& ev : rest) wipe(ev);
         } else {
@@ -5821,6 +5841,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 return;
             }
             (void)old->unsubscribe();
+            pause_for_test("subscribed again");
             const std::shared_ptr<SubShared> heir = next->held();
             // From before the hand-over, so that an end which `next` tells at once finds it to be the subscription's.
             // Nothing of the module runs meanwhile, and nothing is waited for.
