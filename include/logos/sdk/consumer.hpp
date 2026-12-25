@@ -1000,6 +1000,11 @@ inline bool remote_rc_enter_op(RemoteRcShared& r, bool allow_during_closing) noe
 inline void remote_rc_leave_op(RemoteRcShared& r) noexcept;
 inline std::uint64_t remote_rc_id_of(const RemoteRcShared& r) noexcept;
 
+// What a prepared Runtime Control call of a route set outlives. A lease's open goes on after the set's close, since
+// only its answer names the route that is to be closed then; the lease's `close_route` also begins while the release of
+// a remote binding is under way (ROUTE-LEASE R11).
+enum class CallOutlives : std::uint8_t { Nothing, SetClose, BindingRelease };
+
 // [SPEC INTERFACE §5.2, IFC-0507] Active-operation guard for an acquired remote Runtime Control binding.
 // Refuses new operations with `NOT_READY` once `release` has started, holds `RemoteRcShared` alive for the
 // duration of the vtable call, and marks the thread as inside an operation of that remote binding so a
@@ -3253,6 +3258,16 @@ namespace detail {
 struct LeaseShared;
 struct RemoteRcShared;
 struct BackgroundCall;
+// Between two steps of a lease that another thread may come between. Only the SDK's own unit tests are built with
+// `LOGOS_SDK_TEST_PAUSES`, and stop a thread there; else it is nothing.
+#ifdef LOGOS_SDK_TEST_PAUSES
+inline std::atomic<void (*)(std::string_view where) noexcept> test_pause{nullptr};
+inline void pause_for_test(std::string_view where) noexcept {
+    if (const auto pause = test_pause.load(std::memory_order_acquire)) pause(where);
+}
+#else
+inline constexpr void pause_for_test(std::string_view) noexcept {}
+#endif
 // `by_set`: the `RouteSet::State` whose close this is.
 inline void close_lease(LeaseShared& lease, const std::shared_ptr<void>& by_set) noexcept;
 inline bool remote_rc_is_live(const RemoteRcShared& r) noexcept;
@@ -4059,7 +4074,8 @@ private:
     };
 
     // The blocking and the prepared Runtime Control call on `state`, which they hold while they use it.
-    // `during_closing`: also over a remote binding whose release has begun, which waits for it.
+    // `during_closing`: also over a remote binding whose release has begun, which waits for it. `asked`: set once the
+    // binding is asked, so that a refusal of this SDK's own is told from the Runtime's.
     static Result<std::vector<std::uint8_t>> call_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
                                                             std::span<const std::uint8_t> params_cbor,
                                                             bool sensitive_resp = false, bool during_closing = false) {
@@ -4102,8 +4118,6 @@ private:
                                     sensitive_resp, nullptr, nullptr, detail::ModuleCallbacks::for_core(state ? state->core : nullptr));
     }
 
-    // `outlives_close`: the route set's close does not cancel it, and it may begin when the release of a remote binding
-    // has. A lease's `close_route` does.
     static Result<PreparedCall> prepare_rc_worker_in(const std::shared_ptr<State> state, std::string_view method,
                                                      std::span<const std::uint8_t> params_cbor,
                                                      std::optional<std::uint64_t> timeout_ms,
@@ -4112,7 +4126,7 @@ private:
                                                      std::weak_ptr<PreparedCallEntry>* out_entry,
                                                      std::uint64_t* out_call_id,
                                                      std::shared_ptr<detail::ModuleCallbacks> mod_cbs,
-                                                     bool outlives_close = false) {
+                                                     detail::CallOutlives outlives = detail::CallOutlives::Nothing) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
@@ -4121,15 +4135,17 @@ private:
         }
         const detail::InstanceCore::BindingUse use(state->core);
         if (!use) return unexpected(use.refusal());
-        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote, outlives_close);
+        const detail::RemoteBindingUse ruse(state->remote_rc, state->is_remote,
+                                            outlives == detail::CallOutlives::BindingRelease);
         if (!ruse) return unexpected(ruse.refusal());
         if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
 
+        const bool of_the_set = outlives == detail::CallOutlives::Nothing;  // whose close cancels it
         const std::uint64_t call_id = state->release_set->alloc_id();
         auto box = std::make_shared<detail::ConsumerCallBox>();
         box->call_id = call_id;
         box->remote_rc_id = state->remote_rc_id;
-        if (!outlives_close) box->open = state->open_rc_calls;
+        if (of_the_set) box->open = state->open_rc_calls;
         box->on_done = std::move(on_done);
         box->on_worker = std::move(on_worker);
         box->core = state->core;
@@ -4139,7 +4155,7 @@ private:
 
         auto entry = std::make_shared<PreparedCallEntry>();
         entry->keepalive = box;
-        if (!outlives_close) entry->within.route_set = state->id;
+        if (of_the_set) entry->within.route_set = state->id;
         if (out_entry != nullptr) *out_entry = entry;
         if (out_call_id != nullptr) *out_call_id = call_id;
 
@@ -4156,7 +4172,7 @@ private:
         cbs.user_data = box.get();
 
         const std::string m(method);
-        if (!outlives_close) state->open_rc_calls->add(call_id);
+        if (of_the_set) state->open_rc_calls->add(call_id);
         Result<void> st;
         {
             PreparedCallEntry::Preparing preparing(*entry);
@@ -4690,7 +4706,7 @@ struct BackgroundCall {
     static Result<std::shared_ptr<BackgroundCall>> start(const std::shared_ptr<RouteSet::State>& set,
                                                          std::string_view method,
                                                          const std::vector<std::uint8_t>& params, F on_answer,
-                                                         bool outlives_close);
+                                                         CallOutlives outlives);
 };
 
 // [ROUTE-LEASE R8; G1404] A thread of a lease's own, for one `materialize_route`: that has no asynchronous form, and for
@@ -4864,7 +4880,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::vector<std::shared_ptr<CarriedSub>> ended;  // with it, before the lease's own
     };
 
-    // Set when the lease is made, then only read.
+    // Set when the lease is made, then only read; the clocks go at the close.
     std::weak_ptr<State> set;
     std::uint64_t set_closes = 0;  // `State::closes` when the lease was made
     std::uint64_t remote_rc_id = 0;
@@ -4905,13 +4921,14 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     bool tasks_running = false;
     bool tasks_posted = false;
     std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
-    std::size_t closing_calls = 0;                   // `close_route` calls in the background
+    std::vector<std::string> to_close;               // R11: routes that whoever comes first closes by their names
+    std::size_t closing_calls = 0;                   // those that do, and `close_route` calls in the background
     std::size_t readings = 0;                        // threads in the module's clocks
     std::vector<DoneCallback> closers;               // `close_async`'s, until the last of its work is done
 
     // [ROUTE-LEASE R3; G1401] A lease that is given a wall clock and no monotonic one uses that for both. Never under
     // `mu`: they are the module's code. [ROUTE-LEASE R12] As its callbacks, so they are read no more once the lease is
-    // closed or the author's `destroy()` has run, and a close waits for a reading.
+    // closed or the author's `destroy()` has run, and a close waits for a reading, then lets go of them.
     LeaseTime now() {
         struct Reading {
             LeaseShared* lease = nullptr;
@@ -4924,24 +4941,30 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 lease->cv.notify_all();
             }
         } reading;
-        if (clock || monotonic) {
+        {
             std::lock_guard<std::mutex> lock(mu);
-            if (!closed_locked() && (core == nullptr || !core->module_gone.load(std::memory_order_acquire))) {
+            if ((clock || monotonic) && !closed_locked() &&
+                (core == nullptr || !core->module_gone.load(std::memory_order_acquire))) {
                 ++readings;
                 reading.lease = this;
             }
         }
-        const bool wall = clock && reading.lease != nullptr;
-        const bool mono = monotonic && reading.lease != nullptr;
+        // They stay while a reading is counted.
+        const bool wall = reading.lease != nullptr && clock;
+        const bool mono = reading.lease != nullptr && monotonic;
         LeaseTime t;
         t.wall = wall ? clock() : system_wall_clock_ms();
         t.mono = mono ? monotonic() : (wall ? t.wall : system_monotonic_ms());
         return t;
     }
-    // After `closed` is set: nothing of the module's clocks runs any more.
-    void await_readings() noexcept {
+    // After `closed` is set: nothing of the module's clocks runs any more, and what they captured goes, outside `mu`.
+    void end_clocks() noexcept {
+        WallClock dropped_clock;
+        MonotonicClock dropped_monotonic;
         std::unique_lock<std::mutex> lock(mu);
         cv.wait(lock, [this] { return readings == 0; });
+        dropped_clock = std::exchange(clock, WallClock{});
+        dropped_monotonic = std::exchange(monotonic, MonotonicClock{});
     }
 
     // The route set, unless it was dropped or closed since the lease was made.
@@ -5161,7 +5184,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         auto call = BackgroundCall::start(
             job->set, method_of(*job), request_bytes(*job),
             [job](Result<std::vector<std::uint8_t>> raw) { job->lease->on_answer(job, std::move(raw)); },
-            /*outlives_close=*/false);
+            job->reopen ? CallOutlives::SetClose : CallOutlives::Nothing);
         if (!call) {
             // Not asked: a failure of the renewal, and no refusal by the Runtime.
             LeasePlan plan;
@@ -5220,7 +5243,6 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         Answers answers;
         std::vector<Waiter> unanswered;
         std::vector<DoneCallback> done;
-        std::string stray;
         {
             std::lock_guard<std::mutex> lock(mu);
             job.armed = false;
@@ -5238,7 +5260,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 if (plan.reopened) {
                     // Nobody else knows this route. A lease that is not closed yet closes it by its name later.
                     if (closed) {
-                        stray = std::move(plan.route_id);
+                        catch_all([&] { to_close.push_back(std::move(plan.route_id)); });
                     } else {
                         route_id = std::move(plan.route_id);
                         opened = true;
@@ -5264,7 +5286,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         dispatch(here);
         deliver(std::move(answers));
         release_routes(drop);
-        if (!stray.empty()) close_by_name(job.set, stray, /*may_block=*/here);
+        pause_for_test("settled");
+        close_routes(job.set, /*may_block=*/here);
         tell_closed(std::move(done));
         sweep();
     }
@@ -5843,8 +5866,23 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             }
             ticket->lease = shared_from_this();
             (void)BackgroundCall::start(
-                s, "close_route", params, [ticket](const Result<std::vector<std::uint8_t>>&) {}, /*outlives_close=*/true);
+                s, "close_route", params, [ticket](const Result<std::vector<std::uint8_t>>&) {},
+                CallOutlives::BindingRelease);
         });
+    }
+    // Closes by their names the routes that wait for it, which a thread that is to do so may not have come to: a remote
+    // binding's release does it for that one, and waits for those that are at it.
+    void close_routes(const std::shared_ptr<State>& s, bool may_block) noexcept {
+        if (!s) return;
+        std::vector<std::string> routes;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (to_close.empty()) return;
+            routes.swap(to_close);
+            ++closing_calls;
+        }
+        for (const std::string& rid : routes) close_by_name(s, rid, may_block);
+        close_answered();
     }
     void close_answered() noexcept {
         std::vector<DoneCallback> done;
@@ -5857,7 +5895,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         tell_closed(std::move(done));
     }
 
-    bool all_done_locked() const noexcept { return closed && !renewing && closing_calls == 0; }
+    bool all_done_locked() const noexcept { return closed && !renewing && to_close.empty() && closing_calls == 0; }
     std::vector<DoneCallback> take_closers_locked() {
         return all_done_locked() ? std::exchange(closers, {}) : std::vector<DoneCallback>{};
     }
@@ -5871,8 +5909,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         }
     }
 
-    // `by_set`: the route set that closes, which cancels an open too. Else one that has been asked for goes on, and its
-    // route is closed when the answer names it.
+    // `by_set`: the route set that closes. An open that has been asked for goes on in either case, and its route is
+    // closed when the answer names it.
     void close(const std::shared_ptr<State>& by_set) noexcept {
         const std::shared_ptr<State> s = by_set ? by_set : set.lock();
         // What the lease lets go of, outside `mu` and on this thread: the module's callbacks with what they captured.
@@ -5882,13 +5920,12 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         std::vector<Waiter> dropped_waiters;
         std::deque<Task> dropped_tasks;
         std::vector<std::weak_ptr<CarriedSub>> carried_subs;
-        std::string rid;
         std::shared_ptr<Job> job;
         std::shared_ptr<BackgroundCall> call;
         {
             std::lock_guard<std::mutex> lock(mu);
             job = running.lock();
-            if (job && (by_set || !job->reopen)) call = job->call;
+            if (job && !job->reopen) call = job->call;
             if (!closed) {
                 closed = true;
                 dropped_hook = std::move(on_replaced);
@@ -5904,7 +5941,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 });
                 current = Route{};
                 retired.clear();
-                if (opened && !std::exchange(route_closed, true)) catch_all([&] { rid = route_id; });
+                if (opened && s && !std::exchange(route_closed, true)) catch_all([&] { to_close.push_back(route_id); });
             }
         }
         cv.notify_all();
@@ -5919,8 +5956,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             for (const auto& c : task.ended) carried_end(*c);
         }
         release_routes(drop);
-        close_by_name(s, rid, /*may_block=*/true);
-        await_readings();
+        pause_for_test("closing");
+        close_routes(s, /*may_block=*/true);
+        end_clocks();
     }
 
     // [ROUTE-LEASE R8] Closes, and tells when nothing of the lease runs any more.
@@ -5942,10 +5980,10 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     // silenced, and the lease is closed.
     void end_with_binding(const std::shared_ptr<State>& s) noexcept {
         std::vector<Route> drop;
-        std::string rid;
         std::shared_ptr<Job> job;
         std::shared_ptr<BackgroundCall> call;
         bool tells = false;
+        bool was_closed = false;
         {
             std::lock_guard<std::mutex> lock(mu);
             if (!closed && !over.has_value()) {
@@ -5961,20 +5999,24 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         job.reset();
         {
             std::unique_lock<std::mutex> lock(mu);
-            cv.wait(lock, [this] { return !renewing && closing_calls == 0; });
-            if (closed) return;
-            catch_all([&] {
-                if (current) drop.push_back(std::exchange(current, Route{}));
-                for (Route& r : retired) drop.push_back(std::move(r));
-            });
-            retired.clear();
-            if (opened && !std::exchange(route_closed, true)) catch_all([&] { rid = route_id; });
+            cv.wait(lock, [this] { return !renewing; });
+            was_closed = closed;
+            if (!closed) {
+                catch_all([&] {
+                    if (current) drop.push_back(std::exchange(current, Route{}));
+                    for (Route& r : retired) drop.push_back(std::move(r));
+                });
+                retired.clear();
+                if (opened && !std::exchange(route_closed, true)) catch_all([&] { to_close.push_back(route_id); });
+            }
         }
-        close_by_name(s, rid, /*may_block=*/true);
+        close_routes(s, /*may_block=*/true);  // also what a close on another thread has not come to
         {
+            // Another thread's, or this one's in the background: destroy's sweep on a thread that may not block.
             std::unique_lock<std::mutex> lock(mu);
-            cv.wait(lock, [this] { return closing_calls == 0; });  // destroy's sweep on a thread that may not block
+            cv.wait(lock, [this] { return closing_calls == 0; });
         }
+        if (was_closed) return;
         release_routes(drop);
         if (tells) {
             std::lock_guard<std::mutex> lock(mu);
@@ -6006,14 +6048,14 @@ template <class F>
 Result<std::shared_ptr<BackgroundCall>> BackgroundCall::start(const std::shared_ptr<RouteSet::State>& set,
                                                               std::string_view method,
                                                               const std::vector<std::uint8_t>& params, F on_answer,
-                                                              bool outlives_close) {
+                                                              CallOutlives outlives) {
     auto self = std::make_shared<BackgroundCall>();
     CompletionCallback cb([self, fn = std::move(on_answer)](Result<std::vector<std::uint8_t>> raw) mutable {
         self->release();  // inside its own completion: handed off (IF l.2043)
         fn(std::move(raw));
     });
     auto prep = RouteSet::prepare_rc_worker_in(set, method, params, std::nullopt, std::move(cb), CompletionCallback{},
-                                               /*sensitive_resp=*/false, nullptr, nullptr, nullptr, outlives_close);
+                                               /*sensitive_resp=*/false, nullptr, nullptr, nullptr, outlives);
     if (!prep) return unexpected(std::move(prep).error());
     PreparedCall call = std::move(*prep);
     if (auto st = call.submit(); !st) return unexpected(std::move(st).error());
@@ -6187,8 +6229,9 @@ public:
     }
 
     // Releases the lease's handles and closes its route at the Runtime. The lease opens nothing more, and calls no
-    // callback any more; what they captured goes on this thread. It returns at once on a confined module's thread, where
-    // `close_route` and a handle that is being made end in the background: `close_async` calls back when they have.
+    // callback and no clock any more; what they captured goes on this thread. It returns at once on a confined module's
+    // thread, where `close_route` and a handle that is being made end in the background: `close_async` calls back when
+    // they have. But it waits for a reading of a given clock, on any thread: so never close from inside one (R8).
     void close() const noexcept {
         if (hold_) hold_->lease->close(nullptr);
     }

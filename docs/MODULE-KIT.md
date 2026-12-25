@@ -453,7 +453,8 @@ The C++ choices:
   gives the new handle and renews nothing. Each callback may close the lease. A subscription's `on_end` should not
   close the route set.
 - **Closing.** `lease.close()` releases the lease's handles and closes its route at the Runtime by name; the lease opens
-  nothing more and calls nothing back, not even a waiting `route_async`. On a confined module's thread it returns at
+  nothing more and calls nothing back, not even a waiting `route_async`, and what you gave it (the callbacks, the
+  clocks) goes, although a copy of the lease lives on. On a confined module's thread it returns at
   once and the rest ends in the background; `close_async(cb)` calls back when it has. `RouteSet::close()` closes its
   leases first. So does letting go of the last copy of the lease and of the last `Subscription` made through it: keep
   one of them.

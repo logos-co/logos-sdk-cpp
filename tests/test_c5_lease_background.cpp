@@ -601,7 +601,7 @@ TEST(lease_helper_thread_ends_with_the_instance) {
 }
 
 // [ROUTE-LEASE R8, R11] An open that the Runtime is working on when the lease closes goes on, since its route would stay
-// open: the answer names it, and it is closed. The route set's own close cancels it.
+// open: the answer names it, and it is closed. Also when the route set closes.
 TEST(lease_closed_while_it_opens) {
     for (const bool by_set : {false, true}) {
         Confined c;
@@ -619,12 +619,9 @@ TEST(lease_closed_while_it_opens) {
             }
         });
         CHECK_EQ(c.rc.prepared_count(), 1u);
-        if (by_set) {
-            CHECK(eventually([&] { return c.rc.prepared[0].released.load(); }));
-            CHECK_EQ(c.rc.prepared_count(), 1u);
-            continue;
-        }
-        CHECK(!c.rc.prepared[0].released.load());
+        const bool cancelled = c.rc.prepared[0].released.load();
+        CHECK(!cancelled);
+        if (cancelled) continue;
         std::thread([&] { c.rc.complete(0); }).join();
         CHECK(eventually([&] { return c.rc.prepared_count() == 2u; }));
         CHECK_EQ(c.rc.prepared_method(1), std::string("close_route"));

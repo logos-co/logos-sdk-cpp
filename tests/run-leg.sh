@@ -38,7 +38,9 @@ say "== leg: $($CXX --version | head -1), -std=$STD, exceptions $EXCEPTIONS, $os
 limit=${UNIT_LIMIT:-900}
 bound=
 if command -v timeout > /dev/null 2>&1; then bound="timeout -k 10 $limit"; fi
-unitflags="$cxxflags"
+# LOGOS_SDK_TEST_PAUSES: the places where a unit test stops a thread (`Pause` in `tests/lease_mock.hpp`). For every
+# file of them, or the program would have two definitions of one inline function.
+unitflags="$cxxflags -DLOGOS_SDK_TEST_PAUSES"
 if [ -n "${C2_HEADERS:-}" ]; then unitflags="$unitflags -I$C2_HEADERS"; fi
 if $CXX $unitflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
   { CHECK_PROGRESS=1 $bound ./unit 2>&1 > unit.txt; echo $? > unit.rc; } | tee unit.err | while IFS= read -r line; do

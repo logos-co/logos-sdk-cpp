@@ -511,6 +511,97 @@ TEST(lease_remote_release_waits_for_an_open) {
     CHECK_EQ(r.far.handle_count(), 0u);
 }
 
+// [ROUTE-LEASE R11; G1409] A lease that another thread closes at that moment has its route closed by its name before
+// the binding goes, wherever that thread is: at the end of the close, or with the answer to an open that was on its
+// way. The release takes what that thread has not come to, so it does not wait for it, and may be made on that thread.
+TEST(lease_remote_release_beside_a_close) {
+    enum class Way { Close, LastCopy, Open };
+    for (const Way way : {Way::Close, Way::LastCopy, Way::Open}) {
+        for (const bool confined : {false, true}) {
+            for (const bool nested : {false, true}) {
+                Remote r(confined);
+                const bool open = way == Way::Open;
+                std::optional<RouteLease> late;
+                if (open) {
+                    LeaseOptions o;
+                    o.clock = [&] { return r.now.load(); };
+                    auto lease = r.remote->route_set().lease(request(), std::move(o));
+                    CHECK(lease.has_value());
+                    late.emplace(std::move(*lease));
+                    r.far.before_blocking = [&, close = r.far.before_blocking](std::string_view m) {
+                        close(m);
+                        if (m == "establish_route") late->close();  // on its way at the close
+                    };
+                } else {
+                    r.open();
+                }
+                if (way == Way::LastCopy) r.run([&] { r.sub.reset(); });
+                const Pause pause(open ? "settled" : "closing", [&] {
+                    if (nested) {
+                        r.remote->release();
+                    } else {
+                        (void)eventually([&] { return r.far.binding_releases.load() == 1; });
+                    }
+                });
+                std::thread closes([&] {
+                    switch (way) {
+                        case Way::Close: r.lease->close(); break;
+                        case Way::LastCopy: r.lease.reset(); break;
+                        case Way::Open: CHECK(!late->route().has_value()); break;
+                    }
+                });
+                CHECK(eventually([&] { return pause.reached(); }));
+                if (!nested) r.remote->release();
+                closes.join();
+                r.settle();
+                CHECK((r.told() == Log{"close_route", "released"}));
+                CHECK_EQ(r.far.closes.load(), 1);
+                CHECK_EQ(r.far.binding_releases.load(), 1);
+            }
+        }
+    }
+}
+
+// The same after a close on the module's thread, which waits for no answer. The release waits: for the answer of
+// `close_route`, or for that of the open, whose route it then closes.
+TEST(lease_remote_release_after_a_close) {
+    for (const bool opening : {false, true}) {
+        Remote r(true);
+        if (opening) {
+            LeaseOptions o;
+            o.clock = [&] { return r.now.load(); };
+            auto l = r.remote->route_set().lease(request(), std::move(o));
+            CHECK(l.has_value());
+            if (!l) continue;
+            r.lease = std::move(*l);
+            r.run([&] { CHECK(!r.lease->route().has_value()); });
+        } else {
+            r.open();
+        }
+        r.run([&] { r.lease->close(); });
+        CHECK_EQ(r.far.prepared_of(opening ? "establish_route" : "close_route"), 1u);
+        const std::size_t at = r.far.prepared_count() - 1;
+        std::atomic<bool> released{false};
+        std::thread releases([&] {
+            r.remote->release();
+            released = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK_EQ(r.far.binding_releases.load(), 0);
+        const bool cancelled = r.far.prepared[at].released.load();
+        CHECK(!cancelled);
+        if (!cancelled) std::thread([&] { r.far.complete(at); }).join();
+        const auto asked = [&] { return r.far.prepared_of("close_route") == 1u; };
+        if (opening && !cancelled && eventually([&] { return released.load() || asked(); }) && asked()) {
+            std::thread([&] { r.far.complete(at + 1); }).join();  // where the release did not close it itself
+        }
+        releases.join();
+        CHECK_EQ(r.far.closes.load(), 1);
+        const Log told = r.told();
+        CHECK(!told.empty() && told.back() == "released");
+    }
+}
+
 // [ROUTE-LEASE R11, IMPL] `connect_remote` waits for a release that is still in the background, or it would get the
 // admission that the release is about to give up.
 TEST(lease_remote_connect_waits_for_a_release) {

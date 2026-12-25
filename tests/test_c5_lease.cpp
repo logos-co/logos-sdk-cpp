@@ -1003,6 +1003,25 @@ TEST(lease_closes_with_its_route_set) {
     CHECK_EQ(f.rc.closes.load(), 2);
 }
 
+// [ROUTE-LEASE R12] What the module gave the lease goes with the close, although a copy of the lease lives on.
+TEST(lease_close_lets_go_of_what_it_was_given) {
+    Fixture f;
+    const auto held = std::make_shared<int>(0);
+    LeaseOptions o;
+    o.clock = [held, &f] { return f.now.load(); };
+    o.monotonic = [held] { return std::uint64_t{1}; };
+    o.on_replaced = [held](const LeaseReplacement&) {};
+    o.on_end = [held](ErrorCode) {};
+    auto lease = f.routes.lease(request(), std::move(o));
+    CHECK(lease.has_value() && lease->route().has_value());
+    o = LeaseOptions{};
+    CHECK_EQ(held.use_count(), 5);
+    lease->close();
+    CHECK_EQ(held.use_count(), 1);
+    CHECK(!lease->route().has_value());
+    lease->close();
+}
+
 // The last copy of a lease closes it; a subscription made through it is one.
 TEST(lease_closes_with_its_last_copy) {
     Fixture f;

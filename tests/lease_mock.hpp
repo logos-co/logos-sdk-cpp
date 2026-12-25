@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -25,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -80,13 +82,31 @@ struct MockHandle {
     std::unordered_map<logos_subscription_id_t, std::pair<logos_event_handler_t, void*>> subs;
     logos_subscription_id_t next_sub = 1;
     std::deque<MockCall> prepared;
+    int running = 0;  // handlers and end callbacks, which the release waits for [SPEC INTERFACE l.1436]
+    std::condition_variable returned;
+
+    struct Running {
+        MockHandle& h;
+        explicit Running(MockHandle& handle) : h(handle) {  // under `mu`
+            ++h.running;
+        }
+        Running(const Running&) = delete;
+        Running& operator=(const Running&) = delete;
+        ~Running() {
+            std::lock_guard<std::mutex> lock(h.mu);
+            --h.running;
+            h.returned.notify_all();
+        }
+    };
 
     // The handle's end: its own only [SPEC INTERFACE l.1477]. Its subscriptions hear nothing more.
     void end(logos_error_code_t reason) {
         logos_route_end_handler_t cb = nullptr;
         void* ud = nullptr;
+        std::optional<Running> run;
         {
             std::lock_guard<std::mutex> lock(mu);
+            run.emplace(*this);
             cb = end_cb;
             ud = end_ud;
             subs.clear();
@@ -98,8 +118,10 @@ struct MockHandle {
         logos_subscription_end_handler_t cb = nullptr;
         void* ud = nullptr;
         std::vector<logos_subscription_id_t> ended;
+        std::optional<Running> run;
         {
             std::lock_guard<std::mutex> lock(mu);
+            run.emplace(*this);
             cb = sub_end_cb;
             ud = sub_end_ud;
             for (const auto& [id, h] : subs) ended.push_back(id);
@@ -115,8 +137,10 @@ struct MockHandle {
     // An event to each subscription, as the binding delivers one.
     void deliver(const std::vector<std::uint8_t>& bytes) {
         std::vector<std::pair<logos_event_handler_t, void*>> to;
+        std::optional<Running> run;
         {
             std::lock_guard<std::mutex> lock(mu);
+            run.emplace(*this);
             for (const auto& [id, h] : subs) to.push_back(h);
         }
         for (const auto& [h, ud] : to) h("e", bytes.data(), bytes.size(), ud);
@@ -124,6 +148,46 @@ struct MockHandle {
 };
 
 inline std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `subscribe` answers
+
+#ifndef LOGOS_SDK_TEST_PAUSES
+#error "the unit suites are compiled with -DLOGOS_SDK_TEST_PAUSES (tests/run-leg.sh)"
+#endif
+// Runs `at` on the first thread that comes to the SDK's pause `where`, while this lives. One at a time.
+class Pause {
+public:
+    Pause(std::string_view where, std::function<void()> at) : one_(std::make_shared<One>()) {
+        one_->where = where;
+        one_->at = std::move(at);
+        set(one_);
+        logos::sdk::detail::test_pause.store([](std::string_view here) noexcept {
+            const std::shared_ptr<One> p = set(std::nullopt);
+            if (p && here == p->where && !p->reached.exchange(true)) p->at();
+        });
+    }
+    ~Pause() {
+        logos::sdk::detail::test_pause.store(nullptr);
+        set(nullptr);
+    }
+    Pause(const Pause&) = delete;
+    Pause& operator=(const Pause&) = delete;
+    bool reached() const { return one_->reached.load(); }
+
+private:
+    struct One {
+        std::string_view where;
+        std::function<void()> at;
+        std::atomic<bool> reached{false};
+    };
+    // The one that lives, after `to` has replaced it, if given. A thread of another test may ask meanwhile.
+    static std::shared_ptr<One> set(std::optional<std::shared_ptr<One>> to) {
+        static std::mutex mu;
+        static std::shared_ptr<One> now;
+        std::lock_guard<std::mutex> lock(mu);
+        if (to.has_value()) now = std::move(*to);
+        return now;
+    }
+    const std::shared_ptr<One> one_;
+};
 
 inline MockHandle& handle_of(logos_route_handle_t* r) { return *static_cast<MockHandle*>(r->state); }
 
@@ -156,7 +220,14 @@ inline logos_result_t route_unsubscribe(logos_route_handle_t* r, logos_subscript
     m.subs.erase(id);
     return answer_ok();
 }
-inline void route_release(logos_route_handle_t* r) { handle_of(r).released.fetch_add(1); }
+inline void route_release(logos_route_handle_t* r) {
+    MockHandle& m = handle_of(r);
+    {
+        std::unique_lock<std::mutex> lock(m.mu);
+        m.returned.wait(lock, [&] { return m.running == 0; });
+    }
+    m.released.fetch_add(1);
+}
 inline logos_result_t route_prepare(logos_route_handle_t* r, const char* m, const std::uint8_t*, std::size_t,
                              const logos_async_options_t*, const logos_async_callbacks_t* cbs, logos_async_call_t* out) {
     MockHandle& h = handle_of(r);
