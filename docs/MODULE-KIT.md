@@ -456,9 +456,10 @@ The C++ choices:
   route's handler or a completion. Hooks run one at a time, in the order of the replacements; inside one, `route()`
   gives the new handle and renews nothing. Each callback may close the lease. A subscription's `on_end` should not
   close the route set. `RouteSet::close()` returns when none of them runs on another thread, also of a lease that was
-  closed before; `lease.close()` waits for none. Made in one of them, `RouteSet::close()` returns at once, and a remote
-  binding is released with `release_async`. The answers to `route_async`, `renew_now_async` and `close_async` are not
-  among them: no close waits for those.
+  closed before. Made in one of them, `RouteSet::close()` returns at once, and a remote binding is released with
+  `release_async`. The answers to `route_async`, `renew_now_async` and `close_async` are not among them: no close waits
+  for those. `lease.close()` waits for no hook and no lease's end, but in a plain module it does wait for a
+  subscription's handler, its `on_end` too, that runs on another thread: hold no lock there that such a handler takes.
 - **At the module's stop** the lease calls none of them, and reads no clock of yours, once your `destroy()` has returned.
   One that has begun by then goes on, on a thread of the SDK's: your object is deleted only after it, but what
   `destroy()` itself frees may be gone. So close the route set there first. Handlers of events may begin until the set
