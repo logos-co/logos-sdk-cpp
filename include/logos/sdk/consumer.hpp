@@ -3235,8 +3235,8 @@ using LeaseDoneCallback = detail::SharedCallback<void(Result<void>)>;
 // Called once, when something that ends in the background has ended.
 using DoneCallback = detail::SharedCallback<void()>;
 
-// Each may stay empty. The two clocks may be called on any thread; the two callbacks are the module's code, and run
-// where `RouteLease` says (R12).
+// Each may stay empty. The two clocks may be called on any thread, until the lease or its route set is closed, and use
+// nothing of the lease; the two callbacks are the module's code, and run where `RouteLease` says (R12).
 struct LeaseOptions {
     WallClock clock{};                    // R3; empty: the system's
     LeaseReplacedCallback on_replaced{};  // R6
@@ -4906,14 +4906,42 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     bool tasks_posted = false;
     std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
     std::size_t closing_calls = 0;                   // `close_route` calls in the background
+    std::size_t readings = 0;                        // threads in the module's clocks
     std::vector<DoneCallback> closers;               // `close_async`'s, until the last of its work is done
 
-    // [ROUTE-LEASE R3; G1401] A lease that is given a wall clock and no monotonic one uses that for both.
-    LeaseTime now() const {
+    // [ROUTE-LEASE R3; G1401] A lease that is given a wall clock and no monotonic one uses that for both. Never under
+    // `mu`: they are the module's code. [ROUTE-LEASE R12] As its callbacks, so they are read no more once the lease is
+    // closed or the author's `destroy()` has run, and a close waits for a reading.
+    LeaseTime now() {
+        struct Reading {
+            LeaseShared* lease = nullptr;
+            ~Reading() {
+                if (lease == nullptr) return;
+                {
+                    std::lock_guard<std::mutex> lock(lease->mu);
+                    --lease->readings;
+                }
+                lease->cv.notify_all();
+            }
+        } reading;
+        if (clock || monotonic) {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!closed_locked() && (core == nullptr || !core->module_gone.load(std::memory_order_acquire))) {
+                ++readings;
+                reading.lease = this;
+            }
+        }
+        const bool wall = clock && reading.lease != nullptr;
+        const bool mono = monotonic && reading.lease != nullptr;
         LeaseTime t;
-        t.wall = clock ? clock() : system_wall_clock_ms();
-        t.mono = monotonic ? monotonic() : (clock ? t.wall : system_monotonic_ms());
+        t.wall = wall ? clock() : system_wall_clock_ms();
+        t.mono = mono ? monotonic() : (wall ? t.wall : system_monotonic_ms());
         return t;
+    }
+    // After `closed` is set: nothing of the module's clocks runs any more.
+    void await_readings() noexcept {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [this] { return readings == 0; });
     }
 
     // The route set, unless it was dropped or closed since the lease was made.
@@ -5892,6 +5920,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         }
         release_routes(drop);
         close_by_name(s, rid, /*may_block=*/true);
+        await_readings();
     }
 
     // [ROUTE-LEASE R8] Closes, and tells when nothing of the lease runs any more.

@@ -383,7 +383,7 @@ The C++ choices:
   fresh one when it has none. All of `LeaseOptions` may stay empty:
   - `clock`, the wall clock in Unix milliseconds, and `monotonic`, a clock that is never set. The lease reads both at
     each use, and the smaller rest counts (R3). Without `monotonic` a given `clock` is used for both; without either
-    they are the system's. Both may be called on any thread.
+    they are the system's. Both may be called on any thread, and no more once the lease or its route set is closed.
   - `on_replaced`, the replacement hook (R6), and `on_end`, the lease's end (R11).
 - **The handle.** `lease.route(deadline_ms)` gives the handle for a call. It renews first when less than
   `max(validity / 10, kLeaseRenewFloorMs)` is left, or less than the deadline (R2), or when the handle's end was

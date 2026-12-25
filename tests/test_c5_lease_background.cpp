@@ -444,11 +444,15 @@ struct Making {
     std::optional<RouteLease> lease;
     HeldMaterialize held{c};
     std::thread::id completed_on;
+    std::atomic<bool> clock_gone{false};  // its owner has freed what the clock uses
+    std::atomic<int> late_readings{0};    // and the lease read it
+    std::atomic<bool> hold_clock{false};  // a reading waits meanwhile
+    std::atomic<bool> reading{false};
 
     explicit Making(bool waiter) {
         held.go = true;
         LeaseOptions o;
-        o.clock = [this] { return c.now.load(); };
+        o.clock = [this] { return read_clock(); };
         o.on_replaced = [this](const LeaseReplacement&) { tell("hook"); };
         auto l = c.routes->lease(request(), o);
         CHECK(l.has_value() && l->route().has_value());  // the first open, from a thread that may block
@@ -468,6 +472,14 @@ struct Making {
         });
         runtime.join();
         CHECK(eventually([&] { return c.rc.materializing.load() == 1; }));
+    }
+    std::uint64_t read_clock() {
+        if (clock_gone.load()) late_readings.fetch_add(1);
+        while (hold_clock.load()) {
+            reading = true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return c.now.load();
     }
     void tell(const char* what) {
         told.push_back(c.is_module_thread() ? what : std::string(what) + ", off the module's thread");
@@ -524,6 +536,48 @@ TEST(lease_closed_while_its_handle_is_made) {
     CHECK_EQ(m.c.rc.closes.load(), 1);
     CHECK_EQ(m.c.rc.prepared_of("close_route"), 1u);
     CHECK_EQ(m.tells.load(), 0);
+}
+
+// [ROUTE-LEASE R12] The clocks are the module's, as its callbacks are: it may free what they use after a close, or in its
+// own `destroy()`, whatever is on its way.
+TEST(lease_that_is_closed_reads_the_clock_no_more) {
+    for (const int how : {0, 1, 2}) {
+        Making m(/*waiter=*/true);
+        if (how == 2) {
+            m.c.core->module_gone = true;
+        } else {
+            m.c.on_module_thread([&] { how == 0 ? m.lease->close() : m.c.routes->close(); });
+        }
+        m.clock_gone = true;
+        m.held.go = true;
+        if (how == 2) m.c.core->release_set->sweep_all();
+        CHECK(eventually([&] { return m.c.rc.handle_count() == 2u && m.c.rc.handle(1).released.load() == 1; }));
+        CHECK_EQ(m.late_readings.load(), 0);
+    }
+}
+
+// And a close waits for a reading on another thread.
+TEST(lease_close_waits_for_a_reading_of_the_clock) {
+    for (const bool by_set : {false, true}) {
+        Making m(/*waiter=*/false);
+        m.held.go = true;
+        CHECK(eventually([&] { return m.tells.load() == 1; }));  // the hook: the handle is there
+        m.hold_clock = true;
+        std::thread use([&] { (void)m.lease->left_ms(); });
+        CHECK(eventually([&] { return m.reading.load(); }));
+        std::atomic<bool> closed{false};
+        std::thread closes([&] {
+            by_set ? m.c.routes->close() : m.lease->close();
+            closed = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(!closed.load());
+        m.hold_clock = false;
+        closes.join();
+        m.clock_gone = true;
+        use.join();
+        CHECK_EQ(m.late_readings.load(), 0);
+    }
 }
 
 // Nobody closed it: the instance's release set waits for the thread that makes the handle.
