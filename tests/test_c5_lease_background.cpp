@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -969,6 +970,67 @@ TEST(lease_calls_no_module_that_is_gone) {
         waits.join();
         (void)c.core->module_thread->call_sync([] {}, /*system=*/true);
         CHECK_EQ(called.load(), 0);
+    }
+}
+
+// [ROUTE-LEASE R12; G1415] A plain module's `destroy()` does not wait for a callback that has begun, unless it closes the
+// route set. The module's object lives until that callback has returned, either way.
+TEST(lease_callback_that_runs_when_its_module_is_destroyed) {
+    struct Said {
+        std::mutex mu;
+        std::vector<std::string> log;
+        void note(const char* what) {
+            std::lock_guard<std::mutex> lock(mu);
+            log.emplace_back(what);
+        }
+    };
+    struct Module {
+        Said& said;
+        const bool closes;
+        RouteSet routes;
+        std::atomic<bool> stopping{false};
+        Module(Said& s, bool c, RouteSet r) : said(s), closes(c), routes(std::move(r)) {}
+        ~Module() { said.note("deleted"); }
+        void destroy() {
+            stopping = true;
+            if (closes) routes.close();
+            said.note("destroy");
+        }
+    };
+    for (const bool closes : {true, false}) {
+        Said said;
+        std::atomic<std::uint64_t> now{kT0};
+        MockRc rc;
+        rc.clock = &now;
+        logos_module_init_input_t in{};
+        in.runtime_control = &rc.binding;
+        const auto core = std::make_shared<detail::InstanceCore>(in, false);
+        auto owned = std::make_unique<Module>(said, closes, RouteSet::create(Services(core.get())));
+        Module& m = *owned;
+        provider::ProviderContext<Module> module(core, std::move(owned));
+        std::atomic<bool> inside{false};
+        LeaseOptions o;
+        o.clock = [&] { return now.load(); };
+        o.on_replaced = [&](const LeaseReplacement&) {
+            inside = true;
+            CHECK(eventually([&] { return closes ? m.stopping.load() : core->module_gone.load(); }));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            m.said.note("callback");
+        };
+        auto lease = m.routes.lease(request(), std::move(o));
+        CHECK(lease.has_value());
+        auto h = lease->route();
+        CHECK(h.has_value());
+        // In a handler, so that the hook runs on the service thread.
+        auto sub = h->subscribe_raw("e", [&](std::vector<std::uint8_t>) { CHECK(lease->renew_now().has_value()); });
+        CHECK(sub.has_value());
+        rc.replace_handles(true);
+        std::thread([&] { rc.handle(0).deliver({0xa0}); }).join();
+        CHECK(eventually([&] { return inside.load(); }));
+        module.destroy_all();
+        const std::vector<std::string> closed{"callback", "destroy", "deleted"};
+        const std::vector<std::string> open{"destroy", "callback", "deleted"};
+        CHECK(said.log == (closes ? closed : open));
     }
 }
 
