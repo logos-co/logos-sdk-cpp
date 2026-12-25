@@ -465,7 +465,8 @@ The C++ choices:
 - **At the module's stop** the lease calls none of them, and reads no clock of yours, once your `destroy()` has returned.
   One that has begun by then goes on, on a thread of the SDK's: your object is deleted only after it, but what
   `destroy()` itself frees may be gone. So close the route set there first. Handlers of events may begin until the set
-  is closed.
+  is closed. No other thread may still be closing the set, or using a lease of it, when your `destroy()` returns: the
+  module's stop does not wait for all of that, and deletes the instance, which both use.
 - **Closing.** `lease.close()` releases the lease's handles and closes its route at the Runtime by name; the lease opens
   nothing more and calls nothing back, not even a waiting `route_async`, and what you gave it (the callbacks, the
   clocks) goes, although a copy of the lease lives on. On a confined module's thread it returns at
