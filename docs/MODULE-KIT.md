@@ -460,6 +460,8 @@ The C++ choices:
   `release_async`. The answers to `route_async`, `renew_now_async` and `close_async` are not among them: no close waits
   for those. `lease.close()` waits for no hook and no lease's end, but in a plain module it does wait for a
   subscription's handler, its `on_end` too, that runs on another thread: hold no lock there that such a handler takes.
+  That holds in a hook and in the lease's end as well. They run on the thread of a use, so when one of them closes the
+  lease, make no use under such a lock either.
 - **At the module's stop** the lease calls none of them, and reads no clock of yours, once your `destroy()` has returned.
   One that has begun by then goes on, on a thread of the SDK's: your object is deleted only after it, but what
   `destroy()` itself frees may be gone. So close the route set there first. Handlers of events may begin until the set
