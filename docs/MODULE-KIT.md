@@ -380,7 +380,8 @@ The C++ choices:
 
 - **Making one.** `RouteSet::lease` takes a `RouteRequest` of cardinality `single` with a schema (else
   `INVALID_PARAMS`) and makes no Runtime Control call: the route opens at the first use, with the request's key, or a
-  fresh one when it has none. All of `LeaseOptions` may stay empty:
+  fresh one when it has none. One lease is for one contract: an interface that the provider implements is a contract
+  of its own, and takes a lease of its own (R1). All of `LeaseOptions` may stay empty:
   - `clock`, the wall clock in Unix milliseconds, and `monotonic`, a clock that is never set. The lease reads both at
     each use, and the smaller rest counts (R3). Without `monotonic` a given `clock` is used for both; without either
     they are the system's. Both may be called on any thread, and no more once the lease or its route set is closed.

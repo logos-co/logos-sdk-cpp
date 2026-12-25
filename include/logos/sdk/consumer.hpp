@@ -4079,7 +4079,8 @@ private:
     // binding is asked, so that a refusal of this SDK's own is told from the Runtime's.
     static Result<std::vector<std::uint8_t>> call_rc_raw_in(const std::shared_ptr<State> state, std::string_view method,
                                                             std::span<const std::uint8_t> params_cbor,
-                                                            bool sensitive_resp = false, bool during_closing = false) {
+                                                            bool sensitive_resp = false, bool during_closing = false,
+                                                            bool* asked = nullptr) {
         if (!state || state->rc == nullptr) {
             return unexpected(Failure(ErrorCode::NotReady, "Runtime Control binding is unavailable"));
         }
@@ -4095,6 +4096,7 @@ private:
         std::string m(method);
         std::uint8_t* out_ptr = nullptr;
         std::size_t out_len = 0;
+        if (asked != nullptr) *asked = true;
         const logos_result_t r =
             state->rc->vtable->call(state->rc, m.c_str(), params_cbor.data(), params_cbor.size(), &out_ptr, &out_len);
         // Also when the copy below throws.
@@ -5105,8 +5107,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         return job.reopen ? "establish_route" : "renew_route";
     }
 
-    // The answer to the job's Runtime Control call. After `Do::Open` the job is the open.
-    LeasePlan read_answer(Job& job, Result<std::vector<std::uint8_t>> raw, const LeaseTime& t) {
+    // The answer to the job's Runtime Control call. After `Do::Open` the job is the open. Not `asked`: this SDK refused
+    // the call itself.
+    LeasePlan read_answer(Job& job, Result<std::vector<std::uint8_t>> raw, const LeaseTime& t, bool asked = true) {
         LeasePlan plan = job.reopen ? read_open(std::move(raw), t) : LeasePlan{};
         Result<RouteRecordSummary> rec = unexpected(Failure(ErrorCode::Module));
         if (!job.reopen) rec = raw ? parse_renew_response(*raw) : unexpected(std::move(raw).error());
@@ -5121,8 +5124,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             } else {
                 plan.failure = std::move(rec).error();
                 const ErrorCode code = plan.failure->code;
-                // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2840] A refusal alone does not say that the route ended.
-                const bool refused = code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady;
+                // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2840] A refusal alone does not say that the route ended, and
+                // one of this SDK's own says nothing of the route.
+                const bool refused = asked && (code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady);
                 // [ROUTE-LEASE R7] Nor does a call that this SDK refused in a handler of the route: that handle lives.
                 const bool ended = job.in_handler ? !has_handle_locked(0) : gone;
                 if (refused && !dead && (ended || term.left(t) <= 0)) {
@@ -5169,8 +5173,10 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     // The whole replacement on this thread, with blocking calls.
     void run_blocking(const std::shared_ptr<Job>& job) {
         for (;;) {
-            auto raw = RouteSet::call_rc_raw_in(job->set, method_of(*job), request_bytes(*job));
-            LeasePlan plan = read_answer(*job, std::move(raw), now());
+            bool asked = false;
+            auto raw = RouteSet::call_rc_raw_in(job->set, method_of(*job), request_bytes(*job),
+                                                /*sensitive_resp=*/false, /*during_closing=*/false, &asked);
+            LeasePlan plan = read_answer(*job, std::move(raw), now(), asked);
             if (plan.what == LeasePlan::Do::Open) continue;
             std::optional<Result<Route>> made;
             if (plan.what == LeasePlan::Do::Make) made.emplace(make_handle(*job, plan));

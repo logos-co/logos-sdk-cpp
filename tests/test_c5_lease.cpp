@@ -378,6 +378,34 @@ TEST(lease_reopens_when_a_renewal_after_the_end_is_not_ready) {
     CHECK(f.replacements() == 1u && f.replaced[0].reopened);
 }
 
+// [ROUTE-LEASE R4] Only the Runtime can say that the route is over. A renewal that this SDK refused itself, here as when
+// the instance stops, asked nobody: the next use renews the same route.
+TEST(lease_own_refusal_of_a_renewal_does_not_end_the_route) {
+    Confined c;
+    LeaseOptions o;
+    o.clock = [&c] { return c.now.load(); };
+    auto lease = c.routes->lease(request({}), std::move(o));
+    CHECK(lease.has_value());
+    if (!lease) return;
+    CHECK(lease->route().has_value());
+    c.rc.handle(0).end(LOGOS_ERR_TRANSPORT);
+    CHECK(eventually([&] { return !lease->left_ms().has_value(); }));
+    const auto stopping = [&](bool on) {
+        std::lock_guard<std::mutex> lock(c.core->uses_mu);
+        c.core->bindings_ended = on;
+    };
+    stopping(true);
+    const auto refused = lease->route();
+    CHECK(!refused.has_value() && refused.error().code == ErrorCode::NotReady);
+    CHECK_EQ(c.rc.renews.load(), 0);
+    stopping(false);
+    c.now += 1'000;
+    CHECK(lease->route().has_value());
+    CHECK_EQ(c.rc.renews.load(), 1);
+    CHECK_EQ(c.rc.establishes.load(), 1);
+    CHECK_EQ(lease->runtime_route_id(), std::string("route-1"));
+}
+
 TEST(lease_reopens_when_a_late_renewal_is_refused) {
     Fixture f;
     RouteLease lease = f.lease();
