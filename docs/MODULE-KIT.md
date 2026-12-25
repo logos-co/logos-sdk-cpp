@@ -488,7 +488,8 @@ make a new lease, subscribe, and read your state again.
   coroutine that waits for a call is resumed all the same.
 - Dropping `conn` does the same work silently: its owner may be half destroyed.
 - `connect_remote` waits up to `kRemoteReleaseWait` for a release that is still in the background, or it would get the
-  admission that the release is about to give up.
+  admission that the release is about to give up. Inside a callback, a lease's too, it does not wait: release with
+  `release_async(cb)` there, and connect in `cb`.
 - Under Mutual Runtime Enrollment there is no deadline, and such a lease does not end by itself: once the connection
   is lost, each use fails with `TRANSPORT_ERROR`.
 
