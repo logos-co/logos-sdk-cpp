@@ -74,6 +74,11 @@ inline void wipe(std::string& s) noexcept {
 template <class T, class A>
     requires std::is_trivially_copyable_v<T>
 inline void wipe(std::vector<T, A>& v) noexcept {
+    // Zeroed to its capacity, as a string is. With libc++ AddressSanitizer refuses a write past the size, so the size
+    // goes up to the capacity first, where T has a constructor for that which cannot throw. It allocates nothing, and
+    // what it constructs is zeroed with the rest.
+    if constexpr (std::is_nothrow_default_constructible_v<T> && std::is_move_constructible_v<T>)
+        v.resize(v.capacity());
     const std::size_t c = v.capacity();
     if (c > 0) secure_zero(static_cast<void*>(v.data()), c * sizeof(T));
     v.clear();
