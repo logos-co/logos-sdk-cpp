@@ -5952,11 +5952,12 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
 
     // [ROUTE-LEASE R6; G1417] A use tries again what is not on the current handle, once its pause is over: a renewal
-    // that keeps the handle makes no replacement, so that alone would leave it silent.
+    // that keeps the handle makes no replacement, so that alone would leave it silent. Not in a lease that is over, which
+    // holds its handle still while a release waits for a renewal (R11).
     void carry_if_due(const LeaseTime& t) {
         std::lock_guard<std::mutex> lock(mu);
         if (!carry_at.has_value() || t.mono < *carry_at) return;
-        if (closed || !has_handle_locked(0)) return;
+        if (over.has_value() || closed_locked() || !has_handle_locked(0)) return;
         Task task;
         task.replaced.emplace(LeaseReplacement{current, current, false});
         task.hook = false;

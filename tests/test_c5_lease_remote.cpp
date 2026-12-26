@@ -550,6 +550,44 @@ TEST(lease_remote_release_waits_for_an_open) {
     CHECK_EQ(r.far.handle_count(), 0u);
 }
 
+// [ROUTE-LEASE R6, R11; G1417] The release has ended the lease, which holds its handle still, for a renewal that runs. A
+// use then tries no refused resubscription, although the pause is over.
+TEST(lease_remote_makes_no_try_once_it_is_over) {
+    Remote r(false);
+    std::atomic<bool> held{false};
+    std::atomic<bool> go{true};
+    r.far.before_blocking = [&](std::string_view m) {
+        if (m == "close_route") r.note("close_route");
+        if (m != "renew_route" || go.load()) return;
+        held = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    r.open();
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    r.far.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK(r.lease->renew_if_due().has_value());
+    CHECK_EQ(r.far.handle_count(), 2u);
+    const int asked = g_subscribes.load();
+    go = false;
+    std::thread renews([&] { (void)r.lease->renew_now(); });
+    CHECK(eventually([&] { return held.load(); }));
+    std::thread releases([&] { r.remote->release(); });
+    CHECK(eventually([&] {
+        const NonBlockingThreadGuard ui;
+        return !r.lease->renew_if_due().has_value();
+    }));
+    CHECK_EQ(r.far.handle(1).released.load(), 0);
+    CHECK_EQ(g_subscribes.load(), asked);
+    r.now += 1000;
+    CHECK(!r.lease->renew_if_due().has_value());
+    CHECK_EQ(g_subscribes.load(), asked);
+    go = true;
+    renews.join();
+    releases.join();
+    g_subscribe_code = LOGOS_OK;
+    CHECK((r.told() == Log{"close_route", kSubNotReady, kLeaseNotReady, "released"}));
+}
+
 // [ROUTE-LEASE R11; G1409] A lease that another thread closes at that moment has its route closed by its name before
 // the binding goes, wherever that thread is: at the end of the close, or with the answer to an open that was on its
 // way. The release takes what that thread has not come to, so it does not wait for it, and may be made on that thread.
