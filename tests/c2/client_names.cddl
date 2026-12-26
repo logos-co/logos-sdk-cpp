@@ -1,0 +1,22 @@
+; -- metadata --
+_module = "client_names_module"
+
+; Input for nix/c2.nix's `clientNames`: every method has a name that the generated C++ client has a
+; member of its own for (tests/c2/client_names.cpp). No fixture of logos-sdk-common has one. There is no
+; method `route`: its request would have the name of the method `route_request`.
+
+client_names.contract_root_request = { n: uint8 }
+client_names.contract_root_response = { ok: bool }
+
+client_names.schema_response_request = { n: uint8 }
+client_names.schema_response_response = { ok: bool }
+
+client_names.route_request_request = { n: uint8 }
+client_names.route_request_response = { ok: bool }
+
+; Its field takes a declaration root, as an `access` list's element does.
+client_names.access_request = { root: bstr .size 32 }
+client_names.access_response = { ok: bool }
+
+client_names.lease_request = { n: uint8 }
+client_names.lease_response = { ok: bool }

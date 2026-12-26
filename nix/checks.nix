@@ -256,6 +256,7 @@ in
         schemaResponses
         declarationRootRef
         accessRoots
+        clientNames
         aliasCycleGen
         aliasCycle
         ;
@@ -278,7 +279,7 @@ in
     // c6.checks
     // mobile.checks
     // {
-      inherit (c2) cppGen described goldens schemaResponses accessRoots aliasCycle acceptsAdmission;
+      inherit (c2) cppGen described goldens schemaResponses accessRoots clientNames aliasCycle acceptsAdmission;
     };
   inherit (mobile) apps;
   devShell = pkgs.mkShell {

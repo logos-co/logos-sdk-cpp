@@ -377,6 +377,17 @@ let
     [ $fail = 0 ] || exit 1
   '';
 
+  # [IMPL] A contract whose methods have the names of the client's own members: its client compiles, and
+  # each call and each member can be used (tests/c2/client_names.cpp).
+  clientNames = pkgs.runCommandCC "c5-client-names" { nativeBuildInputs = [ lcnCommon cppGen ]; } ''
+    mkdir -p d r $out
+    lcn-common describe --out:d ${../tests/c2/client_names.cddl}
+    logos-cpp-gen render d/client_names_module.lcnbd --out:r --client
+    c++ ${toolflags} -pthread -I${src}/include -I${headers}/include -Id -Ir -o client_names \
+      ${../tests/c2/client_names.cpp}
+    ./client_names | tee $out/report.txt
+  '';
+
   # [SPEC COMMITMENT §3.1] [G153] A description whose types `coverage.level` and `coverage.sign` name
   # each other, with every root it feeds computed again (`tests/nim/c2_alias_cycle.nim`, compiled
   # inside `lcn-common`'s derivation as the schema verdicts are): the renderer refuses it, naming the
@@ -443,6 +454,7 @@ in
     badNames
     declarationRootRef
     accessRoots
+    clientNames
     schemaResponseRef
     schemaResponses
     descriptions

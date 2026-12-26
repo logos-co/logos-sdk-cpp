@@ -304,6 +304,14 @@ private:
         return escape_cpp(s);
     }
 
+    // [IMPL] A method's call in the client. The class has constants with these two names, so a method named
+    // as one of them takes a trailing `_`, as a C++ keyword does; `prepare_<name>`, `<name>_async` and
+    // `method_root_<name>` keep the name. The class's functions need no such rule: a call is an overload.
+    static std::string client_call_name(const std::string& bare) {
+        const std::string s = method_cpp_name(bare);
+        return s == "contract_root" || s == "schema_response" ? s + "_" : s;
+    }
+
     std::string config_root_type() const {
         if (!config_doc_) throw RenderError("no configuration document");
         auto it = decl_index_.find({*config_doc_, d_.configuration->root});
@@ -1365,7 +1373,8 @@ private:
             const std::string sresp = m.sensitive_response ? "true" : "false";
 
             // Blocking call
-            b += "    ::logos::sdk::Result<" + resp_t + "> " + fn + "(const " + req_t + "& req) const {\n";
+            b += "    ::logos::sdk::Result<" + resp_t + "> " + client_call_name(m.bare) + "(const " + req_t +
+                 "& req) const {\n";
             b += "        return route_.call_typed<" + req_t + ", " + resp_t + ">(" + quoted(m.bare) + ", req, " +
                  sreq + ", " + sresp + ");\n    }\n\n";
 
