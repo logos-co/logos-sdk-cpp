@@ -275,7 +275,18 @@ let
   });
   # Every description: the renderer's bytes equal common's, and a program built on the rendered
   # client header prints the same root and bytes.
-  schemaResponses = pkgs.runCommandCC "c5-schema-responses" { nativeBuildInputs = [ cppGen ]; } ''
+  #
+  # [IMPL] Apps read the root out of the header with the pattern below when they build (the package
+  # apps' `extract_client_root`), so the first match in every header must stay the contract's root.
+  clientRootPattern = pkgs.writeText "client-root-pattern.py" ''
+    import re, sys
+    text = open(sys.argv[1], encoding="utf-8").read()
+    m = re.search(r"contract_root\s*=\s*\{([^}]+)\}", text)
+    if not m:
+        sys.exit(f"missing contract_root in {sys.argv[1]}")
+    print(bytes(int(x.strip(), 16) for x in m.group(1).split(",") if x.strip()).hex())
+  '';
+  schemaResponses = pkgs.runCommandCC "c5-schema-responses" { nativeBuildInputs = [ cppGen pkgs.python3 ]; } ''
     mkdir -p $out
     fail=0
     for d in ${descriptions}/*.lcnbd; do
@@ -300,6 +311,9 @@ let
         -I${readerHeaders}/include -I${rendered} -I${renderedExtra} -Ic -o c/main c/main.cpp
       if [ "$(./c/main)" != "$want" ]; then
         echo "$f: $h carries another root or schema response than common's" >&2; fail=1; continue
+      fi
+      if [ "$(python3 -I ${clientRootPattern} c/$h)" != "''${want%% *}" ]; then
+        echo "$f: the pattern that apps read $h with finds another root" >&2; fail=1; continue
       fi
       echo "$f: $(( ''${#got} / 2 )) bytes" >> $out/responses.txt
     done
