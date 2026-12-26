@@ -150,7 +150,7 @@ struct MockHandle {
 inline std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `subscribe` answers
 
 #ifndef LOGOS_SDK_TEST_PAUSES
-#error "the unit suites are compiled with -DLOGOS_SDK_TEST_PAUSES (tests/run-leg.sh)"
+#error "the unit suites are compiled with -DLOGOS_SDK_TEST_PAUSES (tests/unit-flags.sh)"
 #endif
 // Runs `at` on the first thread that comes to the SDK's pause `where`, while this lives. One at a time.
 class Pause {

@@ -27,7 +27,8 @@ fail=0
 say() { echo "$@"; }
 bad() { echo "FAIL $*"; fail=1; }
 
-cxxflags="-std=$STD -O2 -Wall -Wextra -Wpedantic -Werror -pthread -I$root/include -I$HEADERS -I$root/tests"
+. "$here/unit-flags.sh" # warnflags, unitflags
+cxxflags="-std=$STD -O2 $warnflags -I$root/include -I$HEADERS -I$root/tests"
 cflags="-std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -I$HEADERS"
 if [ "$EXCEPTIONS" = 0 ]; then cxxflags="$cxxflags -fno-exceptions"; fi
 
@@ -38,9 +39,7 @@ say "== leg: $($CXX --version | head -1), -std=$STD, exceptions $EXCEPTIONS, $os
 limit=${UNIT_LIMIT:-900}
 bound=
 if command -v timeout > /dev/null 2>&1; then bound="timeout -k 10 $limit"; fi
-# LOGOS_SDK_TEST_PAUSES: the places where a unit test stops a thread (`Pause` in `tests/lease_mock.hpp`). For every
-# file of them, or the program would have two definitions of one inline function.
-unitflags="$cxxflags -DLOGOS_SDK_TEST_PAUSES"
+unitflags="$cxxflags $unitflags"
 if [ -n "${C2_HEADERS:-}" ]; then unitflags="$unitflags -I$C2_HEADERS"; fi
 if $CXX $unitflags -o unit "$root"/tests/unit_main.cpp "$root"/tests/test_*.cpp; then
   { CHECK_PROGRESS=1 $bound ./unit 2>&1 > unit.txt; echo $? > unit.rc; } | tee unit.err | while IFS= read -r line; do

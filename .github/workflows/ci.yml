@@ -44,17 +44,19 @@ jobs:
         run: nix build --no-update-lock-file -o headers .#packages.x86_64-linux.headers
       - name: Run unit tests under ASan + UBSan (shared C++ runtime per §4.4 / §6.4)
         run: |
+          . tests/unit-flags.sh
           g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
             -fsanitize=address,undefined -fno-sanitize-recover=all \
-            -Wall -Wextra -Wpedantic -Werror -pthread \
+            $unitflags \
             -Iinclude -Iheaders/include -Itests \
             -o unit_asan tests/unit_main.cpp tests/test_*.cpp
           ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 ./unit_asan
       - name: Run unit tests under TSan (shared C++ runtime per §4.4 / §6.4)
         run: |
+          . tests/unit-flags.sh
           g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
             -fsanitize=thread \
-            -Wall -Wextra -Wpedantic -Werror -pthread \
+            $unitflags \
             -Iinclude -Iheaders/include -Itests \
             -o unit_tsan tests/unit_main.cpp tests/test_*.cpp
           ./unit_tsan
