@@ -6,7 +6,7 @@
 ## documents are accepted again from the sources the description carries, as `lcn-gen describe --check`
 ## accepts them (`recheckDescription`), never read from its declarations or subtree roots; the primary
 ## root must be the description's. Then one line per method and event a route that selects the primary
-## contract exposes, the primary contract's and its interfaces' (INTERFACE §1.4; RUNTIME l.2926-2930):
+## contract exposes, the primary contract's and its interfaces' (INTERFACE §1.4; RUNTIME l.3136-3140):
 ## `method <bare name> <hex>` or `event <identifier> <hex>`, the hex of `declarationRoot` under the
 ## defining document's model, the lines sorted. `-` for a description with no primary contract a route
 ## selects (the common schema, or a binding with only interfaces). `nix/c2.nix`'s `accessRoots`

@@ -1284,7 +1284,7 @@ private:
         return method_cpp_name(same == 1 ? local_part(ev.id) : ev.id);
     }
 
-    // [SPEC RUNTIME l.2926-2930] The declaration root of each method and event a route selecting the primary
+    // [SPEC RUNTIME l.3136-3140] The declaration root of each method and event a route selecting the primary
     // contract exposes, its interfaces' included (the description's surface; core's `selectContract`): the
     // schema subtree root the description carries for the declaration, which a route's `access` names. Each
     // follows a comment naming its method or event, and `access` builds one list from them.
@@ -1296,7 +1296,7 @@ private:
             return decl.subtree;
         };
         std::string b =
-            "    // [SPEC RUNTIME l.2926-2930] The declaration root of each method and event a route to this contract\n"
+            "    // [SPEC RUNTIME §9.3.12] The declaration root of each method and event a route to this contract\n"
             "    // exposes, as the description carries them: what a route's `access` lists name.\n";
         for (const SurfaceCall& m : d_.surface_methods)
             b += "    // method `" + m.bare + "`\n    static constexpr std::array<std::uint8_t, 32> method_root_" +
@@ -1304,7 +1304,7 @@ private:
         for (const SurfaceEmit& ev : d_.surface_events)
             b += "    // event `" + ev.id + "`\n    static constexpr std::array<std::uint8_t, 32> event_root_" +
                  event_cpp_suffix(ev) + " = " + bytes_init(subtree(ev.doc, ev.id, "event")) + ";\n";
-        b += "\n    // [SPEC RUNTIME l.2932-2933] One `access` list (`methods`, `publish_events` or `subscribe_events`)\n"
+        b += "\n    // [SPEC RUNTIME §9.3.12] One `access` list (`methods`, `publish_events` or `subscribe_events`)\n"
              "    // from those roots, in the order a route request requires and without duplicates, e.g.\n"
              "    // `r.access.methods = access({method_root_a, method_root_b});`. Leaving a list out permits every\n"
              "    // declaration of its kind; an empty list permits none.\n"
