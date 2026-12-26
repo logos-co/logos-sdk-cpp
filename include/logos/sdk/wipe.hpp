@@ -75,8 +75,10 @@ template <class T, class A>
     requires std::is_trivially_copyable_v<T>
 inline void wipe(std::vector<T, A>& v) noexcept {
     // Zeroed to its capacity, as a string is. With libc++ AddressSanitizer refuses a write past the size, so the size
-    // goes up to the capacity first, where T has a constructor for that which cannot throw. It allocates nothing, and
-    // what it constructs is zeroed with the rest.
+    // goes up to the capacity first, where T has a constructor for that which cannot throw. The vector allocates
+    // nothing for it, and what is constructed is zeroed with the rest. Two things are the module's own to know: an
+    // allocator with a `construct` of its own makes these elements, and if that throws, the program ends here; and what
+    // a constructor of T allocates for them is never freed.
     if constexpr (std::is_nothrow_default_constructible_v<T> && std::is_move_constructible_v<T>)
         v.resize(v.capacity());
     const std::size_t c = v.capacity();

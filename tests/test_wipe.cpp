@@ -161,7 +161,8 @@ TEST(a_vector_is_wiped_where_it_is) {
 }
 
 // Nor may that end the program in a constructor that throws, or need one that there is not. Such a vector is zeroed
-// past its size as it is.
+// past its size as it is. Where that is refused (`kNoWritePastTheSize`) the vectors are full, and nothing would be
+// constructed either way: there the count of `MayThrow` says nothing, and every other build has to hold it.
 TEST(a_vector_is_wiped_without_its_elements_constructor) {
     for (const std::size_t size : {std::size_t{0}, std::size_t{3}, std::size_t{16}}) {
         const std::size_t cut = kNoWritePastTheSize ? 16 : size;
