@@ -5129,11 +5129,14 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         if (over.has_value()) return over_failure(*over);
         const std::shared_ptr<State> s = closed ? nullptr : live_set();
         if (!s) return closed_failure();
-        if (s->is_remote) {  // its release has begun, and will come to this lease
-            const auto remote = s->remote_rc.lock();
-            if (!remote || !remote->is_live()) return over_failure(ErrorCode::NotReady);
-        }
+        if (release_has_begun(*s)) return over_failure(ErrorCode::NotReady);
         return std::nullopt;
+    }
+    // The release of the set's remote binding, which will come to this lease.
+    static bool release_has_begun(const State& s) noexcept {
+        if (!s.is_remote) return false;
+        const auto remote = s.remote_rc.lock();
+        return !remote || !remote->is_live();
     }
 
     // [ROUTE-LEASE R11; G1403] The lease is over: its consumer is told, and nothing is asked of the Runtime again.
@@ -5955,12 +5958,14 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
 
     // [ROUTE-LEASE R6; G1417] A use tries again what is not on the current handle, once its pause is over: a renewal
-    // that keeps the handle makes no replacement, so that alone would leave it silent. Not in a lease that is over, which
-    // holds its handle still while a release waits for a renewal (R11).
+    // that keeps the handle makes no replacement, so that alone would leave it silent. Not in a lease that is over, or
+    // whose binding's release has begun and will come to it: it holds its handle still while that waits for a renewal,
+    // and refuses the use (R11).
     void carry_if_due(const LeaseTime& t) {
         std::lock_guard<std::mutex> lock(mu);
         if (!carry_at.has_value() || t.mono < *carry_at) return;
-        if (over.has_value() || closed_locked() || !has_handle_locked(0)) return;
+        const std::shared_ptr<State> s = closed ? nullptr : live_set();
+        if (over.has_value() || !s || release_has_begun(*s) || !has_handle_locked(0)) return;
         Task task;
         task.replaced.emplace(LeaseReplacement{current, current, false});
         task.hook = false;

@@ -588,6 +588,44 @@ TEST(lease_remote_makes_no_try_once_it_is_over) {
     CHECK((r.told() == Log{"close_route", kSubNotReady, kLeaseNotReady, "released"}));
 }
 
+// [ROUTE-LEASE R6, R11; G1417] Nor does one that the release has not come to yet. It refuses every use from its beginning,
+// and waits here for a renewal in the lease made first, which it ends first.
+TEST(lease_remote_makes_no_try_once_the_release_has_begun) {
+    Remote r(false);
+    LeaseOptions o;
+    o.clock = [&r] { return r.now.load(); };
+    o.monotonic = [&r] { return r.mono.load() + (r.now.load() - kT0); };
+    auto first = r.remote->route_set().lease(request(), std::move(o));
+    CHECK(first.has_value() && first->route().has_value());
+    r.open();
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    r.far.handle(1).end(LOGOS_ERR_NOT_READY);
+    CHECK(r.lease->renew_if_due().has_value());
+    CHECK_EQ(r.far.handle_count(), 3u);
+    const int asked = g_subscribes.load();
+    std::atomic<bool> held{false};
+    std::atomic<bool> go{false};
+    r.far.before_blocking = [&](std::string_view m) {
+        if (m != "renew_route") return;
+        held = true;
+        (void)eventually([&] { return go.load(); });
+    };
+    std::thread renews([&] { (void)first->renew_now(); });
+    CHECK(eventually([&] { return held.load(); }));
+    std::thread releases([&] { r.remote->release(); });
+    CHECK(eventually([&] { return !r.lease->renew_if_due().has_value(); }));
+    r.now += 1000;
+    CHECK(!r.lease->renew_if_due().has_value());
+    CHECK_EQ(g_subscribes.load(), asked);
+    CHECK(r.told().empty());  // the lease is not over yet
+    go = true;
+    renews.join();
+    releases.join();
+    CHECK_EQ(g_subscribes.load(), asked);
+    g_subscribe_code = LOGOS_OK;
+    CHECK((r.told() == Log{kSubNotReady, kLeaseNotReady, "released"}));
+}
+
 // [ROUTE-LEASE R8, R11; G1417] A use on a thread that may not block tells a replacement, and leaves the try behind that
 // to a thread that may wait. A release that has waited for this use tells the rest itself before it returns: the end of
 // the subscription, and the lease's.
