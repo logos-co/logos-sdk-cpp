@@ -4964,6 +4964,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     struct Task {
         std::optional<LeaseReplacement> replaced;
         bool hook = true;                                // else only the carried subscriptions
+        bool again = false;                              // [G1417] refused ones once more: it may wait
         std::optional<ErrorCode> over;                   // the lease's end
         std::vector<std::shared_ptr<CarriedSub>> ended;  // with it, before the lease's own
     };
@@ -5530,7 +5531,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 }
             }
             if (out.has_value()) {
-                (void)carry_if_due(t);
+                carry_if_due(t);
                 dispatch(/*here=*/true);
                 sweep();
                 return std::move(*out);
@@ -5570,7 +5571,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 }
             }
         }
-        dispatch(/*here=*/!carry_if_due(t));  // a try may wait, and this thread may not
+        carry_if_due(t);
+        dispatch(/*here=*/true);
         sweep();
         if (job) run_async(job);
         return out;
@@ -5739,31 +5741,46 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         {
             std::lock_guard<std::mutex> lock(mu);
             if (tasks.empty() || tasks_running || (tasks_posted && !now_here)) return;
-            if (!now_here) tasks_posted = true;
         }
-        if (now_here) return run_tasks();
-        if (!post([self = shared_from_this()] { self->run_tasks(); })) {
+        if (now_here) return run_tasks(/*may_try=*/!is_non_blocking_thread());
+        post_tasks();
+    }
+
+    // As a task of its own on the module thread or the service thread. When that takes none, the next use asks again.
+    void post_tasks() noexcept {
+        const auto set_posted = [this](bool to) {
             std::lock_guard<std::mutex> lock(mu);
-            tasks_posted = false;
-        }
+            return std::exchange(tasks_posted, to);
+        };
+        if (set_posted(true)) return;
+        const bool ok = post([self = shared_from_this()] {
+            {
+                std::lock_guard<std::mutex> lock(self->mu);
+                self->tasks_posted = false;
+            }
+            self->run_tasks(/*may_try=*/true);
+        });
+        if (!ok) (void)set_posted(false);
     }
 
     // One at a time, in their order, never under `mu`. A thread that finds another one running them leaves its own to
-    // it. A close stops the rest.
-    void run_tasks() noexcept {
+    // it. A close stops the rest. [ROUTE-LEASE R6, R8; G1417] A use on a thread that may not block makes no try of a
+    // refused resubscription, whoever has queued it: that one and the rest are left to a task of their own.
+    void run_tasks(bool may_try) noexcept {
         {
             std::lock_guard<std::mutex> lock(mu);
-            tasks_posted = false;
             if (tasks_running || tasks.empty()) return;
             tasks_running = true;
         }
+        bool leaves = false;
         for (;;) {
             std::optional<State::LeaseCallback> told;  // first, so that what the callback captured goes before it
             std::optional<Task> next;
             LeaseReplacedCallback hook;
             {
                 std::lock_guard<std::mutex> lock(mu);
-                if (tasks.empty() || closed) {
+                leaves = !tasks.empty() && !closed && !may_try && tasks.front().again;
+                if (tasks.empty() || closed || leaves) {
                     tasks_running = false;
                     break;
                 }
@@ -5785,6 +5802,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             g_in_lease_hook = outer;
         }
         cv.notify_all();  // a release that waits for them
+        if (leaves) post_tasks();
         sweep();
     }
 
@@ -5934,16 +5952,17 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     }
 
     // [ROUTE-LEASE R6; G1417] A use tries again what is not on the current handle, once its pause is over: a renewal
-    // that keeps the handle makes no replacement, so that alone would leave it silent. True: there is one to run.
-    bool carry_if_due(const LeaseTime& t) {
+    // that keeps the handle makes no replacement, so that alone would leave it silent.
+    void carry_if_due(const LeaseTime& t) {
         std::lock_guard<std::mutex> lock(mu);
-        if (!carry_at.has_value() || t.mono < *carry_at || closed || !has_handle_locked(0)) return false;
+        if (!carry_at.has_value() || t.mono < *carry_at) return;
+        if (closed || !has_handle_locked(0)) return;
         Task task;
         task.replaced.emplace(LeaseReplacement{current, current, false});
         task.hook = false;
+        task.again = true;
         tasks.push_back(std::move(task));
         carry_at.reset();
-        return true;
     }
 
     // [ROUTE-LEASE R6] A subscription the lease carries: its first part on the handle a use gets now. `keep` is the
@@ -6165,9 +6184,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             if (!closed) catch_all([&] { tell_end_locked(ErrorCode::NotReady); });
         }
         if (core != nullptr && core->confined && core->module_thread) {
-            (void)core->module_thread->call_sync([this] { run_tasks(); });
+            (void)core->module_thread->call_sync([this] { run_tasks(/*may_try=*/true); });
         } else {
-            run_tasks();
+            run_tasks(/*may_try=*/true);
         }
         {
             std::unique_lock<std::mutex> lock(mu);

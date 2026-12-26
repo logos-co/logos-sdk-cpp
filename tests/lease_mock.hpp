@@ -651,6 +651,37 @@ struct Fixture {
     }
 };
 
+// An executor whose loop the test runs itself. It can refuse what it is given.
+struct Loop final : Executor {
+    std::mutex mu;
+    std::vector<Closure> queued;
+    bool takes = true;
+
+    bool post(Closure c) noexcept override {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!takes) return false;
+        queued.push_back(std::move(c));
+        return true;
+    }
+    bool runs_on_this_thread() const noexcept override { return false; }
+    void take(bool from_now) {
+        std::lock_guard<std::mutex> lock(mu);
+        takes = from_now;
+    }
+    std::size_t waiting() {
+        std::lock_guard<std::mutex> lock(mu);
+        return queued.size();
+    }
+    void run() {
+        std::vector<Closure> now;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            now.swap(queued);
+        }
+        for (Closure& c : now) c();
+    }
+};
+
 // An instance whose module code runs on its module thread.
 struct Confined {
     std::atomic<std::uint64_t> now{kT0};

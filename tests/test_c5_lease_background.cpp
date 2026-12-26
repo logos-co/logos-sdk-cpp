@@ -409,6 +409,120 @@ TEST(lease_carry_tries_again_off_a_guarded_thread) {
     }
 }
 
+// [ROUTE-LEASE R6; G1417] A try that one use has queued is not made by the next one, when both are on a thread that may
+// not block: neither before the other thread has come to it, nor when there is none. A use that may wait makes it.
+TEST(lease_carry_leaves_a_queued_try_to_a_thread_that_may_wait) {
+    Fixture f;
+    Loop loop;
+    RouteSet routes = RouteSet::from_raw(&f.rc.binding, f.set, &f.svc, &loop);
+    auto lease = routes.lease(request(), f.options());
+    CHECK(lease.has_value());
+    std::atomic<int> ends{0};
+    auto sub = ClientRoute(*lease).subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
+    CHECK(sub.has_value());
+    const int asked = g_subscribes.load();
+    const auto tries = [&] { return g_subscribes.load() - asked; };
+    const auto uses = [&](int n) {
+        const NonBlockingThreadGuard ui;
+        for (int i = 0; i < n; ++i) CHECK(lease->renew_if_due().has_value());
+    };
+    const auto elsewhere = [&] {
+        std::thread::id there;
+        std::thread([&] {
+            there = std::this_thread::get_id();
+            loop.run();
+        }).join();
+        return g_subscribed_on.load() == there;
+    };
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK(lease->renew_if_due().has_value());
+    CHECK_EQ(tries(), 1);
+    // The other thread has not come to it yet.
+    f.now += 1000;
+    uses(3);
+    CHECK_EQ(tries(), 1);
+    CHECK_EQ(loop.waiting(), 1u);
+    CHECK(elsewhere());
+    CHECK_EQ(tries(), 2);
+    // There is none, and then there is one again.
+    loop.take(false);
+    f.now += 2000;
+    uses(3);
+    CHECK_EQ(tries(), 2);
+    loop.take(true);
+    uses(3);
+    CHECK_EQ(tries(), 2);
+    CHECK_EQ(loop.waiting(), 1u);
+    CHECK(elsewhere());
+    CHECK_EQ(tries(), 3);
+    // There is none, and a use that may wait comes.
+    loop.take(false);
+    f.now += 4000;
+    uses(3);
+    CHECK_EQ(tries(), 3);
+    g_subscribe_code = LOGOS_OK;
+    CHECK(lease->renew_if_due().has_value());
+    CHECK_EQ(tries(), 4);
+    CHECK(g_subscribed_on.load() == std::this_thread::get_id());
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+    CHECK_EQ(ends.load(), 0);
+    loop.take(true);
+    routes.close();
+    loop.run();
+}
+
+// The same for a use on such a thread that is telling a replacement when another thread's use queues a try.
+TEST(lease_carry_is_not_made_by_a_use_that_tells_a_replacement) {
+    Fixture f;
+    Loop loop;
+    RouteSet routes = RouteSet::from_raw(&f.rc.binding, f.set, &f.svc, &loop);
+    std::function<void()> in_hook;
+    auto lease = routes.lease(request(), f.options([&](const LeaseReplacement&) {
+        if (in_hook) in_hook();
+    }));
+    CHECK(lease.has_value());
+    auto sub = ClientRoute(*lease).subscribe<Detail>("e", [](const Detail&) {});
+    CHECK(sub.has_value());
+    // A replacement in a handler of a route is told by another thread, or by the next use.
+    std::atomic<bool> replaced{false};
+    auto h = lease->route();
+    CHECK(h.has_value());
+    auto own = h->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        f.rc.replace_handles(true);
+        CHECK(lease->renew_now().has_value());
+        f.rc.replace_handles(false);
+        replaced = true;
+    });
+    CHECK(own.has_value());
+    const int asked = g_subscribes.load();
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    f.rc.handle(0).deliver(numbered(1));
+    CHECK(eventually([&] { return replaced.load(); }));
+    CHECK_EQ(f.rc.handle_count(), 2u);
+    CHECK_EQ(g_subscribes.load() - asked, 0);
+    std::thread::id hook_on;
+    in_hook = [&] {
+        hook_on = std::this_thread::get_id();
+        f.now += 1000;
+        std::thread([&] { CHECK(lease->renew_if_due().has_value()); }).join();
+    };
+    {
+        const NonBlockingThreadGuard ui;
+        CHECK(lease->renew_if_due().has_value());
+    }
+    CHECK(hook_on == std::this_thread::get_id());
+    CHECK_EQ(g_subscribes.load() - asked, 1);
+    in_hook = {};
+    g_subscribe_code = LOGOS_OK;
+    std::thread([&] { loop.run(); }).join();
+    CHECK_EQ(g_subscribes.load() - asked, 2);
+    CHECK(g_subscribed_on.load() != std::this_thread::get_id());
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+    routes.close();
+    loop.run();
+}
+
 TEST(lease_confined_renewal_session_bounds_and_unconfirmed) {
     Confined c;
     LeaseOptions o;

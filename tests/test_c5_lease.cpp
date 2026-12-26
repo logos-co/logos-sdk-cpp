@@ -892,24 +892,6 @@ TEST(lease_carry_goes_on_from_a_handle_the_hook_released) {
 // [ROUTE-LEASE R6, R7; G1417] A host may run its loop inside a handler, and the lease's task with it. A subscription on
 // that handler's own route is then refused by this SDK. That says nothing of the route, so it counts as no refusal.
 TEST(lease_carry_does_not_count_what_the_sdk_refuses) {
-    struct Loop final : Executor {
-        std::mutex mu;
-        std::vector<Closure> queued;
-        bool post(Closure c) noexcept override {
-            std::lock_guard<std::mutex> lock(mu);
-            queued.push_back(std::move(c));
-            return true;
-        }
-        bool runs_on_this_thread() const noexcept override { return false; }
-        void run() {
-            std::vector<Closure> now;
-            {
-                std::lock_guard<std::mutex> lock(mu);
-                now.swap(queued);
-            }
-            for (Closure& c : now) c();
-        }
-    };
     Fixture f;
     Loop loop;
     RouteSet routes = RouteSet::from_raw(&f.rc.binding, f.set, &f.svc, &loop);
