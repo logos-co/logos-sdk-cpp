@@ -304,12 +304,15 @@ private:
         return escape_cpp(s);
     }
 
-    // [IMPL] A method's call in the client. The class has constants with these two names, so a method named
-    // as one of them takes a trailing `_`, as a C++ keyword does; `prepare_<name>`, `<name>_async` and
-    // `method_root_<name>` keep the name. The class's functions need no such rule: a call is an overload.
+    // [IMPL] A method's call in the client. The class has constants with these two names and with these two
+    // prefixes, so a method named as one of them takes a trailing `_`, as a C++ keyword does; `prepare_<name>`,
+    // `<name>_async` and `method_root_<name>` keep the name. The class's functions need no such rule: a call
+    // is an overload.
     static std::string client_call_name(const std::string& bare) {
         const std::string s = method_cpp_name(bare);
-        return s == "contract_root" || s == "schema_response" ? s + "_" : s;
+        const bool taken = s == "contract_root" || s == "schema_response" || s.rfind("method_root_", 0) == 0 ||
+                           s.rfind("event_root_", 0) == 0;
+        return taken ? s + "_" : s;
     }
 
     std::string config_root_type() const {
@@ -1271,23 +1274,30 @@ private:
         return b;
     }
 
-    // Typed consumer client header (`<stem>_client.hpp`, stepSDK-plan.md §3.5, §4.3; C5).
-    // An event's name in the client (`subscribe_<suffix>`, `event_root_<suffix>`): its local name when no
-    // other surface event has the same one, else its whole identifier.
-    std::string event_cpp_suffix(const SurfaceEmit& ev) const {
-        auto local_part = [](const std::string& id) {
-            const std::size_t dot = id.rfind('.');
-            return dot == std::string::npos ? id : id.substr(dot + 1);
-        };
-        std::size_t same = 0;
-        for (const SurfaceEmit& x : d_.surface_events) same += local_part(x.id) == local_part(ev.id) ? 1 : 0;
-        return method_cpp_name(same == 1 ? local_part(ev.id) : ev.id);
+    // --- the typed client (`<stem>_client.hpp`; C5) -------------------------------------------------
+
+    // [SPEC RUNTIME l.873-880] [DECISIONS G1416] A client is for one contract, the primary one of its
+    // description: the surface's methods and events that this contract defines. A module's surface has its
+    // interfaces' too, and a route to the module's contract carries none of them (G1425); an interface has a
+    // client of its own, from its own description.
+    template <class Entry>
+    std::vector<const Entry*> of_primary(const std::vector<Entry>& surface) const {
+        std::vector<const Entry*> out;
+        for (const Entry& e : surface)
+            if (doc(e.doc).place == "primary") out.push_back(&e);
+        return out;
+    }
+
+    // An event's name in the client (`subscribe_<suffix>`, `event_root_<suffix>`): the one segment below its
+    // contract's namespace (INTERFACE §1.5), so no two events of a contract have the same one.
+    static std::string event_cpp_suffix(const SurfaceEmit& ev) {
+        return method_cpp_name(ev.id.substr(ev.id.rfind('.') + 1));
     }
 
     // [SPEC RUNTIME l.3136-3140] The declaration root of each method and event a route selecting the primary
-    // contract exposes, its interfaces' included (the description's surface; core's `selectContract`): the
-    // schema subtree root the description carries for the declaration, which a route's `access` names. Each
-    // follows a comment naming its method or event, and `access` builds one list from them.
+    // contract exposes, which are that contract's own (core's `selectContract`): the schema subtree root the
+    // description carries for the declaration, which a route's `access` names. Each follows a comment naming
+    // its method or event, and `access` builds one list from them.
     std::string client_access_roots() const {
         auto subtree = [&](std::uint32_t di, const std::string& name, const char* kind) -> const Bytes& {
             const Declaration& decl = doc(di).declarations[decl_index_.at({di, name})];
@@ -1298,12 +1308,12 @@ private:
         std::string b =
             "    // [SPEC RUNTIME §9.3.12] The declaration root of each method and event a route to this contract\n"
             "    // exposes, as the description carries them: what a route's `access` lists name.\n";
-        for (const SurfaceCall& m : d_.surface_methods)
-            b += "    // method `" + m.bare + "`\n    static constexpr std::array<std::uint8_t, 32> method_root_" +
-                 method_cpp_name(m.bare) + " = " + bytes_init(subtree(m.doc, m.name, "method")) + ";\n";
-        for (const SurfaceEmit& ev : d_.surface_events)
-            b += "    // event `" + ev.id + "`\n    static constexpr std::array<std::uint8_t, 32> event_root_" +
-                 event_cpp_suffix(ev) + " = " + bytes_init(subtree(ev.doc, ev.id, "event")) + ";\n";
+        for (const SurfaceCall* m : of_primary(d_.surface_methods))
+            b += "    // method `" + m->bare + "`\n    static constexpr std::array<std::uint8_t, 32> method_root_" +
+                 method_cpp_name(m->bare) + " = " + bytes_init(subtree(m->doc, m->name, "method")) + ";\n";
+        for (const SurfaceEmit* ev : of_primary(d_.surface_events))
+            b += "    // event `" + ev->id + "`\n    static constexpr std::array<std::uint8_t, 32> event_root_" +
+                 event_cpp_suffix(*ev) + " = " + bytes_init(subtree(ev->doc, ev->id, "event")) + ";\n";
         b += "\n    // [SPEC RUNTIME §9.3.12] One `access` list (`methods`, `publish_events` or `subscribe_events`)\n"
              "    // from those roots, in the order a route request requires and without duplicates, e.g.\n"
              "    // `r.access.methods = access({method_root_a, method_root_b});`. Leaving a list out permits every\n"
@@ -1315,6 +1325,7 @@ private:
     }
 
     std::string client_header(const std::string& types_header) const {
+        if (!has_routable_primary(d_)) throw RenderError(no_contract(d_));
         const std::string stem = d_.c.stem;
         const std::string guard = "LOGOS_CPP_GEN_" + stem + "_CLIENT_HPP";
         const std::string cls = pascal_ident(d_.binding ? d_.binding->module : stem) + "Client";
@@ -1329,29 +1340,29 @@ private:
         b += "#include <array>\n#include <cstddef>\n#include <cstdint>\n#include <initializer_list>\n#include <optional>\n"
              "#include <utility>\n#include <vector>\n\n";
         b += "namespace logos {\nnamespace client LOGOS_SDK_HIDDEN {\n\n";
+        for (const Document& x : d_.documents)
+            if (x.place == "interface")
+                b += "// Not here: the interface `" + x.name_space + "`. Its client is rendered from its own description.\n";
         b += "class " + cls + " {\npublic:\n";
         // [SPEC INTERFACE §5.1] What a route that selects the primary contract carries, so that a consumer
-        // neither hand-types the root nor builds the schema response itself. A binding with no primary
-        // contract is reached through its interfaces' own clients.
-        if (has_routable_primary(d_)) {
-            const Document& primary = primary_document(d_);
-            const Bytes response = schema_response(d_);
-            b += "    // [SPEC INTERFACE §5.1] The primary contract's root and the `logos.schema_response` that a route\n"
-                 "    // selecting it carries (RUNTIME `materialize_route`), as logos-sdk-common's `schemaResponse`\n"
-                 "    // encodes them from this description.\n";
-            b += "    static constexpr std::array<std::uint8_t, 32> contract_root = " + bytes_init(primary.root) + ";\n";
-            b += "    static constexpr std::array<std::uint8_t, " + std::to_string(response.size()) +
-                 "> schema_response = " + bytes_block(response, "        ") + ";\n\n";
-            b += "    // A request for routes to this contract; `RouteSet::open_route` makes its request key.\n";
-            b += "    static ::logos::sdk::RouteRequest route_request(\n"
-                 "        ::logos::sdk::RouteCardinality cardinality = ::logos::sdk::RouteCardinality::Single) {\n"
-                 "        ::logos::sdk::RouteRequest r;\n"
-                 "        r.cardinality = cardinality;\n"
-                 "        r.contract_root = contract_root;\n"
-                 "        r.schema_cbor.assign(schema_response.begin(), schema_response.end());\n"
-                 "        return r;\n    }\n\n";
-            b += client_access_roots();
-        }
+        // neither hand-types the root nor builds the schema response itself.
+        const Document& primary = primary_document(d_);
+        const Bytes response = schema_response(d_);
+        b += "    // [SPEC INTERFACE §5.1] The primary contract's root and the `logos.schema_response` that a route\n"
+             "    // selecting it carries (RUNTIME `materialize_route`), as logos-sdk-common's `schemaResponse`\n"
+             "    // encodes them from this description.\n";
+        b += "    static constexpr std::array<std::uint8_t, 32> contract_root = " + bytes_init(primary.root) + ";\n";
+        b += "    static constexpr std::array<std::uint8_t, " + std::to_string(response.size()) +
+             "> schema_response = " + bytes_block(response, "        ") + ";\n\n";
+        b += "    // A request for routes to this contract; `RouteSet::open_route` makes its request key.\n";
+        b += "    static ::logos::sdk::RouteRequest route_request(\n"
+             "        ::logos::sdk::RouteCardinality cardinality = ::logos::sdk::RouteCardinality::Single) {\n"
+             "        ::logos::sdk::RouteRequest r;\n"
+             "        r.cardinality = cardinality;\n"
+             "        r.contract_root = contract_root;\n"
+             "        r.schema_cbor.assign(schema_response.begin(), schema_response.end());\n"
+             "        return r;\n    }\n\n";
+        b += client_access_roots();
         b += "    " + cls + "() noexcept = default;\n";
         b += "    explicit " + cls + "(::logos::sdk::Route route) noexcept : route_(std::move(route)) {}\n";
         // [ROUTE-LEASE R9] One made from a lease asks it for the handle at each call, and retries as it allows.
@@ -1362,7 +1373,8 @@ private:
         b += "    const ::logos::sdk::RouteLease& lease() const noexcept { return route_.lease(); }\n";
         b += "    explicit operator bool() const noexcept { return static_cast<bool>(route_); }\n\n";
 
-        for (const SurfaceCall& m : d_.surface_methods) {
+        for (const SurfaceCall* call : of_primary(d_.surface_methods)) {
+            const SurfaceCall& m = *call;
             const std::uint32_t req_idx = decl_index_.at({m.doc, m.request});
             const std::uint32_t resp_idx = decl_index_.at({m.doc, m.response});
             const std::string req_t = type_expr(m.doc, *doc(m.doc).declarations[req_idx].body);
@@ -1391,8 +1403,8 @@ private:
                  ", req, timeout_ms, std::forward<OnDone>(on_done), " + sreq + ", " + sresp + ");\n    }\n\n";
         }
 
-        // Event subscriptions: short local name when unique, else full underscored id.
-        for (const SurfaceEmit& ev : d_.surface_events) {
+        for (const SurfaceEmit* event : of_primary(d_.surface_events)) {
+            const SurfaceEmit& ev = *event;
             const std::uint32_t ev_idx = decl_index_.at({ev.doc, ev.id});
             const std::string ev_t = type_expr(ev.doc, *doc(ev.doc).declarations[ev_idx].body);
             const std::string sub_fn = "subscribe_" + event_cpp_suffix(ev);

@@ -295,7 +295,7 @@ let
       got=$(logos-cpp-gen schema $d)
       if [ "$want" = - ]; then
         [ "$got" = - ] || { echo "$f: the renderer has a schema response, common has none" >&2; fail=1; }
-        echo "$f: no primary contract" >> $out/responses.txt
+        echo "$f: no contract" >> $out/responses.txt
         continue
       fi
       if [ "$got" != "''${want#* }" ]; then
@@ -353,7 +353,7 @@ let
       ${declarationRootRef}/bin/c5-declaration-roots $d > lines.txt
       LC_ALL=C sort lines.txt > want.txt
       if [ "$(cat want.txt)" = - ]; then
-        echo "$f: no primary contract" >> $out/roots.txt
+        echo "$f: no contract" >> $out/roots.txt
         continue
       fi
       rm -rf c
@@ -389,6 +389,98 @@ let
     done
     cat $out/roots.txt
     [ $fail = 0 ] || exit 1
+  '';
+
+  # [SPEC RUNTIME l.873-880] [DECISIONS G1416] A client is for one contract, the primary one of the
+  # description it is rendered from; an interface has a client from its own description.
+  # - The clients of modules and of their interfaces, in one program (tests/c2/one_contract.cpp), and a
+  #   lease with each over the mock Runtime (one_contract_lease.cpp).
+  # - The client of an interface described alone carries the root and the schema response that common's
+  #   `schemaResponse` gives for a route to that interface of a module, and none of the module's
+  #   supporting schemas. The committed descriptions have no interface with one of its own; pair_module
+  #   and pair_gauge do. `gauge`, an interface with events only, is described from the source that
+  #   gauge_module carries.
+  # - A module's client names the interfaces it leaves out, a line each.
+  # - What has no contract has no client: the renderer refuses and says what to describe instead.
+  oneContract = pkgs.runCommandCC "c5-one-contract" { nativeBuildInputs = [ lcnCommon cppGen ]; } ''
+    mkdir -p $out one own s only
+    cp ${../tests/c2}/pair_* s/
+    (
+      cd s
+      logos-cpp-gen sources ${descriptions}/gauge_module.lcnbd --out:.
+      lcn-common describe --out:../own interface-0.cddl
+      lcn-common describe --out:../own --supporting:pair_units.cddl pair_gauge.cddl
+      root=$(${schemaResponseRef}/bin/c5-schema-response ../own/pair_gauge.lcnbd | cut -d' ' -f1)
+      sed "s/@PAIR_GAUGE_ROOT@/$root/" pair_module.cddl.in > pair_module.cddl
+      lcn-common describe --out:../own --interface:pair_gauge.cddl --supporting:pair_units.cddl \
+        --supporting:pair_steps.cddl pair_module.cddl
+    )
+
+    for n in sensor_module metrics_provider fetch_fake_module lcn_NS_storage_fetch quiet_module; do
+      logos-cpp-gen client ${descriptions}/$n.lcnbd --out:one
+    done
+    for n in gauge pair_gauge pair_module; do
+      logos-cpp-gen render own/$n.lcnbd --out:one --client
+    done
+    flags="${toolflags} -pthread -I${src}/include -I${headers}/include -I${described}/include"
+    flags="$flags -I${rendered} -I${renderedExtra} -Iown -Ione"
+    c++ $flags -o one/main ${../tests/c2/one_contract.cpp}
+    ./one/main > one/said.txt
+    grep -qx ok one/said.txt
+    . ${src}/tests/unit-flags.sh
+    c++ $flags $unitflags -I${src}/tests -o one/lease ${../tests/c2/one_contract_lease.cpp}
+    ./one/lease | tee -a one/said.txt
+
+    fail=0
+    for d in ${descriptions}/*.lcnbd own/*.lcnbd; do
+      ${schemaResponseRef}/bin/c5-schema-response $d
+    done > alone.txt
+    for d in ${descriptions}/*.lcnbd own/*.lcnbd; do
+      f=$(basename $d .lcnbd)
+      ${schemaResponseRef}/bin/c5-schema-response --interfaces $d | while read -r ns root response; do
+        if ! grep -qx "$root $response" alone.txt; then
+          echo "$f: $ns, described alone, gives another root or schema response, or is not described" >&2; exit 1
+        fi
+        echo "$f: $ns, described alone, gives the same root and schema response" >> $out/interfaces.txt
+      done || fail=1
+      ${schemaResponseRef}/bin/c5-schema-response --interfaces $d | cut -d' ' -f1 | sort > want.txt
+      mkdir lines
+      if logos-cpp-gen client $d --out:lines 2> err.txt; then
+        sed -n 's|^// Not here: the interface `\([^`]*\)`.*|\1|p' lines/*_client.hpp | sort > got.txt
+        diff want.txt got.txt >&2 || { echo "$f: its client names other interfaces than it leaves out" >&2; fail=1; }
+        echo "$f: a client, naming $(wc -l < got.txt) interfaces it leaves out" >> $out/clients.txt
+      elif [ "$(${schemaResponseRef}/bin/c5-schema-response $d)" != - ]; then
+        echo "$f: a contract without a client: $(cat err.txt)" >&2; fail=1
+      fi
+      rm -r lines
+    done
+    cat $out/interfaces.txt $out/clients.txt
+    grep -qx "sensor_module: a client, naming 1 interfaces it leaves out" $out/clients.txt
+    grep -q "^pair_module: pair_gauge," $out/interfaces.txt
+    # `schemaResponses` holds the committed descriptions to alone.txt's lines; these are held here.
+    for d in own/*.lcnbd; do
+      [ "$(logos-cpp-gen schema $d)" = "$(${schemaResponseRef}/bin/c5-schema-response $d | cut -d' ' -f2)" ] ||
+        { echo "$d: logos-cpp-gen schema differs from common's schemaResponse" >&2; fail=1; }
+    done
+
+    refused() { # DESCRIPTION WORDS
+      for command in "client" "render --client"; do
+        set -- "$1" "$2" $command
+        status=0
+        logos-cpp-gen $3 ${descriptions}/$1.lcnbd --out:only ''${4:-} 2> only.err || status=$?
+        if [ $status != 1 ] || ! grep -qF "$2" only.err || [ -n "$(ls only)" ]; then
+          echo "$1: logos-cpp-gen $command does not refuse it with: $2" >&2; cat only.err >&2; fail=1
+        fi
+      done
+      cat only.err | tee -a $out/refused.txt
+    }
+    refused metrics_only_module "rendered from the interface's own description: metrics_provider"
+    refused gauge_module "rendered from the interface's own description: gauge"
+    refused idle_module "the module has no contract of its own, so it has no client"
+    refused lcn_NS_bridge "lcn.bridge is a supporting schema and no contract, so it has no client"
+    refused logos_common "the common schema is no contract, so it has no client"
+    [ $fail = 0 ] || exit 1
+    cp one/said.txt $out/
   '';
 
   # [IMPL] A contract whose methods have the names of the client's own members: its client compiles, and
@@ -469,6 +561,7 @@ in
     declarationRootRef
     accessRoots
     clientNames
+    oneContract
     schemaResponseRef
     schemaResponses
     descriptions

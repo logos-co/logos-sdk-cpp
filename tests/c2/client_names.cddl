@@ -20,3 +20,15 @@ client_names.access_response = { ok: bool }
 
 client_names.lease_request = { n: uint8 }
 client_names.lease_response = { ok: bool }
+
+; `read` has the constant `method_root_read` and `changed_event` the constant `event_root_changed_event`.
+client_names.read_request = { n: uint8 }
+client_names.read_response = { ok: bool }
+
+client_names.method_root_read_request = { n: uint8 }
+client_names.method_root_read_response = { ok: bool }
+
+client_names.changed_event = { n: uint8 }
+
+client_names.event_root_changed_event_request = { n: uint8 }
+client_names.event_root_changed_event_response = { ok: bool }

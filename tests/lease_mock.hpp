@@ -363,6 +363,12 @@ struct MockRc {
 
     std::mutex mu;
     std::vector<std::string> keys;                 // of each establish_route
+    std::vector<std::vector<std::uint8_t>> asked;  // its whole request
+    struct Materialized {
+        std::array<std::uint8_t, 32> root{};
+        std::vector<std::uint8_t> schema;
+    };
+    std::vector<Materialized> materialized;        // what each handle was made with
     std::map<std::string, std::uint64_t> expiry;   // route id -> expires_at
     std::map<std::string, bool> closed;            // closed at the Runtime
     std::map<std::string, bool> revoked;           // revoked at the Runtime
@@ -382,6 +388,7 @@ struct MockRc {
         if (method == "establish_route") {
             establishes.fetch_add(1);
             keys.push_back(text_field(params, "request_key"));
+            asked.emplace_back(params.begin(), params.end());
             if (establish_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(establish_code.load()), {}};
             const std::string id = "route-" + std::to_string(next_route++);
             std::optional<std::uint64_t> exp;
@@ -515,8 +522,8 @@ struct MockRc {
             [](const logos_runtime_control_binding_t*, const char*, logos_event_handler_t, void*,
                logos_subscription_id_t*) { return answer_code(LOGOS_ERR_NOT_READY); },
             [](const logos_runtime_control_binding_t*, logos_subscription_id_t) { return answer_ok(); },
-            [](const logos_runtime_control_binding_t* b, const char* route_id, const std::uint8_t[32],
-               const std::uint8_t*, std::size_t, logos_route_handle_t* out) {
+            [](const logos_runtime_control_binding_t* b, const char* route_id, const std::uint8_t root[32],
+               const std::uint8_t* schema, std::size_t schema_n, logos_route_handle_t* out) {
                 auto* self = static_cast<MockRc*>(b->state);
                 self->materializing.fetch_add(1);
                 if (self->before_materialize) self->before_materialize();
@@ -526,6 +533,9 @@ struct MockRc {
                 std::lock_guard<std::mutex> lock(self->mu);
                 MockHandle& h = self->handles.emplace_back();
                 h.route_id = route_id;
+                Materialized& m = self->materialized.emplace_back();
+                std::copy_n(root, m.root.size(), m.root.begin());
+                if (schema_n > 0) m.schema.assign(schema, schema + schema_n);
                 *out = logos_route_handle_t{&kRouteVtable, &h};
                 return answer_ok();
             },

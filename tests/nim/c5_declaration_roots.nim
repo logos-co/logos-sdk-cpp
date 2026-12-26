@@ -6,11 +6,11 @@
 ## documents are accepted again from the sources the description carries, as `lcn-gen describe --check`
 ## accepts them (`recheckDescription`), never read from its declarations or subtree roots; the primary
 ## root must be the description's. Then one line per method and event a route that selects the primary
-## contract exposes, the primary contract's and its interfaces' (INTERFACE §1.4; RUNTIME l.3136-3140):
-## `method <bare name> <hex>` or `event <identifier> <hex>`, the hex of `declarationRoot` under the
-## defining document's model, the lines sorted. `-` for a description with no primary contract a route
-## selects (the common schema, or a binding with only interfaces). `nix/c2.nix`'s `accessRoots`
-## compares the lines with the constants of the rendered client.
+## contract exposes, which are that contract's own and none of its interfaces' (RUNTIME l.878-880,
+## l.3136-3140; DECISIONS G1425): `method <bare name> <hex>` or `event <identifier> <hex>`, the hex of
+## `declarationRoot` under the contract's model, the lines sorted. `-` for a description with no
+## contract a route selects (the common schema, a supporting schema, or a binding with only interfaces). `nix/c2.nix`'s
+## `accessRoots` compares the lines with the constants of the rendered client.
 ##
 ## Usage: c5_declaration_roots DESCRIPTION.lcnbd
 
@@ -25,8 +25,8 @@ proc hexOf(data: openArray[byte]): string =
   for b in data:
     result.add(toLowerAscii(toHex(b)))
 
-proc exposed(path: string, d: Described): seq[Contract] =
-  ## The primary contract and its interfaces, accepted again from their sources.
+proc primaryOf(path: string, d: Described): Contract =
+  ## The primary contract, accepted again from its source with the documents it needs.
   let opts = AcceptOptions(system: d.system)
   let primary = d.primary.get.source
   let ifaces = d.interfaces.mapIt(it.source)
@@ -36,29 +36,28 @@ proc exposed(path: string, d: Described): seq[Contract] =
       d.module.get, Opt.some(primary), ifaces, supp, opts, d.extends.mapIt(it.source)
     ).valueOr:
       quit(path & ": " & error, 1)
-    b.documents[0 ..< b.exposedCount]
+    b.documents[0]
   else:
     let s = acceptContractSet(primary, ifaces, supp, opts).valueOr:
       quit(path & ": " & error, 1)
-    s.documents[0 .. s.interfaces.len]
+    s.documents[0]
 
 proc roots(path: string): seq[string] =
   let data = readFile(path)
   let (d, _) = readDescription(data.toOpenArrayByte(0, data.high)).valueOr:
     quit(path & ": " & error, 1)
-  if d.common or d.primary.isNone:
+  if d.primary.isNone or d.primary.get.model.role notin {srModule, srInterface}:
     return @["-"]
-  let docs = exposed(path, d)
-  if docs[0].root != d.primary.get.root:
+  let c = primaryOf(path, d)
+  if c.root != d.primary.get.root:
     quit(path & ": the primary document accepted again has another root", 1)
-  for c in docs:
-    for m in c.model.methods:
-      result.add(
-        "method " & bareMethodName(m.name, c.model.namespace) & " " &
-          hexOf(declarationRoot(c.model, m))
-      )
-    for e in c.model.events:
-      result.add("event " & e.name & " " & hexOf(declarationRoot(c.model, e)))
+  for m in c.model.methods:
+    result.add(
+      "method " & bareMethodName(m.name, c.model.namespace) & " " &
+        hexOf(declarationRoot(c.model, m))
+    )
+  for e in c.model.events:
+    result.add("event " & e.name & " " & hexOf(declarationRoot(c.model, e)))
   result.sort(system.cmp)
 
 if paramCount() != 1:

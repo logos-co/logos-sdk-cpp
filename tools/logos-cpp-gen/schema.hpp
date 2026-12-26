@@ -96,22 +96,34 @@ inline Bytes entries(const Context& ctx, const std::vector<const Document*>& doc
 
 }  // namespace schema_detail
 
-// Whether the description has a primary contract a route can select: a module binding may have only
-// interfaces, and the common schema is no contract.
-inline bool has_routable_primary(const Description& d) {
+// [DECISIONS G1416] The contract that a route to the description selects and its client is for: the primary
+// document, when that is a module's or an interface's. A supporting schema and the common schema are no
+// contracts, and a module binding may have interfaces only (INTERFACE l.572); then there is none.
+inline const Document* routable_primary(const Description& d) {
     for (const Document& x : d.documents)
-        if (x.place == "primary") return x.role != "common";
-    return false;
+        if (x.place == "primary") return x.role == "module" || x.role == "interface" ? &x : nullptr;
+    return nullptr;
+}
+inline bool has_routable_primary(const Description& d) { return routable_primary(d) != nullptr; }
+
+// Why there is none, and which descriptions have a client instead.
+inline std::string no_contract(const Description& d) {
+    for (const Document& x : d.documents)
+        if (x.place == "primary")
+            return x.role == "common" ? "the common schema is no contract, so it has no client"
+                                      : x.name_space + " is a supporting schema and no contract, so it has no client";
+    std::string interfaces;
+    for (const Document& x : d.documents)
+        if (x.place == "interface") interfaces += (interfaces.empty() ? "" : ", ") + x.name_space;
+    const std::string why = "the module has no contract of its own, so it has no client";
+    if (interfaces.empty()) return why;
+    return why + ". Its interfaces have one each, rendered from the interface's own description: " + interfaces;
 }
 
-// The description's primary document; a description of the common schema alone has none to route to.
 inline const Document& primary_document(const Description& d) {
-    for (const Document& x : d.documents)
-        if (x.place == "primary") {
-            if (x.role == "common") throw std::runtime_error("the common schema is not a contract a route selects");
-            return x;
-        }
-    throw std::runtime_error("the description has no primary contract");
+    const Document* p = routable_primary(d);
+    if (p == nullptr) throw std::runtime_error(no_contract(d));
+    return *p;
 }
 
 // [SPEC INTERFACE §5.1] The schema response of a route that selects the primary contract: its document,

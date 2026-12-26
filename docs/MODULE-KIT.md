@@ -46,14 +46,17 @@ This guide explains how to author, build, test, and package Logos native modules
      `_MODULE_async_api`).
    - `<stem>.map` (GNU linker version script) and `<stem>.exp` (macOS exported symbols list).
    - `<stem>_client.hpp` (when `--client` or `logos-cpp-gen client` is used): `::logos::client::<Module>Client`.
-     When the description has a primary contract, the class also carries its `contract_root` and the
-     `schema_response` a route that selects it needs, and `route_request()` fills a `RouteRequest` with both:
+     The class carries the contract's `contract_root` and the `schema_response` a route that selects it
+     needs, and `route_request()` fills a `RouteRequest` with both:
      ```cpp
      auto opened = routes.open_route(::logos::client::MeterModuleClient::route_request());
      ```
      Do not hand-type a root or build the schema response yourself.
-     It also carries the declaration root of each method and event such a route exposes, its interfaces'
-     included: `method_root_<method>` and `event_root_<event>`, named as the client's calls and
+     The client is for one contract, the primary one of its description. It has no call and no event of an
+     interface that the module implements, since a route to the module's contract carries none (G1416,
+     G1425); a comment above the class names each interface it leaves out.
+     It also carries the declaration root of each method and event of the contract:
+     `method_root_<method>` and `event_root_<event>`, named as the client's calls and
      `subscribe_<event>` are. `access({...})` builds one list of a route's `access` from them, sorted and
      without duplicates as the Runtime requires (`::logos::sdk::access_list`). A route that may call only
      `read` and receive only `changed_event`:
@@ -71,6 +74,22 @@ This guide explains how to author, build, test, and package Logos native modules
      is to receive fewer events. A list left out asks for every declaration of its kind, which only a grant
      whose scope leaves that list out too covers: a grant that names the list refuses a request without it
      (core `authority/policy.nim` `listCovers`, l.597-606).
+
+     **A client for an interface** comes from the interface's own description, whichever module implements
+     it. Describe its CDDL file alone, with the supporting schemas it imports, and render that:
+     ```bash
+     lcn-common describe --out:generated --supporting:metrics_types.cddl metrics_source.cddl
+     logos-cpp-gen client generated/metrics_source.lcnbd --out:src/generated
+     ```
+     `logos-cpp-gen sources MODULE.lcnbd --out:DIR` writes the CDDL files that a module's description
+     carries, each interface as `interface-N.cddl`, for whoever has only that. A consumer of a module and
+     of its interface has two clients and two routes or leases, and needs a permission for each contract:
+     ```cpp
+     auto own = routes.lease(::logos::client::SensorModuleClient::route_request());
+     auto metrics = routes.lease(::logos::client::MetricsSourceClient::route_request());
+     ```
+     `client` and `render --client` refuse a description without a contract for a client, and say what to
+     describe instead: a module with interfaces only, a supporting schema, the common schema.
 3. A provider's `.lcnbd` is data, also when you render a client from it. Every command reads the description
    first and refuses one that holds a name `lcn-common describe` could not have written, naming the field
    (G1072): each name the C++ is written from is an identifier, a qualified schema name or a C type, so no

@@ -1,0 +1,12 @@
+; -- metadata --
+_module = "pair_module"
+_implements = [
+  h'@PAIR_GAUGE_ROOT@',
+]
+
+; Input for nix/c2.nix's `oneContract`, which writes pair_gauge's root into `_implements`.
+
+pair.tune_request = { step: pair_steps.step }
+pair.tune_response = { ok: bool }
+
+pair.tuned_event = { step: pair_steps.step }

@@ -25,6 +25,12 @@ static_assert(std::is_same_v<
               decltype(std::declval<C>().schema_response_(std::declval<const cn::Schema_response_request&>())),
               Answer<cn::Schema_response_response>>);
 static_assert(std::is_same_v<
+              decltype(std::declval<C>().method_root_read_(std::declval<const cn::Method_root_read_request&>())),
+              Answer<cn::Method_root_read_response>>);
+static_assert(std::is_same_v<decltype(std::declval<C>().event_root_changed_event_(
+                                 std::declval<const cn::Event_root_changed_event_request&>())),
+                             Answer<cn::Event_root_changed_event_response>>);
+static_assert(std::is_same_v<
               decltype(std::declval<C>().route_request(std::declval<const cn::Route_request_request&>())),
               Answer<cn::Route_request_response>>);
 static_assert(std::is_same_v<
@@ -43,6 +49,8 @@ static_assert(std::is_same_v<
 static_assert(std::is_same_v<decltype(std::declval<C>().route()), const ::logos::sdk::Route&>);
 static_assert(std::is_same_v<decltype(std::declval<C>().lease()), const ::logos::sdk::RouteLease&>);
 static_assert(std::is_same_v<decltype(Client::route_request()), ::logos::sdk::RouteRequest>);
+static_assert(Client::method_root_read != Client::method_root_method_root_read);
+static_assert(Client::event_root_changed_event != Client::method_root_event_root_changed_event);
 
 }  // namespace
 

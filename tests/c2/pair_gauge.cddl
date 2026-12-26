@@ -1,0 +1,10 @@
+; -- metadata --
+_interface = "pair_gauge"
+
+; Input for nix/c2.nix's `oneContract`: an interface with a supporting schema of its own, which
+; pair_module implements beside a contract that needs another one.
+
+pair_gauge.measure_request = { unit: pair_units.unit }
+pair_gauge.measure_response = { value: uint64 }
+
+pair_gauge.changed_event = { unit: pair_units.unit, value: uint64 }
