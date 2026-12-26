@@ -6185,14 +6185,17 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             std::lock_guard<std::mutex> lock(mu);
             if (!closed) catch_all([&] { tell_end_locked(ErrorCode::NotReady); });
         }
-        if (core != nullptr && core->confined && core->module_thread) {
-            (void)core->module_thread->call_sync([this] { run_tasks(/*may_try=*/true); });
-        } else {
-            run_tasks(/*may_try=*/true);
-        }
-        {
+        // Until all is told: a use that ran them meanwhile may have left a try, and this end behind it (`run_tasks`).
+        for (bool again = true; again;) {
+            bool ran = true;  // else the module's thread takes nothing any more
+            if (core != nullptr && core->confined && core->module_thread) {
+                ran = core->module_thread->call_sync([this] { run_tasks(/*may_try=*/true); });
+            } else {
+                run_tasks(/*may_try=*/true);
+            }
             std::unique_lock<std::mutex> lock(mu);
             cv.wait(lock, [this] { return !tasks_running; });
+            again = ran && !tasks.empty() && !closed;
         }
         close(s);
     }

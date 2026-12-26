@@ -588,6 +588,72 @@ TEST(lease_remote_makes_no_try_once_it_is_over) {
     CHECK((r.told() == Log{"close_route", kSubNotReady, kLeaseNotReady, "released"}));
 }
 
+// [ROUTE-LEASE R8, R11; G1417] A use on a thread that may not block tells a replacement, and leaves the try behind that
+// to a thread that may wait. A release that has waited for this use tells the rest itself before it returns: the end of
+// the subscription, and the lease's.
+TEST(lease_remote_release_tells_what_a_use_has_left) {
+    Remote r(false);
+    std::function<void()> in_hook;
+    LeaseOptions o;
+    o.on_replaced = [&](const LeaseReplacement&) {
+        if (in_hook) in_hook();
+    };
+    r.open(std::move(o));
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    r.far.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK(r.lease->renew_if_due().has_value());
+    CHECK_EQ(r.far.handle_count(), 2u);
+    // The service thread is busy, so the next use tells a replacement that was made in a handler.
+    std::atomic<bool> busy{false};
+    std::atomic<bool> go{false};
+    CHECK(r.f.svc.post([&] {
+        busy = true;
+        (void)eventually([&] { return go.load(); });
+    }));
+    CHECK(eventually([&] { return busy.load(); }));
+    std::atomic<bool> replaced{false};
+    auto h = r.lease->route();
+    CHECK(h.has_value());
+    g_subscribe_code = LOGOS_OK;
+    auto own = h->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        r.far.replace_handles(true);
+        CHECK(r.lease->renew_now().has_value());
+        r.far.replace_handles(false);
+        replaced = true;
+    });
+    CHECK(own.has_value());
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    r.far.handle(1).deliver(numbered(1));
+    CHECK(eventually([&] { return replaced.load(); }));
+    CHECK_EQ(r.far.handle_count(), 3u);
+    r.now += 1000;  // the pause is over
+    std::thread releases;
+    in_hook = [&] {
+        releases = std::thread([&] { r.remote->release(); });
+        CHECK(eventually([&] { return r.far.handle(2).released.load() == 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));  // until it waits for this hook
+    };
+    {
+        const NonBlockingThreadGuard ui;
+        (void)r.lease->renew_if_due();
+    }
+    CHECK(releases.joinable());
+    if (releases.joinable()) releases.join();
+    CHECK((r.told() == Log{"close_route", kSubNotReady, kLeaseNotReady, "released"}));
+    go = true;
+    CHECK(drained(r.f.svc));
+    g_subscribe_code = LOGOS_OK;
+}
+
+// [ROUTE-LEASE R11] The module's thread has ended, so nothing can be told any more. The release does not wait for that.
+TEST(lease_remote_release_after_the_module_thread) {
+    Remote r(true);
+    r.open();
+    r.c.core->module_thread->close();
+    r.remote->release();
+    CHECK((r.told() == Log{"close_route", "released"}));
+}
+
 // [ROUTE-LEASE R11; G1409] A lease that another thread closes at that moment has its route closed by its name before
 // the binding goes, wherever that thread is: at the end of the close, or with the answer to an open that was on its
 // way. The release takes what that thread has not come to, so it does not wait for it, and may be made on that thread.
