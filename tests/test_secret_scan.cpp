@@ -115,7 +115,13 @@ TEST(secret_scan_sees_what_is_freed) {
     CHECK(secret_scan::stop() > 0);
     secret_scan::start();
     {
-        auto small = std::make_unique<std::string>(secret_scan::kSecret);
+        // Plain bytes, no short string: libc++ 22 may write over a string's own bytes when it is destroyed (seen with
+        // UBSan's alignment check), and then no scan finds what was in it.
+        struct Holds {
+            char bytes[24];
+        };
+        auto small = std::make_unique<Holds>();
+        secret_scan::kSecret.copy(small->bytes, sizeof small->bytes);
         // gcc drops a store to memory that is only freed next.
         asm volatile("" : : "r"(small.get()) : "memory");
     }
