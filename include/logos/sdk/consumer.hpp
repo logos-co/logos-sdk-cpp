@@ -1234,6 +1234,8 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::mutex worker_mu;
     std::condition_variable worker_cv;
     std::thread worker;  // shared mode; the first that stops it takes it
+    // Kept after the worker has ended, unlike an executor's (`OwnThread`). A later thread can have this id only once
+    // the worker is joined: then `stop` finds no thread to take, and only leaves out a wait with nothing to wait for.
     std::thread::id worker_tid;
     bool worker_joined = false;
     bool loop_over = false;
