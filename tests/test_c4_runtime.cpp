@@ -250,6 +250,9 @@ void closures_at_the_close(E& ex, const std::function<bool()>& sync) {
 }
 
 TEST(c4_closures_let_go_of_at_the_close) {
+    SerialExecutor serial;
+    CHECK(serial.start());
+    closures_at_the_close(serial, [&] { return serial.runs_on_this_thread(); });
     LazyServiceThread service;
     closures_at_the_close(service, [&] { return service.runs_on_this_thread(); });
     FailedState failed;

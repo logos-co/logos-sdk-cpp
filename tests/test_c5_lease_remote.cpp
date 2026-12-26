@@ -661,6 +661,7 @@ TEST(lease_remote_release_after_the_module_thread) {
                 released = true;
             }).join();
         }
+        if (same_id && !released) std::printf("     race: no later thread got the module thread's id\n");
         if (!released) r.remote->release();
         CHECK((r.told() == Log{"close_route", "released"}));
     }

@@ -386,6 +386,8 @@ TEST(entry_released_address_can_be_submitted_again) {
 // A module started again in the same process mostly gets a module thread with the id of its first life's, which has
 // ended. What that life left in a global is let go of there.
 Poster g_kept_poster;
+std::thread::id g_kept_id;
+int g_same_id = 0;
 
 TEST(entry_second_life_lets_go_of_the_first_ones_poster) {
     for (int life = 0; life < 20; ++life) {
@@ -396,6 +398,8 @@ TEST(entry_second_life_lets_go_of_the_first_ones_poster) {
             &in, &raw, /*declares_events=*/false, /*confined=*/true,
             [](const ModuleInit& init) -> Result<std::unique_ptr<Base>> {
                 CHECK(!g_kept_poster.runs_on_this_thread());
+                if (g_kept_id == std::this_thread::get_id()) ++g_same_id;
+                g_kept_id = std::this_thread::get_id();
                 g_kept_poster = init.services.poster();
                 CHECK(g_kept_poster.runs_on_this_thread());
                 return std::make_unique<Base>();
@@ -404,6 +408,7 @@ TEST(entry_second_life_lets_go_of_the_first_ones_poster) {
         provider::shared_destroy<Base>(raw);
     }
     g_kept_poster = Poster();
+    if (g_same_id == 0) std::printf("     race: no later life got the id of the one before\n");
 }
 
 // --- F1: every waiter is answered when the instance fails ----------------------------------------
