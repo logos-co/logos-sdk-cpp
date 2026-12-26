@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 #endif
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -131,6 +133,132 @@ TEST(c4_module_thread_and_poster_gate) {
     CHECK(!accepted);
     CHECK(drop_tid == caller_tid);
     CHECK(poster.posts_refused() >= 1u);
+}
+
+// --- the id of a thread that has ended -----------------------------------------------------------
+
+// Closes an executor whose thread ran, then closes and drops it on a later thread that got the same id. The system gives
+// the id again at once, mostly; when it does not in 200 threads, nothing is tested, and the line says so.
+template <class E>
+void later_thread_with_the_same_id(const char* name, std::unique_ptr<E> ex) {
+    std::atomic<bool> ran{false};
+    std::thread::id was{};
+    CHECK(ex->post(Closure([&] {
+        was = std::this_thread::get_id();
+        ran.store(true, std::memory_order_release);
+    })));
+    while (!ran.load(std::memory_order_acquire)) std::this_thread::yield();
+    ex->close();
+    int tries = 0;
+    while (ex != nullptr && ++tries <= 200) {
+        std::thread([&] {
+            if (std::this_thread::get_id() != was) return;
+            CHECK(!ex->runs_on_this_thread());
+            ex->close();
+            ex.reset();
+        }).join();
+    }
+    if (ex != nullptr) std::printf("     race: %s: no later thread got the id\n", name);
+}
+
+TEST(c4_a_later_thread_is_not_taken_for_an_ended_one) {
+    auto serial = std::make_unique<SerialExecutor>();
+    CHECK(serial->start());
+    later_thread_with_the_same_id("SerialExecutor", std::move(serial));
+    later_thread_with_the_same_id("LazyServiceThread", std::make_unique<LazyServiceThread>());
+    FailedState failed;
+    auto module = std::make_unique<ModuleThreadState>(&failed, nullptr, nullptr);
+    CHECK(module->start());
+    later_thread_with_the_same_id("ModuleThreadState", std::move(module));
+}
+
+// As a host whose views come and go in one process: each session has a service thread of its own, and what is left of an
+// earlier one may be let go of on a later one's.
+TEST(c4_service_threads_that_come_and_go) {
+    struct Ended {
+        std::unique_ptr<LazyServiceThread> service;
+        std::thread::id id;
+    };
+    std::vector<Ended> ended;
+    int again = 0;
+    for (int i = 0; i < 100; ++i) {
+        auto service = std::make_unique<LazyServiceThread>();
+        std::thread::id id{};
+        CHECK(service->post(Closure([&, own = service.get()] {
+            id = std::this_thread::get_id();
+            CHECK(own->runs_on_this_thread());
+            for (auto it = ended.begin(); it != ended.end();) {
+                CHECK(!it->service->runs_on_this_thread());
+                if (it->id == id) {
+                    ++again;
+                    it = ended.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        })));
+        std::atomic<bool> over{false};
+        CHECK(service->post(Closure([&] { over.store(true, std::memory_order_release); })));
+        while (!over.load(std::memory_order_acquire)) std::this_thread::yield();
+        service->close();
+        ended.push_back({std::move(service), id});
+    }
+    if (again == 0) std::printf("     race: no service thread got the id of an earlier one\n");
+}
+
+// What a closure holds goes with it: on the thread when it ran there, up to the last one, and on the closing thread when
+// it was still queued. Each knows where it is, and one on the closing thread waits for nothing.
+template <class E>
+void closures_at_the_close(E& ex, const std::function<bool()>& sync) {
+    struct AtEnd {
+        std::function<void()> f;
+        explicit AtEnd(std::function<void()> fn) : f(std::move(fn)) {}
+        AtEnd(AtEnd&& o) noexcept : f(std::exchange(o.f, nullptr)) {}
+        ~AtEnd() {
+            if (f) f();
+        }
+    };
+    std::atomic<bool> begun{false};
+    std::atomic<bool> go_on{false};
+    int last_ran = -1, last_sync = -1, queued = -1, queued_sync = -1;
+    std::thread::id queued_on{};
+    CHECK(ex.post(Closure([&, end = AtEnd([&] {
+                               last_ran = ex.runs_on_this_thread();
+                               last_sync = sync();
+                           })] {
+        begun.store(true, std::memory_order_release);
+        while (!go_on.load(std::memory_order_acquire)) std::this_thread::yield();
+    })));
+    CHECK(ex.post(Closure([&, end = AtEnd([&] {
+                               queued = ex.runs_on_this_thread();
+                               queued_sync = sync();
+                               queued_on = std::this_thread::get_id();
+                           })] { CHECK(false); })));
+    while (!begun.load(std::memory_order_acquire)) std::this_thread::yield();
+    std::thread closes([&] {
+        const std::thread::id me = std::this_thread::get_id();
+        ex.close();
+        CHECK(queued_on == me);
+    });
+    while (ex.post(Closure([] {}))) std::this_thread::yield();  // refused once the close has begun
+    go_on.store(true, std::memory_order_release);
+    closes.join();
+    CHECK_EQ(last_ran, 1);
+    CHECK_EQ(last_sync, 1);
+    CHECK_EQ(queued, 0);
+    CHECK_EQ(queued_sync, 0);
+}
+
+TEST(c4_closures_let_go_of_at_the_close) {
+    LazyServiceThread service;
+    closures_at_the_close(service, [&] { return service.runs_on_this_thread(); });
+    FailedState failed;
+    ModuleThreadState module(&failed, nullptr, nullptr);
+    CHECK(module.start());
+    closures_at_the_close(module, [&] {
+        bool ran = false;
+        return module.call_sync([&] { ran = true; }, /*system=*/true) && ran;
+    });
 }
 
 // --- ConfinedPublisher G337 (64 events, 1 MiB, drain-before-join, refusal tracking) --------------

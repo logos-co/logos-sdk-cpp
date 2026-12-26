@@ -73,6 +73,36 @@ public:
     virtual bool runs_on_this_thread() const noexcept = 0;
 };
 
+namespace detail {
+
+// The thread that an executor runs on. The system may give a new thread the id of one that has ended, so the id is
+// kept only while the executor's loop runs.
+class OwnThread {
+public:
+    // Held by the loop, on its thread, around everything else there.
+    class Here {
+    public:
+        explicit Here(OwnThread& own) noexcept : own_(own) {
+            own_.id_.store(std::this_thread::get_id(), std::memory_order_release);
+        }
+        ~Here() { own_.id_.store(std::thread::id(), std::memory_order_release); }
+        Here(const Here&) = delete;
+        Here& operator=(const Here&) = delete;
+
+    private:
+        OwnThread& own_;
+    };
+
+    bool is_this_one() const noexcept {
+        return id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+
+private:
+    std::atomic<std::thread::id> id_{};
+};
+
+}  // namespace detail
+
 class SerialExecutor final : public Executor {
 public:
     // `failed`, if given, is the instance a throwing closure fails.
@@ -118,7 +148,7 @@ public:
     }
 
     bool runs_on_this_thread() const noexcept override {
-        return thread_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+        return own_thread_.is_this_one();
     }
 
     // Refuses later posts, joins the thread, then drops what was still queued. Idempotent.
@@ -147,8 +177,8 @@ public:
 
 private:
     void run() noexcept {
+        const detail::OwnThread::Here on_own_thread(own_thread_);
         const detail::GuardedScope guarded;
-        thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
         while (true) {
             Closure fn;
             {
@@ -175,7 +205,7 @@ private:
     bool started_ = false;
     bool closed_ = false;
     std::thread thread_;
-    std::atomic<std::thread::id> thread_id_{};
+    detail::OwnThread own_thread_;
     std::atomic<std::size_t> ran_{0};
 };
 

@@ -302,7 +302,7 @@ public:
     }
 
     bool runs_on_this_thread() const noexcept override {
-        return thread_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+        return own_thread_.is_this_one();
     }
 
     bool was_started() const noexcept { return started_flag_.load(std::memory_order_acquire); }
@@ -341,11 +341,11 @@ public:
 
 private:
     void run() noexcept {
+        const detail::OwnThread::Here on_own_thread(own_thread_);
         const detail::GuardedScope guarded;
         const detail::InOperation here;
         {
             std::lock_guard<std::mutex> lock(m_);
-            thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
             started_flag_.store(true, std::memory_order_release);
             thread_ready_ = true;
         }
@@ -388,7 +388,7 @@ private:
     bool thread_ready_ = false;
     bool closed_ = false;
     std::thread thread_;
-    std::atomic<std::thread::id> thread_id_{};
+    detail::OwnThread own_thread_;
     std::atomic<bool> started_flag_{false};
 };
 
@@ -511,7 +511,7 @@ public:
     }
 
     bool runs_on_this_thread() const noexcept override {
-        return thread_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+        return own_thread_.is_this_one();
     }
 
     std::uint64_t posts_refused() const noexcept { return posts_refused_.load(std::memory_order_relaxed); }
@@ -558,11 +558,11 @@ private:
     };
 
     void run() noexcept {
+        const detail::OwnThread::Here on_own_thread(own_thread_);
         const detail::GuardedScope guarded;
         const detail::ModuleThreadFlagGuard mt_guard;
         {
             std::lock_guard<std::mutex> lock(m_);
-            thread_id_.store(std::this_thread::get_id(), std::memory_order_release);
             thread_ready_ = true;
         }
         started_cv_.notify_all();
@@ -608,7 +608,7 @@ private:
     bool thread_ready_ = false;
     bool closed_ = false;
     std::thread thread_;
-    std::atomic<std::thread::id> thread_id_{};
+    detail::OwnThread own_thread_;
     std::atomic<std::uint64_t> posts_refused_{0};
 };
 

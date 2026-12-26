@@ -647,11 +647,23 @@ TEST(lease_remote_release_tells_what_a_use_has_left) {
 
 // [ROUTE-LEASE R11] The module's thread has ended, so nothing can be told any more. The release does not wait for that.
 TEST(lease_remote_release_after_the_module_thread) {
-    Remote r(true);
-    r.open();
-    r.c.core->module_thread->close();
-    r.remote->release();
-    CHECK((r.told() == Log{"close_route", "released"}));
+    for (const bool same_id : {false, true}) {  // a later thread, which has the module thread's id
+        Remote r(true);
+        r.open();
+        std::thread::id was{};
+        r.run([&] { was = std::this_thread::get_id(); });
+        r.c.core->module_thread->close();
+        bool released = false;
+        for (int tries = 0; same_id && !released && tries < 200; ++tries) {
+            std::thread([&] {
+                if (std::this_thread::get_id() != was) return;
+                r.remote->release();
+                released = true;
+            }).join();
+        }
+        if (!released) r.remote->release();
+        CHECK((r.told() == Log{"close_route", "released"}));
+    }
 }
 
 // [ROUTE-LEASE R11; G1409] A lease that another thread closes at that moment has its route closed by its name before

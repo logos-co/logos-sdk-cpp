@@ -381,6 +381,31 @@ TEST(entry_released_address_can_be_submitted_again) {
     g_shared.reset();
 }
 
+// --- the end of a thread that work was posted to -------------------------------------------------
+
+// A module started again in the same process mostly gets a module thread with the id of its first life's, which has
+// ended. What that life left in a global is let go of there.
+Poster g_kept_poster;
+
+TEST(entry_second_life_lets_go_of_the_first_ones_poster) {
+    for (int life = 0; life < 20; ++life) {
+        Host host;
+        logos_module_context_t* raw = nullptr;
+        logos_module_init_input_t in = make_input(host, false);
+        const logos_result_t r = provider::init_unconfigured_impl<Base>(
+            &in, &raw, /*declares_events=*/false, /*confined=*/true,
+            [](const ModuleInit& init) -> Result<std::unique_ptr<Base>> {
+                CHECK(!g_kept_poster.runs_on_this_thread());
+                g_kept_poster = init.services.poster();
+                CHECK(g_kept_poster.runs_on_this_thread());
+                return std::make_unique<Base>();
+            });
+        CHECK(r.code == LOGOS_OK);
+        provider::shared_destroy<Base>(raw);
+    }
+    g_kept_poster = Poster();
+}
+
 // --- F1: every waiter is answered when the instance fails ----------------------------------------
 
 #if LOGOS_SDK_EXCEPTIONS
