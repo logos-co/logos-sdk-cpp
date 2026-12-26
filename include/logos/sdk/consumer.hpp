@@ -1213,6 +1213,8 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
     std::condition_variable q_cv;
     std::deque<std::vector<std::uint8_t>> events;
     bool closed = false;
+    bool stopped = false;  // closed by a release, its handle's or its own, and by no end
+    bool passed = false;   // its delivery is over, with no heir so far
     bool overflowed = false;
     std::optional<ErrorCode> runtime_end;
     bool ending = false;  // its end was taken from the queue, to be told
@@ -1310,14 +1312,17 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         }
     }
 
-    void signal_runtime_end(ErrorCode reason) noexcept {
+    // False when it was stopped: nothing of it is told any more.
+    bool signal_runtime_end(ErrorCode reason) noexcept {
         bool wake = false;
         {
             std::lock_guard<std::mutex> lock(q_mu);
+            if (stopped) return false;
             if (!runtime_end.has_value()) runtime_end = reason;
             wake = !held;
         }
         if (wake) schedule();
+        return true;
     }
 
     bool hand_over(const std::shared_ptr<SubShared>& next) noexcept;
@@ -1833,6 +1838,7 @@ inline void SubShared::stop(bool second_waits) noexcept {
     std::shared_ptr<SubShared> earlier;
     {
         std::lock_guard<std::mutex> lock(q_mu);
+        stopped = stopped || !closed;
         closed = true;
         if (!heir) {  // else they are the heir's
             for (auto& ev : events) wipe(ev);
@@ -1982,21 +1988,23 @@ inline void SubShared::end_undecodable() noexcept {
 }
 
 // [ROUTE-LEASE R6; G1412] `next`, made `held` on another handle, goes on with this subscription. The binding was asked
-// to end this one before. False when this one is over or tells its own end: then nothing goes on. It never waits: a
-// handler that runs passes the rest on when it has returned.
+// to end this one before. False when this one is over or tells its own end: then nothing goes on. One that the release
+// of its handle stopped goes on. It never waits: a handler that runs passes the rest on when it has returned.
 inline bool SubShared::hand_over(const std::shared_ptr<SubShared>& next) noexcept {
     {
         std::lock_guard<std::mutex> lock(next->q_mu);
         next->before = shared_from_this();
     }
     bool mine = false;
+    bool now = false;
     std::size_t waits = 0;
     {
         std::lock_guard<std::mutex> lock(q_mu);
-        if (!closed && !ending) {
+        if ((!closed || stopped) && !ending) {
             closed = true;
             heir = next;
             mine = true;
+            now = passed;
             waits = waits_locked();  // no more come, and none is delivered before `next` has them
         }
     }
@@ -2019,6 +2027,8 @@ inline bool SubShared::hand_over(const std::shared_ptr<SubShared>& next) noexcep
     if (callbacks) {
         callbacks->close();  // this is the module thread, so no handler runs but a frame of its own
         pass_on();
+    } else if (now) {
+        pass_on();
     } else {
         q_cv.notify_all();
     }
@@ -2033,6 +2043,7 @@ inline void SubShared::pass_on() noexcept {
     bool sdks = false;
     {
         std::lock_guard<std::mutex> lock(q_mu);
+        passed = true;
         if (!heir) return;
         to = std::move(heir);
         heir.reset();
@@ -5837,7 +5848,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 const ErrorCode code = next.error().code;
                 if (carry_again(code)) return;
                 (void)old->unsubscribe();
-                old->signal_runtime_end(code);
+                if (!old->signal_runtime_end(code)) finish_carried(c, code);
                 return;
             }
             (void)old->unsubscribe();

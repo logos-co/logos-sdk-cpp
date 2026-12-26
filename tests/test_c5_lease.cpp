@@ -591,6 +591,52 @@ TEST(lease_carries_a_subscription_made_through_it) {
     CHECK_EQ(ends.load(), 0);
 }
 
+// [ROUTE-LEASE R6] The old handle is released while the subscription is still on it, for the new one had refused it: by
+// the lease once that handle has ended, or by the consumer in its hook. That is no end of the subscription. The next
+// replacement makes it again, or tells a contract error.
+TEST(lease_carry_goes_on_from_a_handle_that_was_released) {
+    for (const bool by_hook : {false, true}) {
+        for (const logos_error_code_t then : {LOGOS_OK, LOGOS_ERR_INVALID_PARAMS}) {
+            Fixture f;
+            auto l = f.routes.lease(request(), f.options([by_hook](const LeaseReplacement& r) {
+                Route old = r.old_route;
+                if (by_hook) old.release();
+            }));
+            CHECK(l.has_value());
+            std::atomic<int> heard{0};
+            std::atomic<int> ends{0};
+            std::atomic<int> code{0};
+            auto sub = ClientRoute(*l).subscribe<Detail>("e", [&](const Detail&) { heard.fetch_add(1); },
+                                                         [&](ErrorCode c) {
+                                                             code = static_cast<int>(c);
+                                                             ends.fetch_add(1);
+                                                         });
+            CHECK(sub.has_value());
+            g_subscribe_code = LOGOS_ERR_NOT_READY;
+            if (by_hook) {
+                f.replace_handle(*l);
+            } else {
+                f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+                CHECK(l->renew_if_due().has_value());
+            }
+            CHECK_EQ(f.rc.handle_count(), 2u);
+            CHECK_EQ(f.rc.handle(0).released.load(), 1);
+            CHECK_EQ(ends.load(), 0);
+            g_subscribe_code = then;
+            f.replace_handle(*l);
+            g_subscribe_code = LOGOS_OK;
+            const bool made = then == LOGOS_OK;
+            CHECK_EQ(f.rc.handle(2).subscriptions(), made ? 1u : 0u);
+            f.rc.handle(2).deliver(encode_unchecked(Detail{}));
+            CHECK(eventually([&] { return made ? heard.load() == 1 : ends.load() == 1; }));
+            CHECK_EQ(code.load(), static_cast<int>(then));
+            f.replace_handle(*l);
+            CHECK_EQ(f.rc.handle(3).subscriptions(), made ? 1u : 0u);
+            CHECK_EQ(ends.load(), made ? 0 : 1);
+        }
+    }
+}
+
 // Its own ends: a resubscription refused with a contract error, the SDK's (an event that does not decode), and the
 // Runtime's [SPEC RUNTIME l.961], whatever its code. Each reaches `on_end` once and is carried no more; another
 // subscription of the lease goes on.
