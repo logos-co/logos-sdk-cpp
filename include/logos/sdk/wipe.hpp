@@ -3,7 +3,9 @@
 // The kit's rules (`base/wipe.nim`, `base/wipe.c`; G276), carried over:
 // - `secure_zero` zeroes memory with a call the compiler may not remove: `explicit_bzero` on glibc,
 //   `SecureZeroMemory` on Windows, elsewhere `memset` followed by a compiler barrier that makes the
-//   bytes observable [IMPL]. A plain `memset` before a free may be elided.
+//   bytes observable [IMPL]. A plain `memset` before a free may be elided. A build with
+//   AddressSanitizer takes the `memset` on glibc too: it checks what that writes, and not what
+//   `explicit_bzero` does.
 // - `wipe` on a `std::string` or `std::vector` zeroes it to its capacity, then empties it: bytes past
 //   the size may hold what a longer value left there.
 // - Wipes are explicit calls. `Sensitive<T>` is the one type that wipes in its destructor.
@@ -36,6 +38,14 @@
 #define LOGOS_SDK_ZEROED(p, n) ((void)0)
 #endif
 
+#if defined(__SANITIZE_ADDRESS__)
+#define LOGOS_SDK_ZERO_IS_CHECKED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LOGOS_SDK_ZERO_IS_CHECKED 1
+#endif
+#endif
+
 LOGOS_SDK_BEGIN
 
 // Zeroes `n` bytes at `p`; nothing when `p` is null or `n` is zero.
@@ -43,7 +53,7 @@ inline void secure_zero(void* p, std::size_t n) noexcept {
     if (p == nullptr || n == 0) return;
 #if defined(_WIN32)
     SecureZeroMemory(p, n);
-#elif defined(__GLIBC__) && !defined(__ANDROID__)
+#elif defined(__GLIBC__) && !defined(__ANDROID__) && !defined(LOGOS_SDK_ZERO_IS_CHECKED)
     explicit_bzero(p, n);
     // MemorySanitizer intercepts memset and bzero but not explicit_bzero (the kit's note, clang 21).
     LOGOS_SDK_ZEROED(p, n);

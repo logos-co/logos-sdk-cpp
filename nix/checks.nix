@@ -208,6 +208,27 @@ let
   };
   legs = lib.mapAttrs (name: a: leg (a // { inherit name; })) (if isDarwin then darwinLegs else linuxLegs);
 
+  # The unit suites with libc++ and AddressSanitizer. Only this pair knows a container's size: libc++ marks the memory
+  # past it, and a read or write there is reported although it is inside the allocation. The Linux legs and the
+  # sanitizer steps of `.github/workflows/ci.yml` have libstdc++, which marks nothing. On Linux only: one system is
+  # enough for it, and the Darwin legs have libc++ without the sanitizer.
+  libcxxAsan = pkgs.llvmPackages_21.libcxxStdenv.mkDerivation {
+    name = "clang21-libcxx-asan";
+    inherit src;
+    dontConfigure = true;
+    hardeningDisable = [ "all" ];
+    buildPhase = ''
+      . tests/unit-flags.sh
+      c++ -std=c++20 -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all \
+        $unitflags -Iinclude -I${headers}/include -Itests -o unit tests/unit_main.cpp tests/test_*.cpp
+      # libc++, or the check would show nothing.
+      readelf -dW unit | grep NEEDED | grep 'libc++'
+      # addr2line, which the compiler's tools have, gives a report its names.
+      ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1:allow_addr2line=1 CHECK_PROGRESS=1 timeout -k 10 900 ./unit
+    '';
+    installPhase = "touch $out";
+  };
+
   report = pkgs.runCommand "sdk-cpp-report" { } ''
     {
       echo "C++ SDK checks, ${pkgs.stdenv.hostPlatform.system}"
@@ -279,6 +300,7 @@ in
     // c5.checks
     // c6.checks
     // mobile.checks
+    // lib.optionalAttrs (!isDarwin) { clang21-libcxx-asan = libcxxAsan; }
     // {
       inherit (c2) cppGen described goldens schemaResponses accessRoots clientNames oneContract aliasCycle acceptsAdmission;
     };

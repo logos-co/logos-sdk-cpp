@@ -182,7 +182,7 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 ### CI
 
-`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), and a `sanitizers-linux` job that compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan.
+`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), and a `sanitizers-linux` job that compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory.
 
 ---
 
@@ -354,7 +354,7 @@ sequenceDiagram
 
 ### Testing
 
-Unit suites in one program with the repository's own harness (CBOR, failures, fatal paths in forked children, the guard, owners, payloads, resume, wipe, the secret scan, provider entries over a fake host, the runtime, the consumer, the lease); the 231 oracle vectors and `lcn-conform vectors`; differentials against `logos-sdk-common`'s Nim code (decoder, schema validator and coders, schema responses, declaration roots); and the conformance suites of §4. Sanitizers run in CI only.
+Unit suites in one program with the repository's own harness (CBOR, failures, fatal paths in forked children, the guard, owners, payloads, resume, wipe, the secret scan, provider entries over a fake host, the runtime, the consumer, the lease); the 231 oracle vectors and `lcn-conform vectors`; differentials against `logos-sdk-common`'s Nim code (decoder, schema validator and coders, schema responses, declaration roots); and the conformance suites of §4. Of the sanitizers the flake runs ASan with libc++ on Linux, and only CI the others.
 
 ---
 
