@@ -682,6 +682,12 @@ struct Loop final : Executor {
     }
 };
 
+// All that `e` was given until now has run. For a test that moves the clock: a try sets the next pause at its end.
+inline bool drained(Executor& e) {
+    const auto ran = std::make_shared<std::atomic<bool>>(false);
+    return e.post([ran] { *ran = true; }) && eventually([&] { return ran->load(); });
+}
+
 // An instance whose module code runs on its module thread.
 struct Confined {
     std::atomic<std::uint64_t> now{kT0};

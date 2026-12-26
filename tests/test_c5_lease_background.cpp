@@ -386,22 +386,20 @@ TEST(lease_carry_tries_again_off_a_guarded_thread) {
         CHECK(lease.renew_if_due().has_value());
         std::thread([&] { f.rc.complete(0); }).join();
         CHECK(eventually([&] { return g_subscribes.load() == asked + 1; }));
+        CHECK(drained(f.svc));
         CHECK_EQ(f.rc.handle_count(), 2u);
         if (!stays) g_subscribe_code = LOGOS_OK;
         int tries = 1;
         for (int i = 1; i <= 40; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
             f.now += 1000;
+            if (i <= 15) CHECK_EQ(code.load(), 0);
             CHECK(lease.renew_if_due().has_value());
+            CHECK(drained(f.svc));
             CHECK(g_subscribed_on.load() != std::this_thread::get_id());
-            if (i == 1 || (stays && (i == 3 || i == 7 || i == 15))) {
-                CHECK_EQ(code.load(), 0);
-                ++tries;
-                CHECK(eventually([&] { return g_subscribes.load() == asked + tries; }));
-            }
+            if (i == 1 || (stays && (i == 3 || i == 7 || i == 15))) ++tries;
+            CHECK_EQ(g_subscribes.load(), asked + tries);
         }
         g_subscribe_code = LOGOS_OK;
-        CHECK_EQ(g_subscribes.load(), asked + tries);
         CHECK_EQ(f.rc.handle(1).subscriptions(), stays ? 0u : 1u);
         f.rc.handle(1).deliver(numbered(1));
         CHECK(eventually([&] { return stays ? code.load() != 0 : heard.load() == 1; }));
@@ -1255,6 +1253,7 @@ TEST(lease_carry_tries_again_on_a_confined_thread) {
         tick();
         c.rc.complete(0);
         CHECK(eventually([&] { return g_subscribes.load() == asked + 1; }));
+        c.on_module_thread([] {});  // its task is over
         CHECK_EQ(c.rc.handle_count(), 2u);
         if (!stays) g_subscribe_code = LOGOS_OK;
         for (int i = 0; i < 20; ++i) {
