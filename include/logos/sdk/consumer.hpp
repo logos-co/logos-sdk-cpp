@@ -1988,9 +1988,10 @@ inline void SubShared::end_by_sdk() noexcept {
 inline void SubShared::end_undecodable() noexcept {
     {
         std::lock_guard<std::mutex> lock(q_mu);
+        // Handed over meanwhile, while the handler ran: the heir tells it, and drops what waits. So does a later one,
+        // when only the release of the handle has stopped this.
+        if (heir || stopped) overflowed = true;
         if (closed && !heir) return;  // given up already
-        // Handed over meanwhile, while the handler ran: the heir tells it, and drops what waits.
-        if (heir) overflowed = true;
         closed = true;
         for (auto& ev : events) wipe(ev);
         events.clear();

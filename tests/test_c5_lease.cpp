@@ -21,10 +21,29 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+
+// An event that never decodes. Its decoder waits for `go`.
+struct Undecodable {
+    static inline std::atomic<bool> inside{false};
+    static inline std::atomic<bool> go{true};
+};
+
+}  // namespace
+
+template <>
+inline logos::sdk::Expected<Undecodable, logos::sdk::CodecError> logos::sdk::decode<Undecodable>(
+    std::span<const std::uint8_t>, bool) {
+    Undecodable::inside = true;
+    (void)lease_mock::eventually([] { return Undecodable::go.load(); });
+    return logos::sdk::unexpected(logos::sdk::CodecError{});
+}
 
 namespace {
 
@@ -999,6 +1018,37 @@ TEST(lease_carry_goes_on_from_a_handle_that_was_released) {
             CHECK_EQ(ends.load(), made ? 0 : 1);
         }
     }
+}
+
+// [G339] The old handle is released while an event is decoded there, which then does not decode. The subscription goes on
+// from that handle, so it ends by this event as by any other.
+TEST(lease_carry_tells_an_event_that_does_not_decode_after_the_release) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    auto old = lease.route();
+    CHECK(old.has_value());
+    std::atomic<int> ends{0};
+    std::atomic<int> code{0};
+    auto sub = ClientRoute(lease).subscribe<Undecodable>("e", [](const Undecodable&) {}, [&](ErrorCode c) {
+        code = static_cast<int>(c);
+        ends.fetch_add(1);
+    });
+    CHECK(sub.has_value());
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    f.replace_handle(lease);
+    Undecodable::go = false;
+    Undecodable::inside = false;
+    f.rc.handle(0).deliver({0x01});
+    CHECK(eventually([] { return Undecodable::inside.load(); }));
+    std::thread releases([&] { old->release(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    Undecodable::go = true;
+    releases.join();
+    g_subscribe_code = LOGOS_OK;
+    f.replace_handle(lease);
+    CHECK(eventually([&] { return ends.load() == 1; }));
+    CHECK_EQ(code.load(), static_cast<int>(ErrorCode::Module));
+    CHECK_EQ(f.rc.handle(f.rc.handle_count() - 1).subscriptions(), 0u);
 }
 
 // Its own ends: a resubscription refused with a contract error, the SDK's (an event that does not decode), and the
