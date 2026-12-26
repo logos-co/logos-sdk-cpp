@@ -7,7 +7,7 @@
 // - R4: a new route, with a fresh request key, only when a refused renewal finds the handle gone.
 // - R5: a replaced handle stays until its end, or past `kLeaseRetiredKept`, and never while a call is open on it.
 // - R6: the hook moves a subscription to the new handle; inside it the lease hands out that handle, renewing nothing;
-//   a carried subscription hears its own ends only, and no event of it is lost to a slow handler.
+//   a carried subscription hears its own ends only, no event of it is lost to a slow handler, and none stays silent.
 // - R7: `retry_is_safe`, and one retry, on another handle, only after NOT_AUTHORISED or NOT_READY.
 // - R9: a typed client on a lease follows it. The lease closes with its route set, or with its last copy.
 // What runs in the background (R8, R12) is `test_c5_lease_background.cpp`'s, a remote binding's lease (R11)
@@ -573,7 +573,7 @@ TEST(lease_carries_a_subscription_made_through_it) {
     CHECK(l->route().has_value());
     CHECK_EQ(l->runtime_route_id(), std::string("route-2"));
     CHECK_EQ(f.rc.handle(2).subscriptions(), 1u);
-    // A refusal a later handle may not repeat: the old part stays, and the next replacement tries again.
+    // A refusal that a later handle may not repeat: the old part stays, and the next replacement tries at once.
     g_subscribe_code = LOGOS_ERR_NOT_READY;
     f.replace_handle(*l);
     g_subscribe_code = LOGOS_OK;
@@ -589,6 +589,388 @@ TEST(lease_carries_a_subscription_made_through_it) {
     f.replace_handle(*l);
     CHECK_EQ(f.rc.handle(5).subscriptions(), 0u);
     CHECK_EQ(ends.load(), 0);
+}
+
+// [ROUTE-LEASE R6; G1417] A handle ends, and the new one, which then lives, refuses its subscription for a while. No
+// replacement comes, so the uses of the lease try again: after 1 s, then twice as long each time.
+struct Refused {
+    Fixture f;
+    RouteLease lease = f.lease();
+    ClientRoute client{lease};
+    std::atomic<int> heard{0};
+    std::atomic<int> ends{0};
+    std::atomic<int> code{0};
+    Result<Subscription> sub = client.subscribe<Detail>("e", [this](const Detail&) { heard.fetch_add(1); },
+                                                        [this](ErrorCode c) {
+                                                            code = static_cast<int>(c);
+                                                            ends.fetch_add(1);
+                                                        });
+    int asked = g_subscribes.load();
+
+    explicit Refused(logos_error_code_t with) {
+        CHECK(sub.has_value());
+        g_subscribe_code = with;
+    }
+    ~Refused() { g_subscribe_code = LOGOS_OK; }
+    int tries() const { return g_subscribes.load() - asked; }
+    // The tries once `ms` more have passed, with a tick at least every second.
+    int after(std::uint64_t ms) {
+        for (std::uint64_t left = ms;;) {
+            const std::uint64_t step = std::min<std::uint64_t>(left, 1000);
+            f.now += step;
+            CHECK(lease.renew_if_due().has_value());
+            left -= step;
+            if (left == 0) return tries();
+        }
+    }
+};
+
+TEST(lease_carry_tries_again_on_a_handle_that_stays) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK_EQ(r.after(0), 1);
+    CHECK_EQ(r.f.rc.handle_count(), 2u);
+    CHECK_EQ(r.after(999), 1);
+    CHECK_EQ(r.after(1), 2);
+    CHECK_EQ(r.after(1999), 2);
+    CHECK_EQ(r.after(1), 3);
+    CHECK_EQ(r.f.rc.handle(0).released.load(), 1);  // and its part there is over
+    g_subscribe_code = LOGOS_OK;
+    r.f.now += 4000;
+    CHECK(r.lease.route().has_value());  // any use does it
+    CHECK_EQ(r.tries(), 4);
+    CHECK_EQ(r.f.rc.handle(1).subscriptions(), 1u);
+    r.f.rc.handle(1).deliver(encode_unchecked(Detail{}));
+    CHECK(eventually([&] { return r.heard.load() == 1; }));
+    for (int i = 0; i < 100; ++i) CHECK_EQ(r.after(1000), 4);
+    CHECK_EQ(r.f.rc.handle_count(), 2u);
+    CHECK_EQ(r.ends.load(), 0);
+    // The next time begins with the short pause again, and with the count.
+    g_subscribe_code = LOGOS_ERR_TRANSPORT;
+    r.f.rc.handle(1).end(LOGOS_ERR_TRANSPORT);
+    CHECK_EQ(r.after(0), 5);
+    CHECK_EQ(r.after(1000), 6);  // the fifth refusal, but only the second in a row
+    // A replacement does not wait for the pause, though the handle that the subscription was on is gone.
+    g_subscribe_code = LOGOS_OK;
+    r.f.replace_handle(r.lease);
+    CHECK_EQ(r.tries(), 7);
+    CHECK_EQ(r.f.rc.handle(3).subscriptions(), 1u);
+    r.f.rc.handle(3).deliver(encode_unchecked(Detail{}));
+    CHECK(eventually([&] { return r.heard.load() == 2; }));
+    CHECK_EQ(r.ends.load(), 0);
+}
+
+// A refusal that stays: the fifth in a row, 15 s after the first, ends the subscription, with its own code, once.
+TEST(lease_carry_tells_a_refusal_that_stays) {
+    const std::vector<logos_error_code_t> codes{LOGOS_ERR_NOT_AUTHORISED, LOGOS_ERR_NOT_READY, LOGOS_ERR_TRANSPORT};
+    for (std::size_t i = 0; i < codes.size(); ++i) {
+        const logos_error_code_t last = codes[(i + 1) % codes.size()];
+        Refused r(codes[i]);
+        r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+        int tries = r.after(0);
+        for (const std::uint64_t pause : {1000u, 2000u, 4000u}) CHECK_EQ(r.after(pause), ++tries);
+        CHECK_EQ(r.after(7999), 4);
+        CHECK_EQ(r.ends.load(), 0);
+        g_subscribe_code = last;
+        CHECK_EQ(r.after(1), 5);
+        CHECK(eventually([&] { return r.ends.load() == 1; }));
+        CHECK_EQ(r.code.load(), static_cast<int>(last));
+        for (int k = 0; k < 100; ++k) CHECK_EQ(r.after(1000), 5);
+        g_subscribe_code = LOGOS_OK;
+        r.f.replace_handle(r.lease);
+        CHECK_EQ(r.tries(), 5);
+        CHECK_EQ(r.ends.load(), 1);
+        // The consumer subscribes again.
+        CHECK(r.client.subscribe<Detail>("e", [](const Detail&) {}).has_value());
+    }
+}
+
+// A handle that a call keeps is not released, though its end was reported. Nothing comes from it any more all the same.
+TEST(lease_carry_ends_beside_a_handle_that_ended_and_is_kept) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    auto h = r.lease.route();
+    CHECK(h.has_value());
+    auto call = h->prepare_raw("m", kEmptyMap, std::nullopt, [](Result<std::vector<std::uint8_t>>) {});
+    CHECK(call.has_value());
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    int tries = 0;
+    for (const std::uint64_t pause : {0u, 1000u, 2000u, 4000u}) CHECK_EQ(r.after(pause), ++tries);
+    CHECK_EQ(r.ends.load(), 0);
+    CHECK_EQ(r.after(8000), 5);
+    CHECK_EQ(r.f.rc.handle(0).released.load(), 0);
+    CHECK(eventually([&] { return r.ends.load() == 1; }));
+    CHECK_EQ(r.code.load(), static_cast<int>(ErrorCode::NotReady));
+    call->release();
+}
+
+// How soon it is told depends on the uses: with one every 10 s the fifth refusal comes after 40 s.
+TEST(lease_carry_counts_five_refusals_however_long_they_take) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK_EQ(r.after(0), 1);
+    for (int i = 2; i <= 5; ++i) {
+        CHECK_EQ(r.ends.load(), 0);
+        r.f.now += 10'000;
+        CHECK(r.lease.renew_if_due().has_value());
+        CHECK_EQ(r.tries(), i);
+    }
+    CHECK(eventually([&] { return r.ends.load() == 1; }));
+}
+
+// Replacements that follow each other at once are tries too. They end nothing before the 15 s are over, though the old
+// handle is gone; then the next refusal does.
+TEST(lease_carry_counts_no_five_replacements_in_a_moment) {
+    for (const bool at_a_use : {true, false}) {
+        Refused r(LOGOS_ERR_NOT_READY);
+        r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+        CHECK_EQ(r.after(0), 1);
+        for (int i = 2; i <= 6; ++i) {
+            r.f.now += 100;
+            r.f.replace_handle(r.lease);
+            CHECK_EQ(r.tries(), i);
+        }
+        CHECK_EQ(r.f.rc.handle(0).released.load(), 1);
+        CHECK_EQ(r.ends.load(), 0);
+        if (at_a_use) {
+            CHECK_EQ(r.after(29'999), 6);  // each of the six doubled the pause
+            CHECK_EQ(r.ends.load(), 0);
+            CHECK_EQ(r.after(1), 7);
+        } else {
+            r.f.now += 14'499;
+            r.f.replace_handle(r.lease);
+            CHECK_EQ(r.tries(), 7);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK_EQ(r.ends.load(), 0);
+            r.f.now += 1;
+            r.f.replace_handle(r.lease);
+            CHECK_EQ(r.tries(), 8);
+        }
+        CHECK(eventually([&] { return r.ends.load() == 1; }));
+        CHECK_EQ(r.code.load(), static_cast<int>(ErrorCode::NotReady));
+    }
+}
+
+// One try is for all that wait, and the pause is the lease's: nine refusals in one try double it once.
+TEST(lease_carry_makes_one_try_for_all) {
+    Refused r(LOGOS_OK);
+    std::vector<Subscription> more;
+    for (int i = 0; i < 8; ++i) {
+        auto sub = r.client.subscribe<Detail>("e", [&](const Detail&) { r.heard.fetch_add(1); },
+                                              [&](ErrorCode) { r.ends.fetch_add(1); });
+        CHECK(sub.has_value());
+        if (sub) more.push_back(std::move(*sub));
+    }
+    r.asked = g_subscribes.load();
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK_EQ(r.after(0), 9);
+    CHECK_EQ(r.after(999), 9);
+    CHECK_EQ(r.after(1), 18);
+    CHECK_EQ(r.after(1999), 18);
+    CHECK_EQ(r.after(1), 27);
+    g_subscribe_code = LOGOS_OK;
+    CHECK_EQ(r.after(3999), 27);
+    CHECK_EQ(r.after(1), 36);
+    CHECK_EQ(r.f.rc.handle(1).subscriptions(), 9u);
+    r.f.rc.handle(1).deliver(encode_unchecked(Detail{}));
+    CHECK(eventually([&] { return r.heard.load() == 9; }));
+    CHECK_EQ(r.ends.load(), 0);
+}
+
+// A refused open makes no handle, so no try: nothing is counted while there is none.
+TEST(lease_carry_counts_nothing_without_a_handle) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK_EQ(r.after(0), 1);
+    r.f.rc.renew_code = LOGOS_ERR_NOT_READY;
+    r.f.rc.establish_code = LOGOS_ERR_NOT_READY;
+    r.f.rc.handle(1).end(LOGOS_ERR_NOT_READY);
+    for (int i = 0; i < 100; ++i) {
+        r.f.now += 1000;
+        CHECK(!r.lease.renew_if_due().has_value());
+    }
+    CHECK_EQ(r.tries(), 1);
+    CHECK_EQ(r.ends.load(), 0);
+    r.f.rc.renew_code = LOGOS_OK;
+    r.f.rc.establish_code = LOGOS_OK;
+    CHECK_EQ(r.after(0), 2);
+    CHECK_EQ(r.after(1999), 2);
+    g_subscribe_code = LOGOS_OK;
+    CHECK_EQ(r.after(1), 3);
+    CHECK_EQ(r.f.rc.handle(r.f.rc.handle_count() - 1).subscriptions(), 1u);
+    CHECK_EQ(r.ends.load(), 0);
+}
+
+// A lease that is closed in the pause tries nothing more, and tells nothing.
+TEST(lease_carry_ends_with_a_close_in_the_pause) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK_EQ(r.after(0), 1);
+    CHECK_EQ(r.after(1000), 2);
+    r.lease.close();
+    for (int i = 0; i < 100; ++i) {
+        r.f.now += 1000;
+        CHECK(!r.lease.renew_if_due().has_value());
+    }
+    CHECK_EQ(r.tries(), 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_EQ(r.ends.load(), 0);
+}
+
+// While the old handle lives, its part delivers: the lease tries every 30 s and tells nothing, until that one ends.
+TEST(lease_carry_waits_while_the_old_part_delivers) {
+    Refused r(LOGOS_ERR_NOT_READY);
+    r.f.replace_handle(r.lease);
+    CHECK_EQ(r.tries(), 1);
+    int tries = 1;
+    for (const std::uint64_t pause : {1000u, 2000u, 4000u, 8000u, 16'000u, 30'000u, 30'000u}) {
+        CHECK_EQ(r.after(pause - 1), tries);
+        CHECK_EQ(r.after(1), ++tries);
+    }
+    CHECK_EQ(r.f.rc.handle_count(), 2u);
+    CHECK_EQ(r.f.rc.handle(0).subscriptions(), 1u);
+    r.f.rc.handle(0).deliver(encode_unchecked(Detail{}));
+    CHECK(eventually([&] { return r.heard.load() == 1; }));
+    CHECK_EQ(r.ends.load(), 0);
+    r.f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
+    CHECK_EQ(r.after(29'999), tries);
+    CHECK_EQ(r.ends.load(), 0);
+    CHECK_EQ(r.after(1), tries + 1);
+    CHECK(eventually([&] { return r.ends.load() == 1; }));
+    CHECK_EQ(r.code.load(), static_cast<int>(ErrorCode::NotReady));
+}
+
+// The consumer may release the replaced handle in its hook. That is no end of the subscription, which is made again,
+// and a refusal that stays, or a contract error, is told then too.
+TEST(lease_carry_goes_on_from_a_handle_the_hook_released) {
+    struct Case {
+        logos_error_code_t then;  // what the tries after the first one are answered
+        int tries;                // until it is made, or over
+    };
+    for (const Case k : {Case{LOGOS_OK, 2}, Case{LOGOS_ERR_INVALID_PARAMS, 2}, Case{LOGOS_ERR_TRANSPORT, 5}}) {
+        Fixture f;
+        auto l = f.routes.lease(request(), f.options([](const LeaseReplacement& r) {
+            Route old = r.old_route;
+            old.release();
+        }));
+        CHECK(l.has_value());
+        std::atomic<int> heard{0};
+        std::atomic<int> ends{0};
+        std::atomic<int> code{0};
+        auto sub = ClientRoute(*l).subscribe<Detail>("e", [&](const Detail&) { heard.fetch_add(1); },
+                                                     [&](ErrorCode c) {
+                                                         code = static_cast<int>(c);
+                                                         ends.fetch_add(1);
+                                                     });
+        CHECK(sub.has_value());
+        const int asked = g_subscribes.load();
+        g_subscribe_code = LOGOS_ERR_NOT_READY;
+        f.replace_handle(*l);
+        CHECK_EQ(f.rc.handle(0).released.load(), 1);
+        g_subscribe_code = k.then;
+        for (int i = 0; i < 30; ++i) {
+            CHECK_EQ(ends.load(), 0);
+            f.now += 1000;
+            CHECK(l->renew_if_due().has_value());
+            if (g_subscribes.load() - asked == k.tries) break;
+        }
+        const bool made = k.then == LOGOS_OK;
+        CHECK_EQ(f.rc.handle(1).subscriptions(), made ? 1u : 0u);
+        f.rc.handle(1).deliver(encode_unchecked(Detail{}));
+        CHECK(eventually([&] { return made ? heard.load() == 1 : ends.load() == 1; }));
+        CHECK_EQ(code.load(), static_cast<int>(k.then));
+        for (int i = 0; i < 100; ++i) {
+            f.now += 1000;
+            CHECK(l->renew_if_due().has_value());
+        }
+        g_subscribe_code = LOGOS_OK;
+        CHECK_EQ(g_subscribes.load() - asked, k.tries);
+        CHECK_EQ(ends.load(), made ? 0 : 1);
+    }
+}
+
+// [ROUTE-LEASE R6, R7; G1417] A host may run its loop inside a handler, and the lease's task with it. A subscription on
+// that handler's own route is then refused by this SDK. That says nothing of the route, so it counts as no refusal.
+TEST(lease_carry_does_not_count_what_the_sdk_refuses) {
+    struct Loop final : Executor {
+        std::mutex mu;
+        std::vector<Closure> queued;
+        bool post(Closure c) noexcept override {
+            std::lock_guard<std::mutex> lock(mu);
+            queued.push_back(std::move(c));
+            return true;
+        }
+        bool runs_on_this_thread() const noexcept override { return false; }
+        void run() {
+            std::vector<Closure> now;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                now.swap(queued);
+            }
+            for (Closure& c : now) c();
+        }
+    };
+    Fixture f;
+    Loop loop;
+    RouteSet routes = RouteSet::from_raw(&f.rc.binding, f.set, &f.svc, &loop);
+    auto lease = routes.lease(request(), f.options());
+    CHECK(lease.has_value());
+    std::atomic<int> ends{0};
+    auto sub = ClientRoute(*lease).subscribe<Detail>("e", [](const Detail&) {}, [&](ErrorCode) { ends.fetch_add(1); });
+    CHECK(sub.has_value());
+    const int asked = g_subscribes.load();
+    g_subscribe_code = LOGOS_ERR_NOT_READY;
+    f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+    CHECK(lease->renew_if_due().has_value());
+    CHECK_EQ(g_subscribes.load() - asked, 1);
+    g_subscribe_code = LOGOS_OK;
+    std::atomic<int> handled{0};
+    auto h = lease->route();
+    CHECK(h.has_value());
+    auto own = h->subscribe_raw("e", [&](std::vector<std::uint8_t>) {
+        for (int i = 0; i < 100; ++i) {
+            f.now += 1000;
+            CHECK(lease->renew_if_due().has_value());
+            loop.run();
+        }
+        handled.fetch_add(1);
+    });
+    CHECK(own.has_value());
+    f.rc.handle(1).deliver({0xa0});
+    CHECK(eventually([&] { return handled.load() == 1; }));
+    CHECK_EQ(g_subscribes.load() - asked, 2);  // `own` alone: this SDK has asked the binding for no other
+    CHECK_EQ(ends.load(), 0);
+    f.now += 1000;  // the pause has not grown meanwhile
+    CHECK(lease->renew_if_due().has_value());
+    f.now += 1000;
+    CHECK(lease->renew_if_due().has_value());
+    CHECK_EQ(g_subscribes.load() - asked, 3);
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 2u);
+    CHECK_EQ(ends.load(), 0);
+    routes.close();
+    loop.run();
+}
+
+// An unsubscription that the binding refuses changes nothing, also when the handle was replaced while it was asked.
+TEST(lease_carry_takes_back_one_that_could_not_leave) {
+    Fixture f;
+    static Fixture* fixture = nullptr;
+    static RouteLease* leased = nullptr;
+    RouteLease lease = f.lease();
+    fixture = &f;
+    leased = &lease;
+    auto sub = ClientRoute(lease).subscribe<Detail>("e", [](const Detail&) {});
+    CHECK(sub.has_value());
+    g_on_unsubscribe = +[] { std::thread([] { fixture->replace_handle(*leased); }).join(); };
+    CHECK(sub.has_value() && !sub->unsubscribe().has_value());
+    CHECK_EQ(f.rc.handle_count(), 2u);
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 1u);
+    f.now += 1000;
+    CHECK(lease.renew_if_due().has_value());
+    CHECK_EQ(f.rc.handle(0).subscriptions(), 0u);
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 1u);
+    CHECK(sub.has_value() && sub->unsubscribe().has_value());
+    CHECK_EQ(f.rc.handle(1).subscriptions(), 0u);
 }
 
 // [ROUTE-LEASE R6] The old handle is released while the subscription is still on it, for the new one had refused it: by

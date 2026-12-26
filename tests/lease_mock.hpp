@@ -148,6 +148,9 @@ struct MockHandle {
 };
 
 inline std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `subscribe` answers
+inline std::atomic<int> g_subscribes{0};             // how often one was asked
+inline std::atomic<std::thread::id> g_subscribed_on{};  // the thread of the last one
+inline std::atomic<void (*)()> g_on_unsubscribe{nullptr};  // runs in the next `unsubscribe`, which is then refused
 
 #ifndef LOGOS_SDK_TEST_PAUSES
 #error "the unit suites are compiled with -DLOGOS_SDK_TEST_PAUSES (tests/unit-flags.sh)"
@@ -208,6 +211,8 @@ inline void route_release_response(logos_route_handle_t*, std::uint8_t* p, std::
 inline logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logos_event_handler_t h, void* ud,
                                logos_subscription_id_t* out) {
     MockHandle& m = handle_of(r);
+    g_subscribed_on = std::this_thread::get_id();
+    g_subscribes.fetch_add(1);
     if (g_subscribe_code.load() != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(g_subscribe_code.load()));
     std::lock_guard<std::mutex> lock(m.mu);
     *out = m.next_sub++;
@@ -216,6 +221,10 @@ inline logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logo
 }
 inline logos_result_t route_unsubscribe(logos_route_handle_t* r, logos_subscription_id_t id) {
     MockHandle& m = handle_of(r);
+    if (void (*const at)() = g_on_unsubscribe.exchange(nullptr)) {
+        at();
+        return answer_code(LOGOS_ERR_TRANSPORT);
+    }
     std::lock_guard<std::mutex> lock(m.mu);
     m.subs.erase(id);
     return answer_ok();

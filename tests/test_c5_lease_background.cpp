@@ -366,6 +366,49 @@ TEST(lease_non_blocking_thread_guard_qt_main_thread) {
     CHECK(!logos::sdk::is_non_blocking_thread());
 }
 
+// [ROUTE-LEASE R6, R8; G1417] A consumer whose only uses are on such a thread. This SDK does not refuse a subscription
+// there, but the binding may take its time: so a try runs where the carrying at a replacement runs, never in the use.
+TEST(lease_carry_tries_again_off_a_guarded_thread) {
+    for (const bool stays : {false, true}) {
+        Fixture f;
+        RouteLease lease = f.lease();
+        CHECK(lease.route().has_value());
+        const NonBlockingThreadGuard ui;
+        std::atomic<int> heard{0};
+        std::atomic<int> code{0};
+        auto sub = ClientRoute(lease).subscribe<Detail>("e", [&](const Detail&) { heard.fetch_add(1); },
+                                                        [&](ErrorCode e) { code = static_cast<int>(e); });
+        CHECK(sub.has_value());
+        CHECK(g_subscribed_on.load() == std::this_thread::get_id());
+        const int asked = g_subscribes.load();
+        g_subscribe_code = LOGOS_ERR_NOT_READY;
+        f.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+        CHECK(lease.renew_if_due().has_value());
+        std::thread([&] { f.rc.complete(0); }).join();
+        CHECK(eventually([&] { return g_subscribes.load() == asked + 1; }));
+        CHECK_EQ(f.rc.handle_count(), 2u);
+        if (!stays) g_subscribe_code = LOGOS_OK;
+        int tries = 1;
+        for (int i = 1; i <= 40; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            f.now += 1000;
+            CHECK(lease.renew_if_due().has_value());
+            CHECK(g_subscribed_on.load() != std::this_thread::get_id());
+            if (i == 1 || (stays && (i == 3 || i == 7 || i == 15))) {
+                CHECK_EQ(code.load(), 0);
+                ++tries;
+                CHECK(eventually([&] { return g_subscribes.load() == asked + tries; }));
+            }
+        }
+        g_subscribe_code = LOGOS_OK;
+        CHECK_EQ(g_subscribes.load(), asked + tries);
+        CHECK_EQ(f.rc.handle(1).subscriptions(), stays ? 0u : 1u);
+        f.rc.handle(1).deliver(numbered(1));
+        CHECK(eventually([&] { return stays ? code.load() != 0 : heard.load() == 1; }));
+        CHECK_EQ(code.load(), stays ? static_cast<int>(ErrorCode::NotReady) : 0);
+    }
+}
+
 TEST(lease_confined_renewal_session_bounds_and_unconfirmed) {
     Confined c;
     LeaseOptions o;
@@ -1065,6 +1108,55 @@ TEST(lease_carry_keeps_the_order_on_a_confined_thread) {
     CHECK(eventually([&] { return count.load() == 3; }));
     CHECK((heard == std::vector<std::uint64_t>{1, 2, 3}));
     c.on_module_thread([&] { sub.reset(); });
+}
+
+// [ROUTE-LEASE R6; G1417] In confined mode a refused resubscription is tried again on the module's thread, at a use
+// that comes after its pause, and a refusal that stays is told there.
+TEST(lease_carry_tries_again_on_a_confined_thread) {
+    for (const bool stays : {false, true}) {
+        Confined c;
+        LeaseOptions o;
+        o.clock = [&] { return c.now.load(); };
+        auto lease = c.routes->lease(request(), o);
+        CHECK(lease.has_value() && lease->route().has_value());
+        std::atomic<int> count{0};
+        std::atomic<int> code{0};
+        std::atomic<bool> elsewhere{false};
+        std::optional<Subscription> sub;
+        std::thread::id module_thread;
+        c.on_module_thread([&] {
+            module_thread = std::this_thread::get_id();
+            auto s = ClientRoute(*lease).subscribe<Detail>("e", [&](const Detail&) { count.fetch_add(1); },
+                                                           [&](ErrorCode e) {
+                                                               elsewhere = std::this_thread::get_id() != module_thread;
+                                                               code = static_cast<int>(e);
+                                                           });
+            CHECK(s.has_value());
+            if (s) sub.emplace(std::move(*s));
+        });
+        const int asked = g_subscribes.load();
+        const auto tick = [&] { c.on_module_thread([&] { CHECK(lease->renew_if_due().has_value()); }); };
+        g_subscribe_code = LOGOS_ERR_NOT_READY;
+        c.rc.handle(0).end(LOGOS_ERR_NOT_READY);
+        tick();
+        c.rc.complete(0);
+        CHECK(eventually([&] { return g_subscribes.load() == asked + 1; }));
+        CHECK_EQ(c.rc.handle_count(), 2u);
+        if (!stays) g_subscribe_code = LOGOS_OK;
+        for (int i = 0; i < 20; ++i) {
+            tick();
+            c.on_module_thread([] {});  // the task that the tick queued has run
+            c.now += 1000;
+        }
+        g_subscribe_code = LOGOS_OK;
+        CHECK_EQ(g_subscribes.load(), asked + (stays ? 5 : 2));
+        CHECK_EQ(c.rc.handle(1).subscriptions(), stays ? 0u : 1u);
+        c.rc.handle(1).deliver(numbered(1));
+        CHECK(eventually([&] { return stays ? code.load() != 0 : count.load() == 1; }));
+        CHECK_EQ(code.load(), stays ? static_cast<int>(ErrorCode::NotReady) : 0);
+        CHECK(!elsewhere.load());
+        c.on_module_thread([&] { sub.reset(); });
+    }
 }
 
 }  // namespace

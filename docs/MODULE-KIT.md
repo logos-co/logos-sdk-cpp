@@ -431,11 +431,14 @@ The C++ choices:
   gets. You hold one `Subscription` throughout; it holds the lease too.
   - Its `on_end` hears only its own end, once: the Runtime's (`NOT_AUTHORISED` when you may no longer receive the
     event), `MODULE_ERROR` from the SDK (the delivery bound, an event that does not decode), a resubscription refused
-    with a contract error, or the lease's end. A handle's end is carried past.
+    with a contract error or too often, or the lease's end. A handle's end is carried past.
   - At a new handle the delivery bound counts again, so a move alone ends nothing. But never more than two bounds of
     events wait (2,048), however many handles brought them: past that it ends as at the bound.
-  - A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again at the next
-    replacement; meanwhile the old part delivers until its handle ends. A closed lease ends them without `on_end`.
+  - A resubscription refused with `NOT_AUTHORISED`, `NOT_READY` or `TRANSPORT_ERROR` is tried again: at the next
+    replacement, and at a use of the lease after 1 s, then 2 s, up to 30 s. Meanwhile the old part delivers until its
+    handle ends. After that a refusal ends the subscription when it is at least the fifth in a row and comes 15 s or
+    more after the first; `on_end` hears its code [G1417]. So with a use each second you hear of it after about 15 s.
+  - A closed lease ends them without `on_end`.
   - An event may come twice at a replacement, and in shared mode on two threads at once.
 - A subscription made on a handle (`route->subscribe<Ev>(...)`) lives on it and ends with it. Move it in `on_replaced`:
   subscribe on `new_route`, then end the old subscription.

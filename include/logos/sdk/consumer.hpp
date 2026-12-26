@@ -1324,6 +1324,7 @@ struct SubShared : std::enable_shared_from_this<SubShared> {
         if (wake) schedule();
         return true;
     }
+    bool cut_off() noexcept;
 
     bool hand_over(const std::shared_ptr<SubShared>& next) noexcept;
     void pass_on() noexcept;
@@ -1816,6 +1817,19 @@ struct RcSubHub final : RcSubHubBase, std::enable_shared_from_this<RcSubHub> {
         if (sub) sub->signal_runtime_end(ec);
     }
 };
+
+// [ROUTE-LEASE R6; G1417] No event comes to it any more: its handle's end was reported [SPEC INTERFACE l.1435], or it
+// was released.
+inline bool SubShared::cut_off() noexcept {
+    {
+        std::lock_guard<std::mutex> lock(q_mu);
+        if (stopped) return true;
+    }
+    const auto r = route_weak.lock();
+    if (!r) return true;
+    std::lock_guard<std::mutex> lock(r->end_mu);
+    return r->ended_reason.has_value();
+}
 
 // The binding's answer. Nothing else is changed, and after an OK the next one gets that without asking.
 inline Result<void> SubShared::unsubscribe() noexcept {
@@ -2899,7 +2913,8 @@ public:
                                         EventCallback on_event, EndCallback on_end, bool held) const {
         if (!shared_) return unexpected(Failure(ErrorCode::NotReady, "route is empty"));
         if (detail::is_in_route_handler(shared_->route_id)) {
-            return unexpected(Failure(ErrorCode::NotReady, "cannot subscribe from inside route's own handler"));
+            return unexpected(
+                Failure::refused_here(OwnRefusal::Handler, "cannot subscribe from inside route's own handler"));
         }
         if (on_event.unallocated()) return unexpected(module_error("out of memory for the event callback"));
         if (delivery_bound == 0) delivery_bound = 1;
@@ -3194,6 +3209,13 @@ inline bool retry_is_safe(const Failure& failure) noexcept {
 // [ROUTE-LEASE R5; IMPL] Replaced handles that have not ended, kept for whoever still holds one; past so many, the
 // oldest without an open call is released.
 inline constexpr std::size_t kLeaseRetiredKept = 4;
+// [ROUTE-LEASE R6; G1417, IMPL] The pause before refused resubscriptions are tried again, doubled for each try that
+// left one refused, up to the second figure. A subscription that can deliver no more ends at so many refusals in a
+// row, and so long after the first of them.
+inline constexpr std::uint64_t kLeaseCarryPauseMs = 1000;
+inline constexpr std::uint64_t kLeaseCarryPauseMaxMs = 30'000;
+inline constexpr int kLeaseCarryRefusals = 5;
+inline constexpr std::uint64_t kLeaseCarryEndMs = 15'000;
 // [ROUTE-LEASE R11; IMPL] How long `connect_remote` waits for releases of remote bindings in the background.
 inline constexpr std::chrono::milliseconds kRemoteReleaseWait{5000};
 
@@ -4701,6 +4723,9 @@ struct CarriedSub {
     Subscription current;  // the part on the handle `on`
     std::uint64_t on = 0;  // that handle's SDK identifier
     bool over = false;     // it has ended, whoever ended it: carried no more, and its end is told by who set this
+    bool leaving = false;  // the consumer's `unsubscribe` runs, and may be refused
+    int refused = 0;       // the refusals in a row of a part on another handle
+    std::uint64_t refused_at = 0;  // the first of them (monotonic)
     EndCallback on_end;    // the consumer's, for the subscription's own end and the lease's
 };
 
@@ -4720,10 +4745,12 @@ inline Result<void> carried_unsubscribe(CarriedSub& c) noexcept {
         }
         part = std::move(c.current);
         c.over = true;
+        c.leaving = true;
     }
     auto res = part.unsubscribe();
+    std::lock_guard<std::mutex> lock(c.mu);
+    c.leaving = false;
     if (!res) {
-        std::lock_guard<std::mutex> lock(c.mu);
         if (!c.current) {  // nothing was carried meanwhile: as it was
             c.current = std::move(part);
             c.over = false;
@@ -4982,6 +5009,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     bool tasks_running = false;
     bool tasks_posted = false;
     std::vector<std::weak_ptr<CarriedSub>> carried;  // R6: the subscriptions made through the lease
+    std::optional<std::uint64_t> carry_at;           // one of them is not on `current`: when to try again (monotonic)
+    std::uint64_t carry_pause = kLeaseCarryPauseMs;  // the next pause
     std::vector<std::string> to_close;               // R11: routes that whoever comes first closes by their names
     std::size_t closing_calls = 0;                   // those that do, and `close_route` calls in the background
     std::size_t readings = 0;                        // threads in the module's clocks
@@ -5501,6 +5530,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 }
             }
             if (out.has_value()) {
+                (void)carry_if_due(t);
                 dispatch(/*here=*/true);
                 sweep();
                 return std::move(*out);
@@ -5540,7 +5570,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 }
             }
         }
-        dispatch(/*here=*/true);
+        dispatch(/*here=*/!carry_if_due(t));  // a try may wait, and this thread may not
         sweep();
         if (job) run_async(job);
         return out;
@@ -5830,11 +5860,13 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         return code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady || code == ErrorCode::Transport;
     }
 
-    // [ROUTE-LEASE R6; G1412] Moves `c` to the handle `to`: subscribes there, ends the part on the old handle at the
-    // binding, and lets the new part deliver first what the old one had left. It waits for no handler. A refusal that
-    // `carry_again` allows leaves the old part, which goes on as long as its handle, and the next replacement tries
-    // again; any other ends the subscription, with that code, once its events are delivered.
-    void carry_one(const std::shared_ptr<CarriedSub>& c, const Route& to) noexcept {
+    // [ROUTE-LEASE R6; G1412, G1417] Moves `c` to the handle `to`: subscribes there, ends the part on the old handle at
+    // the binding, and lets the new part deliver first what the old one had left. It waits for no handler. A refusal
+    // that `carry_again` allows leaves the old part, which goes on as long as its handle, and `carry_all` tries again:
+    // then this is true. Any other ends the subscription, with that code, once its events are delivered. So does one of
+    // those when the old part can deliver no more, and enough of them came in a row for long enough.
+    bool carry_one(const std::shared_ptr<CarriedSub>& c, const Route& to) noexcept {
+        bool refused = false;
         catch_all([&] {
             std::shared_ptr<SubShared> old;
             {
@@ -5846,7 +5878,16 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             auto next = c->make(to, part_end(c, to.route_id()), /*held=*/true);
             if (!next) {
                 const ErrorCode code = next.error().code;
-                if (carry_again(code)) return;
+                if (carry_again(code)) {
+                    // [ROUTE-LEASE R7] This SDK's own, for the thread that it was made on, says nothing of the route.
+                    if (next.error().own_refusal != OwnRefusal::None) return;
+                    const std::uint64_t t = now().mono;
+                    std::lock_guard<std::mutex> lock(c->mu);
+                    if (c->refused++ == 0) c->refused_at = t;
+                    refused = c->refused < kLeaseCarryRefusals || t < ms_after(c->refused_at, kLeaseCarryEndMs) ||
+                              !old->cut_off();
+                    if (refused) return;
+                }
                 (void)old->unsubscribe();
                 if (!old->signal_runtime_end(code)) finish_carried(c, code);
                 return;
@@ -5863,8 +5904,11 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             (void)c->current.take();            // over: its route's release has the rest
             c->current = std::move(*next);
             c->on = to.route_id();
+            c->refused = 0;
         });
+        return refused;
     }
+    // [ROUTE-LEASE R6; G1417] One try for all that are not on `to`. What is left then has the lease's pause.
     void carry_all(const Route& to) noexcept {
         std::vector<std::shared_ptr<CarriedSub>> list;
         catch_all([&] {
@@ -5873,7 +5917,33 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
                 if (auto c = w.lock()) list.push_back(std::move(c));
             }
         });
-        for (const auto& c : list) carry_one(c, to);
+        bool refused = false;
+        for (const auto& c : list) refused = carry_one(c, to) || refused;
+        const bool behind = std::any_of(list.begin(), list.end(), [&](const std::shared_ptr<CarriedSub>& c) {
+            std::lock_guard<std::mutex> lock(c->mu);
+            return c->leaving || (!c->over && c->on != to.route_id());
+        });
+        const std::uint64_t t = behind ? now().mono : 0;
+        std::lock_guard<std::mutex> lock(mu);
+        carry_at = behind ? std::optional<std::uint64_t>(ms_after(t, carry_pause)) : std::nullopt;
+        if (!behind) {
+            carry_pause = kLeaseCarryPauseMs;
+        } else if (refused) {
+            carry_pause = std::min(2 * carry_pause, kLeaseCarryPauseMaxMs);
+        }
+    }
+
+    // [ROUTE-LEASE R6; G1417] A use tries again what is not on the current handle, once its pause is over: a renewal
+    // that keeps the handle makes no replacement, so that alone would leave it silent. True: there is one to run.
+    bool carry_if_due(const LeaseTime& t) {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!carry_at.has_value() || t.mono < *carry_at || closed || !has_handle_locked(0)) return false;
+        Task task;
+        task.replaced.emplace(LeaseReplacement{current, current, false});
+        task.hook = false;
+        tasks.push_back(std::move(task));
+        carry_at.reset();
+        return true;
     }
 
     // [ROUTE-LEASE R6] A subscription the lease carries: its first part on the handle a use gets now. `keep` is the
@@ -6254,9 +6324,12 @@ public:
     // consumer holds one `Subscription` throughout; `unsubscribe` or its end stops it.
     // - `on_end` hears the subscription's own end, once: the Runtime's (`NOT_AUTHORISED` when the consumer may no longer
     //   receive the event), the SDK's (`MODULE_ERROR`, as `Route::subscribe`'s), a resubscription refused with a
-    //   contract error (that code), or the lease's end (R11). A handle's end is none, and is carried past. A
-    //   resubscription refused with NOT_AUTHORISED, NOT_READY or TRANSPORT_ERROR is tried again at the next replacement,
-    //   and the old part goes on until its handle ends. A closed lease ends it without `on_end`.
+    //   contract error (that code), or the lease's end (R11). A handle's end is none, and is carried past. A closed
+    //   lease ends it without `on_end`.
+    // - A resubscription refused with NOT_AUTHORISED, NOT_READY or TRANSPORT_ERROR is tried again [G1417]: at the next
+    //   replacement, and at a use of the lease after a pause of 1 s, doubled each time up to 30 s. The old part goes on
+    //   until its handle ends. After that a refusal ends the subscription when it is at least the fifth in a row and
+    //   comes 15 s or more after the first: `on_end` hears its code, with a use each second after about 15 s.
     // - An event may come twice at a replacement. Nothing is replayed, and a gap is possible when the old session ended
     //   before the new part was made (R6): read the state again where that matters. A consumer that only listens calls
     //   `renew_if_due`.
