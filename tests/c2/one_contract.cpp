@@ -53,7 +53,7 @@ static_assert(HasSnapshotRoot<MetricsProviderClient>);
 static_assert(HasReadinessEvent<LcnNSStorageFetchClient>);
 static_assert(HasReadinessRoot<LcnNSStorageFetchClient>);
 
-// An interface with events only (INTERFACE l.2839).
+// An interface with events only (INTERFACE l.2854).
 template <class C>
 concept HasLevelEvent = requires(const C& c, void (*f)(const ::gauge::Level_event&)) {
     c.subscribe_level_event(f);

@@ -6,8 +6,9 @@
 //       defines every symbol they list
 //   logos-cpp-gen client DESCRIPTION.lcnbd --out:DIR
 //       writes `<stem>_client.hpp`, the typed client of the description's primary contract, a module's or
-//       an interface's; `render --client` writes it too. Both refuse a description that has none: an
-//       interface has a client from its own description, never from a module's (DECISIONS G1416)
+//       an interface's; `render --client` writes it too. Both refuse a description that has none, and
+//       write no file: render it without `--client`. An interface has a client from its own description,
+//       never from a module's (DECISIONS G1416)
 //   logos-cpp-gen stubs DESCRIPTION.lcnbd --out:DIR
 //       for tests: writes `<stem>_stubs.cpp`, a failing definition of every hook `<stem>_module.cpp`
 //       forwards to

@@ -89,7 +89,8 @@ This guide explains how to author, build, test, and package Logos native modules
      auto metrics = routes.lease(::logos::client::MetricsSourceClient::route_request());
      ```
      `client` and `render --client` refuse a description without a contract for a client, and say what to
-     describe instead: a module with interfaces only, a supporting schema, the common schema.
+     describe instead: a module with interfaces only, a supporting schema, the common schema. They then write
+     no file at all, so render such a module without `--client`.
 3. A provider's `.lcnbd` is data, also when you render a client from it. Every command reads the description
    first and refuses one that holds a name `lcn-common describe` could not have written, naming the field
    (G1072): each name the C++ is written from is an identifier, a qualified schema name or a C type, so no

@@ -172,6 +172,8 @@ public:
             r.module = module_source(r.header_name);
         }
         if (opts_.client) {
+            // [IMPL] Nothing is written then, also none of the files above: so say how to get those.
+            if (!has_routable_primary(d_)) throw RenderError("leave --client out here: " + no_contract(d_));
             r.client_name = d_.c.stem + "_client.hpp";
             r.client = client_header(r.header_name);
         }

@@ -468,7 +468,8 @@ let
         set -- "$1" "$2" $command
         status=0
         logos-cpp-gen $3 ${descriptions}/$1.lcnbd --out:only ''${4:-} 2> only.err || status=$?
-        if [ $status != 1 ] || ! grep -qF "$2" only.err || [ -n "$(ls only)" ]; then
+        if [ $status != 1 ] || ! grep -qF "$2" only.err || [ -n "$(ls only)" ] ||
+          { [ "$command" != client ] && ! grep -qF "leave --client out here" only.err; }; then
           echo "$1: logos-cpp-gen $command does not refuse it with: $2" >&2; cat only.err >&2; fail=1
         fi
       done
