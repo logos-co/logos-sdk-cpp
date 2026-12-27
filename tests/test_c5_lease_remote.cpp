@@ -615,7 +615,8 @@ TEST(lease_remote_makes_no_try_once_the_release_has_begun) {
     std::thread releases([&] { r.remote->release(); });
     CHECK(eventually([&] { return !r.lease->renew_if_due().has_value(); }));
     r.now += 1000;
-    CHECK(!r.lease->renew_if_due().has_value());
+    const auto refused = r.lease->renew_if_due();
+    CHECK(!refused.has_value() && refused.error().code == ErrorCode::NotReady);
     CHECK_EQ(g_subscribes.load(), asked);
     CHECK(r.told().empty());  // the lease is not over yet
     go = true;
