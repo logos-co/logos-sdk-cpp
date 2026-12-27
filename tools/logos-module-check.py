@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Logos module binary checker (stepSDK-plan §3.7, §4.4; Fable P2, P4, P5, S11-S14).
 
-Verifies a built module shared library (`.so` on Linux, `.dylib` on macOS) against its
-canonical export list and declared placement:
+Verifies a built module shared library (`.so` on Linux, `.dylib` on macOS, a `.dll` for Windows on any
+system) against its canonical export list and declared placement:
   1. Dependencies (NEEDED): no libstdc++.so.6, libc++.so*, or (for C++) libgcc_s.so.1
      unless --shared-runtime is passed with --placement process (Fable P2).
   2. Exports: exact match with the export list (.map / .exp / .exports); zero STB_GNU_UNIQUE.
@@ -11,6 +11,14 @@ canonical export list and declared placement:
      or is WEAK and on the fixed unversioned allowlist.
   5. ELF flags (S14 / G419): no STATIC_TLS, no TEXTREL, RUNPATH /nix/store/* only,
      non-executable GNU_STACK.
+
+A `.dll` is read by this program itself, with no other tool:
+  1. It is a DLL for x86_64, and its header is whole.
+  2. Imports, delayed ones too: only Windows' own libraries, by the one list below. So no C++ runtime, no
+     thread library, no msvcrt.dll beside the UCRT, and no other DLL that the package would have to bring: the
+     host loads a copy of the library from a private folder, and Windows does not look for its imports there.
+  3. Exports: exact match with the export list, each by its name and none passed on to another library.
+  4. ASLR with the full address range and DEP are on, and no section is both writable and executable.
 """
 
 from __future__ import annotations
@@ -18,6 +26,7 @@ from __future__ import annotations
 import argparse
 import platform
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +73,21 @@ ALLOWED_UNVERSIONED_WEAK_CPP_STATIC = ALLOWED_UNVERSIONED_WEAK_BASE | {
     "pthread_setspecific",
     "pthread_getspecific",
 }
+
+# The libraries of Windows itself that a module may import. This is the one reviewed list: whoever checks a module's
+# DLL runs this program. A new name goes in after a look at what the module calls there, and only when every
+# supported Windows has the library in its system folder.
+WINDOWS_DLLS = {
+    "advapi32.dll",  # access lists, tokens, the registry
+    "bcrypt.dll",  # random bytes, hashes
+    "crypt32.dll",  # the certificate store
+    "kernel32.dll",
+    "ntdll.dll",
+    "user32.dll",  # a statically linked OpenSSL asks for the window station
+    "ws2_32.dll",  # sockets
+}
+# The UCRT's names. Its other name, ucrtbase.dll, is not for programs to import.
+WINDOWS_DLL_PREFIX = "api-ms-win-crt-"
 
 ALLOWED_UNVERSIONED_WEAK_RUST = ALLOWED_UNVERSIONED_WEAK_BASE | {
     "__deregister_frame_info",
@@ -243,9 +267,143 @@ def check_macos(args: argparse.Namespace, expected: set[str]) -> list[str]:
     return errors
 
 
+class PeError(Exception):
+    pass
+
+
+class PeFile:
+    """What the checks need of a PE file, read by hand: they run on Linux, macOS and Windows alike."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        pe = self.u32(0x3C)
+        if self.at(pe, 4) != b"PE\0\0":
+            raise PeError("no PE header")
+        self.machine, sections = struct.unpack("<HH", self.at(pe + 4, 4))
+        optional_size, self.characteristics = struct.unpack("<HH", self.at(pe + 20, 4))
+        opt = pe + 24
+        if self.u16(opt) != 0x20B:
+            raise PeError("not a 64-bit image (PE32+)")
+        self.dll_characteristics = self.u16(opt + 70)
+        count = self.u32(opt + 108)
+        if optional_size < 112 + 8 * count:
+            raise PeError("the header's directories do not fit into it")
+        self.directories = [struct.unpack("<II", self.at(opt + 112 + 8 * i, 8)) for i in range(count)]
+        self.sections = []
+        for i in range(sections):
+            raw = self.at(opt + optional_size + 40 * i, 40)
+            vsize, va, size, offset = struct.unpack("<IIII", raw[8:24])
+            self.sections.append((raw[:8].rstrip(b"\0").decode("latin-1"), va, vsize, offset, size, struct.unpack("<I", raw[36:40])[0]))
+
+    def at(self, offset: int, size: int) -> bytes:
+        if offset + size > len(self.data):
+            raise PeError("the file ends too early")
+        return self.data[offset : offset + size]
+
+    def u16(self, offset: int) -> int:
+        return struct.unpack("<H", self.at(offset, 2))[0]
+
+    def u32(self, offset: int) -> int:
+        return struct.unpack("<I", self.at(offset, 4))[0]
+
+    def offset(self, rva: int) -> int:
+        for _, va, _, offset, size, _ in self.sections:
+            if va <= rva < va + size:
+                return offset + rva - va
+        raise PeError(f"address {rva:#x} is in no section of the file")
+
+    def text(self, rva: int) -> str:
+        start = self.offset(rva)
+        end = self.data.find(b"\0", start)
+        if end < 0:
+            raise PeError("a name does not end")
+        return self.data[start:end].decode("latin-1")
+
+    def directory(self, index: int) -> tuple[int, int]:
+        return self.directories[index] if index < len(self.directories) else (0, 0)
+
+    def imports(self) -> list[str]:
+        """The libraries it needs, by name: the import table's (directory 1) and the delayed ones (13)."""
+        names = []
+        for index, entry_size, name_at in ((1, 20, 12), (13, 32, 4)):
+            rva, _ = self.directory(index)
+            if rva == 0:
+                continue
+            entry = self.offset(rva)
+            while any(self.at(entry, entry_size)):
+                names.append(self.text(self.u32(entry + name_at)))
+                entry += entry_size
+        return names
+
+    def exports(self) -> tuple[set[str], list[str]]:
+        """The exported names, and what is wrong with the table besides them."""
+        rva, size = self.directory(0)
+        if rva == 0:
+            return set(), []
+        table = self.offset(rva)
+        functions, names, functions_rva, names_rva, ordinals_rva = struct.unpack("<IIIII", self.at(table + 20, 20))
+        faults: list[str] = []
+        found: set[str] = set()
+        named: set[int] = set()
+        for i in range(names):
+            name = self.text(self.u32(self.offset(names_rva + 4 * i)))
+            ordinal = self.u16(self.offset(ordinals_rva + 2 * i))
+            found.add(name)
+            named.add(ordinal)
+            target = self.u32(self.offset(functions_rva + 4 * ordinal))
+            if rva <= target < rva + size:
+                faults.append(f"export passed on to another library: {name} = {self.text(target)}")
+        for i in range(functions):
+            if i not in named and self.u32(self.offset(functions_rva + 4 * i)) != 0:
+                faults.append(f"export without a name: number {i} of the table")
+        return found, faults
+
+
+def check_windows(args: argparse.Namespace, expected: set[str]) -> list[str]:
+    try:
+        pe = PeFile(args.library.read_bytes())
+        imports = pe.imports()
+        exported, errors = pe.exports()
+    except PeError as e:
+        return [f"not a library that Windows can load: {e}"]
+
+    if pe.machine != 0x8664:
+        errors.append(f"wrong machine: {pe.machine:#06x}, not x86_64 (0x8664)")
+    if not pe.characteristics & 0x2000:
+        errors.append("not a DLL")
+
+    if not imports:
+        errors.append("imports nothing, not even the C runtime")
+    for dep in imports:
+        low = dep.lower()
+        if low == "msvcrt.dll":
+            errors.append("dependency violation: imports msvcrt.dll, a second C runtime beside the UCRT")
+        elif low not in WINDOWS_DLLS and not low.startswith(WINDOWS_DLL_PREFIX):
+            errors.append(f"dependency violation: imports {dep}, which is not one of Windows' own libraries on the list")
+
+    missing = sorted(expected - exported)
+    extra = sorted(exported - expected)
+    if missing:
+        errors.append(f"missing expected exported symbols: {', '.join(missing)}")
+    if extra:
+        errors.append(f"unexpected exported symbols: {', '.join(extra)}")
+
+    # An image without relocations keeps its address, whatever the flag says.
+    if not pe.dll_characteristics & 0x40 or pe.characteristics & 0x1 or pe.directory(5)[1] == 0:
+        errors.append("ASLR violation: the library cannot be moved in memory (DYNAMIC_BASE and relocations)")
+    if not pe.dll_characteristics & 0x20:
+        errors.append("ASLR violation: the full address range is not used (HIGH_ENTROPY_VA)")
+    if not pe.dll_characteristics & 0x100:
+        errors.append("DEP violation: data may be executed (NX_COMPAT is missing)")
+    for name, _, _, _, _, flags in pe.sections:
+        if flags & 0x20000000 and flags & 0x80000000:
+            errors.append(f"section {name} is both writable and executable")
+    return errors
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Logos module binary ABI & packaging checker (§4.4)")
-    ap.add_argument("library", type=Path, help="Path to built module .so/.dylib")
+    ap.add_argument("library", type=Path, help="Path to built module .so/.dylib/.dll")
     ap.add_argument("--exports", type=Path, required=True, help="Canonical .map, .exp, or .exports file")
     ap.add_argument("--async-api-symbol", default=None, help="Optional _MODULE_async_api symbol name")
     ap.add_argument("--lang", choices=["cpp", "rust", "nim"], default="cpp")
@@ -263,7 +421,14 @@ def main() -> int:
 
     expected = load_expected_exports(args.exports, args.async_api_symbol)
     sys_name = platform.system().lower()
-    if sys_name == "linux":
+    with args.library.open("rb") as f:
+        for_windows = f.read(2) == b"MZ"
+    if for_windows:
+        if args.shared_runtime:
+            errors = ["--shared-runtime is not for Windows: a module's DLL has to hold its C++ runtime"]
+        else:
+            errors = check_windows(args, expected)
+    elif sys_name == "linux":
         errors = check_linux(args, expected)
     elif sys_name == "darwin":
         errors = check_macos(args, expected)
