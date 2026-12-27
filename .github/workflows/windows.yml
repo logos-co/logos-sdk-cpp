@@ -2,7 +2,8 @@ name: Windows build
 
 # A workflow of its own: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners, and no cache
 # has it. Every file counts but the documents: the compiler comes from flake.lock, the tests from nix/ and tests/.
-# It builds the tests for Windows and reads every DLL. Running them takes a Windows machine (docs/MODULE-KIT.md §3).
+# The first job builds the tests for Windows and reads every DLL. The second one runs them on Windows, where there is no compiler
+# and no Nix: all that they need is in the directory (docs/MODULE-KIT.md §3).
 on:
   push:
     branches: [main, master]
@@ -29,4 +30,29 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - name: Build the tests and the test modules for Windows
-        run: nix build --no-update-lock-file --print-build-logs .#windows-test-suite
+        run: |
+          nix build --no-update-lock-file --print-build-logs .#windows-test-suite
+          mkdir suite && cp -rL result/. suite/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-suite
+          path: suite
+          if-no-files-found: error
+
+  windows-run:
+    needs: windows-build
+    timeout-minutes: 45
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-suite
+          path: suite
+      - name: Run the tests
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File suite\run-suite.ps1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-run
+          path: suite/out
