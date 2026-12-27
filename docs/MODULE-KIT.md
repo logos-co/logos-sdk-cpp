@@ -146,7 +146,7 @@ folder of the *program*, not beside the DLL, so a library that you put next to y
 - ASLR with the full address range and DEP are on. `logos-module-check` refuses a DLL without them, and one whose
   image base you set below 4 GB: Windows then keeps it in the low addresses.
 - The SDK does not include `<windows.h>`, whose macros (`min`, `near`, `ERROR`, …) could meet the names of your
-  contract. If you include it, define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` before.
+  contract. If you include it, define `NOMINMAX` before.
 - **The process's code page can be UTF-8,** by the manifest of the program that loads your module, whatever the
   system's is. So use the wide calls of Windows (`CreateFileW`), and convert the UTF-8 paths that you are given.
 - `lcn-conform` does not run on Windows. The same source passes it on Linux and macOS.
