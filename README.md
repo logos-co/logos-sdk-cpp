@@ -54,10 +54,11 @@ Its own reader is its render of the format's description (`gen/`).
 `docs/MODULE-KIT.md` is the guide for module authors. `template/` is a module to start from, built with
 CMake (`cmake/LogosSdkConfig.cmake`) or with the flake's `lib.mkLogosCppModule`.
 `tools/logos-module-check.py` (`logos-module-check`) checks a built module library: its exports, its C++
-runtime, its symbol versions and its run path.
+runtime, its symbol versions and its run path; and a DLL for Windows: its exports, that it needs only Windows'
+own libraries, ASLR and DEP.
 
-`_MODULE_init` sets a terminate handler whose text is fixed (`guard.hpp`) and, on Linux and macOS, pins the
-library for it. It goes on when that fails: the handler that was there before then still writes an
+`_MODULE_init` sets a terminate handler whose text is fixed (`guard.hpp`) and, on Linux, macOS and Windows, pins
+the library for it. It goes on when that fails: the handler that was there before then still writes an
 exception's `what()`. On Android and iOS the library is linked into the app, which never closes it: the pin
 is not attempted there, and the handler is always set (G106, G900).
 
@@ -93,6 +94,12 @@ on and off, each as `greeter_module.framework`, and runs `mobile-audit` on each 
 is not written. `nix run .#build-ios-template [DIR]` builds the same as plain dylibs (M1.7's shape). Both use
 the Xcode that `xcode-select` names (`DEVELOPER_DIR` is not read). Nothing here runs a library on a phone.
 `mkLogosCppModule`'s phone targets are in `docs/MODULE-KIT.md` §8.
+
+`nix build .#windows-test-suite` (`nix/windows.nix`, x86_64 Linux) builds the tests for x86_64 Windows: the unit
+suites with exceptions on and off, the runs against the Nim kit, the layout, the probe library with its host, and the
+conformance modules and the template as DLLs, each checked by `logos-module-check`. `run-suite.ps1` in the result runs
+them on a Windows machine. It is a package and not a check, since its first build builds the MinGW compiler;
+`.github/workflows/windows.yml` builds it. Nothing in CI runs it. `lcn-conform` does not run on Windows.
 
 ```sh
 nix build .#report          # every leg of this system

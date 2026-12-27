@@ -131,6 +131,25 @@ compilers or toolchains inside one `logosd` process, every direct C++ module lin
     specific stream that needs it instead.
 - On macOS, link against the system `/usr/lib/libc++.1.dylib` with `-Wl,-exported_symbols_list,<stem>.exp`.
 
+### Windows
+A module for x86_64 Windows is a DLL built with MinGW-w64 and the UCRT, on Linux (§8). Core copies a module's
+library to a private folder and loads it from there. Windows looks for the libraries that a DLL needs in the
+folder of the *program*, not beside the DLL, so a library that you put next to your module is not found. So:
+
+- **Everything lies inside the DLL:** it is linked with `-static`, the C++ runtime, the unwinder and the compiler's
+  thread library included. What your module wraps is linked in statically too. The DLL may need only libraries of
+  Windows itself, from the one list in `logos-module-check` (`WINDOWS_DLLS`). A name is added there after a look at
+  what the module calls in it.
+- `SHARED_RUNTIME` is refused.
+- **The export list is the `.map` file.** `logos_configure_module_target` writes the `.def` file that the linker
+  wants from it.
+- ASLR with the full address range and DEP are on. `logos-module-check` refuses a DLL without them.
+- The SDK does not include `<windows.h>`, whose macros (`min`, `near`, `ERROR`, …) could meet the names of your
+  contract. If you include it, define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` before.
+- **The process's code page can be UTF-8,** by the manifest of the program that loads your module, whatever the
+  system's is. So use the wide calls of Windows (`CreateFileW`), and convert the UTF-8 paths that you are given.
+- `lcn-conform` does not run on Windows. The same source passes it on Linux and macOS.
+
 ### Phones: Android and iOS (mobile plan M1.7)
 On a phone a module runs in the app's own process, linked into the app and registered `direct_static`
 (DECISIONS G106). There is no Module Host, so `PLACEMENT process`, and with it `SHARED_RUNTIME`, is refused
@@ -286,8 +305,8 @@ Create named worker pools with `services.add_lane(LaneConfig{...})`:
   process. In code the SDK runs, its handler writes fixed text in place of the exception's `what()` (IF
   l.375). It leaves every other thread to the handler that was there before, so on a thread you start
   yourself, catch everything: what escapes there is written to standard error, `what()` included.
-  On Linux and macOS the handler pins the library, so `dlclose` does not unmap it; on Android and iOS
-  the app links the library in and never closes it, so the SDK opens nothing there (G106, G900).
+  On Linux, macOS and Windows the handler pins the library, so `dlclose` or `FreeLibrary` does not unmap it; on
+  Android and iOS the app links the library in and never closes it, so the SDK opens nothing there (G106, G900).
 - **With `-fno-exceptions`:** The entire SDK and generated bindings compile cleanly under
   `-fno-exceptions`. Because C++ cannot unwind without exceptions, any fatal runtime violation
   aborts the process; modules compiled with `-fno-exceptions` that rely on external throwing code
@@ -555,6 +574,19 @@ make a new lease, subscribe, and read your state again.
     names; `DEVELOPER_DIR` is not read, since a Nix shell points it at Nix's macOS SDK.
 - **Nix:** Use `logos-sdk-cpp.lib.mkLogosCppModule` to build a CMake module against `logos-sdk-cpp`,
   verify its binary with `logos-module-check`, and expose `passthru.conformCheck`.
+  - **For Windows, give it `windowsPkgs`:** a package set for x86_64 Windows with the UCRT, `pkgsCross.ucrt64` or your
+    own, on an x86_64 Linux host. Everything in one package should come from one such set, so that it has one compiler.
+    It gives `$out/lib/lib<libName>.dll`, checked by `logos-module-check` on Linux. `passthru.conformCheck` is empty.
+    ```nix
+    logos-sdk-cpp.lib.mkLogosCppModule {
+      system = "x86_64-linux";
+      windowsPkgs = nixpkgs.legacyPackages.x86_64-linux.pkgsCross.ucrt64;
+      # the rest as for Linux; exportsFile is the .map file
+    }
+    ```
+    The SDK's own tests are built for Windows by `nix build .#windows-test-suite`, or with your compiler by
+    `lib.x86_64-linux.mkWindowsTestSuite { windowsPkgs = …; }`. Copy the result to a Windows machine and run
+    `run-suite.ps1` in it.
   - **For a phone, give it a `target`** (mobile plan M2.4), one of the Rust SDK's names:
     `x86_64-linux-android` and `aarch64-linux-android` (a derivation, on x86_64 Linux, with
     logos-sdk-common's `android-ndk`, API 33), or `aarch64-apple-ios` and `aarch64-apple-ios-sim` (an app,
@@ -581,3 +613,4 @@ make a new lease, subscribe, and read your state again.
 - **Binary checker:** Run `logos-module-check <lib> --exports <map|exp> --lang cpp --placement direct`
   to verify zero shared C++ runtime dependencies, exact exports, zero `STB_GNU_UNIQUE`, glibc floor,
   versioned undefineds, no `STATIC_TLS`/`TEXTREL`, `/nix/store` `RUNPATH`, and non-exec `GNU_STACK`.
+  For a `.dll`, on any system: exact exports, only Windows' own libraries, ASLR and DEP (§3).

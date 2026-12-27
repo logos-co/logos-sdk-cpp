@@ -36,6 +36,9 @@ Minimal CMake-based Logos native module built against `logos-sdk-cpp` (`find_pac
      --desc:generated/greeter_module.lcnbd
    ```
 
+For Windows, build it with Nix on x86_64 Linux: `mkLogosCppModule { windowsPkgs = …; }`
+([docs/MODULE-KIT.md](../docs/MODULE-KIT.md) §8). `logos-module-check` reads the DLL there.
+
 `-DLOGOS_NO_EXCEPTIONS=ON` builds the module with `-fno-exceptions`. For Android and iOS, configure as
 [docs/MODULE-KIT.md](../docs/MODULE-KIT.md) §8 shows and check the library with `mobile-audit` (from
 `logos-sdk-common`) in place of `logos-module-check` and `lcn-conform`, which run on a desktop.

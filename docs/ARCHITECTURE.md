@@ -43,7 +43,7 @@ Beside the headers it ships `logos-cpp-gen`, which renders a binding description
 - **Not a code deriver.** `logos-cpp-gen` reads binding descriptions that `logos-sdk-common`'s `lcn-common describe` writes; it does not parse CDDL. It formats what the description holds and derives nothing, except the schema response a client's routes carry, which it encodes as `logos-sdk-common`'s `schemaResponse` does (a check compares the two).
 - **Not linked to the core.** The SDK includes the C header and never redeclares a C type; Runtime Control is reached through the `logos_runtime_control_binding_t` vtable passed to `_MODULE_init`. Module libraries link with `-z defs`, so they can have no undefined reference to a core library.
 - **No dependencies of its own.** Nothing is vendored or fetched: the SDK uses the C++20 standard library, threads and `logos_types.h`. Its CBOR codec, UTF-8 check and schema validator are its own, ported rule for rule from the Nim code. It has no hash implementation: roots are copied from the description.
-- **Not tested on Windows,** and nothing here runs a library on a phone (phone builds are built and audited only).
+- **Not run on Windows or on a phone by CI.** The Windows build of the tests is run by hand (`run-suite.ps1`); phone builds are built and audited only.
 - **Builds only through Nix.** There is no root `CMakeLists.txt`; the installable package is assembled by Nix. Module projects use the CMake package from that prefix.
 
 ### Position Relative to `logos-sdk-common` and the Core
@@ -146,20 +146,21 @@ The flake's source set is `cmake`, `include`, `template`, `tests` and `tools`, a
 
 `find_package(LogosSdk [<version>] REQUIRED)` against an installed prefix (`CMAKE_PREFIX_PATH` or `LogosSdk_DIR`) provides:
 
-- `LogosSdk::sdk`: an interface target with the include directory, `cxx_std_20` and `Threads::Threads`.
+- `LogosSdk::sdk`: an interface target with the include directory, `cxx_std_20` and `Threads::Threads`, and on Windows `bcrypt`.
 - `LOGOS_SDK_INCLUDE_DIR`, `LOGOS_CPP_GEN`, `LOGOS_MODULE_CHECK`.
 - `logos_configure_module_target(TARGET t [EXPORTS_MAP f.map] [EXPORTS_EXP f.exp] [PLACEMENT direct|process] [SHARED_RUNTIME] [NO_EXCEPTIONS])`, which:
-  - validates the placement; `SHARED_RUNTIME` requires `PLACEMENT process`, and `process` is refused on Android and iOS;
+  - validates the placement; `SHARED_RUNTIME` requires `PLACEMENT process` and is refused on Windows, and `process` is refused on Android and iOS;
   - links `LogosSdk::sdk`, sets PIC and hidden visibility (inline functions too), `-fno-exceptions` for `NO_EXCEPTIONS`, and `-fno-gnu-unique` with GCC off Apple;
   - on Apple, passes the exported-symbols list (and `MACOSX_RPATH` on iOS);
   - on Android, links with `-z defs`, a static libc++, `--exclude-libs,ALL`, 16 KiB maximum page size and the version script;
+  - on Windows, links with `-static`, ASLR, DEP and no time stamp, and with a `.def` file written from the version script;
   - on other Unix, links with `-z defs` and the version script, and, unless `SHARED_RUNTIME`, with static libstdc++ and libgcc and `--exclude-libs,ALL`.
 
 The package prefix (`packages.logos-sdk-cpp`) holds `include/logos/…`, `include/logos_types.h`, the C headers the shipped renders include (`include/logos_runtime_control_types.h` and `include/lcn_NS_storage_fetch_types.h`, from `lcn-common describe` through `c2.described`), `bin/logos-cpp-gen`, `bin/logos-module-check`, `lib/cmake/LogosSdk/LogosSdkConfig.cmake` and `LogosSdkConfigVersion.cmake`. The version file is CMake's `write_basic_package_version_file` output for `VERSION`, with `SameMinorVersion` (below 1.0 a minor release may break, so `find_package(LogosSdk 0.1)` accepts 0.1.x at or above the request and refuses 0.2) and `ARCH_INDEPENDENT` (the target is headers only, and the phone builds use the prefix from another architecture's toolchain).
 
 ### `lib.mkLogosCppModule`
 
-A Nix function for module projects: given `pname`, `src`, `moduleName`, `libName`, the generated `exportsFile` and `descFile`, `placement` (default `direct`), `sharedRuntime`, a `stdenv` (default gcc 15 on Linux, clang 21 on macOS) and optionally a phone `target`, it builds the library with CMake against the SDK prefix, runs `logos-module-check` in its check phase, installs `lib/lib<libName>.<ext>`, and exposes `passthru.conformCheck` (`lcn-conform check`). Generating the description and the render is the module project's step, done before.
+A Nix function for module projects: given `pname`, `src`, `moduleName`, `libName`, the generated `exportsFile` and `descFile`, `placement` (default `direct`), `sharedRuntime`, a `stdenv` (default gcc 15 on Linux, clang 21 on macOS) and optionally a phone `target` or a Windows package set `windowsPkgs`, it builds the library with CMake against the SDK prefix, runs `logos-module-check` in its check phase, installs `lib/lib<libName>.<ext>`, and exposes `passthru.conformCheck` (`lcn-conform check`). Generating the description and the render is the module project's step, done before.
 
 ### Flake Outputs
 
@@ -167,8 +168,8 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 | Output | Contents |
 |---|---|
-| `lib` | `mkLogosCppModule`, `mobileTargets`. |
-| `packages` | `logos-sdk-cpp` (the prefix), `logos-module-check`, `cppGen` (the renderer), each compiler leg, the `c3-*`…`c6-*` suites, the renderer's derivations (`described`, `rendered`, `goldens`, `schemaResponses`, `accessRoots`, …), `report` (default), the Android template builds on x86_64 Linux. |
+| `lib` | `mkLogosCppModule`, `mobileTargets`, and on x86_64 Linux `mkWindowsTestSuite`. |
+| `packages` | `logos-sdk-cpp` (the prefix), `logos-module-check`, `cppGen` (the renderer), each compiler leg, the `c3-*`…`c6-*` suites, the renderer's derivations (`described`, `rendered`, `goldens`, `schemaResponses`, `accessRoots`, …), `report` (default), the Android template builds and `windows-test-suite` on x86_64 Linux. |
 | `checks` | Compiler legs, `c3`–`c6`, the renderer checks, and the Android template builds. |
 | `apps` | On `aarch64-darwin`: `build-ios-template`, `build-ios-template-framework`. |
 | `devShells.default` | `LOGOS_C_HEADERS` set to the headers derivation. |
@@ -179,10 +180,11 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 - **Renderer** (`nix/c2.nix`): `cppGen` builds the renderer and checks it refuses format versions other than 1; `described` re-describes every description from the sources it carries, byte for byte; `goldens` compares renders with the committed ones; `schemaResponses` and `accessRoots` compare the renderer's schema responses and the clients' declaration roots with `logos-sdk-common`'s, and `schemaResponses` reads each client's root with the pattern that apps use at build time too; `clientNames` compiles the client of a contract whose methods have the names of the client's own members; `oneContract` holds each client to one contract, compares an interface described alone with the interface of a module, and expects the refusals.
 - **Conformance:** `c3` (eight shared-mode providers: `lcn-conform check`, vectors, `coload` across gcc and clang), `c4` (confined with the deferred API), `c5` (the consumer `watch_module` under `lcn-conform consumer --delivery-bound --lease` and `--lease-remote`, and confined under `--lease-confined`), `c6` (the template through `mkLogosCppModule`, `logos-module-check` over every test module, on Linux gcc and clang modules in a process with the shared C++ runtime preloaded, and `c6-package-consumer`: every header the prefix ships compiled alone with only the prefix's `include/` on the path, as C++20 and the C headers as C11, and a CMake project that finds the package by version, is refused the next minor version for that version (the check reads CMake's reason: the version asked for, and the package considered with its version), and builds and runs a program including every shipped header).
 - **Mobile:** the template for Android `x86_64` and `arm64-v8a` (with and without exceptions, and once with the NDK's shared C++ runtime), on x86_64 Linux; the iOS apps build device and simulator frameworks on an arm64 Mac.
+- **Windows** (`nix/windows.nix`, a package and not a check): the unit suites, the differentials, the layout, the probe library and its host, the provider test and the conformance modules, built with MinGW-w64 and the UCRT; `logos-module-check` over every DLL, and over a good one with each fault planted in it. `tests/windows/run-suite.ps1` runs them on a Windows machine.
 
 ### CI
 
-`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), and a `sanitizers-linux` job that compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory.
+`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), and a `sanitizers-linux` job that compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory. `.github/workflows/windows.yml` builds `windows-test-suite`, in a job of its own because the first build of the MinGW compiler takes over 80 minutes; it is left out when only documents change.
 
 ---
 
@@ -320,7 +322,7 @@ sequenceDiagram
 - **Typed responses** live in a `CallArena` of C-allocated, zeroed-on-release blocks that becomes the `logos_response_owner_t` (INTERFACE §2.7.1); empty responses get the empty owner.
 - **Consumer side:** RAII owners (`ResponseOwner`, move-only and released once; `TypedResponse<Outputs>`; `DispatchBuffer`, released through the same instance's `_MODULE_free`), all with `noexcept` destructors. `PreparedCall` and `AsyncCall<Resp>` implement INTERFACE §2.9.1's four release cases; handles left unreleased are swept at destroy.
 - **Diagnostics** live in per-thread storage in this library, cleared at each entry; messages are cut to 512 bytes at a UTF-8 boundary, and invalid statuses become `MODULE_ERROR`.
-- **Sensitive payloads** (INTERFACE §1.4.1): the description marks methods, and generated dispatch passes the marks on. The SDK erases its own copies of marked requests and responses (also on allocation failure) and lane results; what the module copies is the module's to erase. `secure_zero` uses `explicit_bzero` on glibc, `SecureZeroMemory` on Windows, else `memset` with a barrier; `wipe` zeroes strings and vectors to capacity; `Sensitive<T>` is the one self-wiping type; `wipe_typed` erases generated values. A global `new`/`delete` scan tests it.
+- **Sensitive payloads** (INTERFACE §1.4.1): the description marks methods, and generated dispatch passes the marks on. The SDK erases its own copies of marked requests and responses (also on allocation failure) and lane results; what the module copies is the module's to erase. `secure_zero` uses `explicit_bzero` on glibc, else `memset` with a barrier; `wipe` zeroes strings and vectors to capacity; `Sensitive<T>` is the one self-wiping type; `wipe_typed` erases generated values. A global `new`/`delete` scan tests it.
 
 ### Errors and Exceptions
 
@@ -328,7 +330,7 @@ sequenceDiagram
 - **Exceptions are allowed and caught at the boundary.** Every entry, trampoline, SDK thread and lane worker runs under a catch. The first exception caught answers `MODULE_ERROR` with the fixed text "panic in `<method>`", never `what()`, puts the instance in a failed state (later calls answer that the instance has failed), and sends one prepared `report_failure` to Runtime Control. An exception during init fails init only.
 - **`-fno-exceptions` is supported:** `LOGOS_SDK_EXCEPTIONS` guards every catch, the failed state is still checked, and an allocation failure ends the process. The legs and conformance suites build `noexc` variants.
 - **Broken preconditions** (a caller that broke the ABI) abort with one line on stderr, as does `Expected` misuse.
-- **Terminate handler:** `_MODULE_init` sets one that writes fixed text for SDK-guarded threads and defers to the previous handler elsewhere. On Linux and macOS the library pins itself with `dlopen(RTLD_NOLOAD | RTLD_NODELETE)` so the handler stays valid; on Android, iOS and Windows it does not.
+- **Terminate handler:** `_MODULE_init` sets one that writes fixed text for SDK-guarded threads and defers to the previous handler elsewhere. On Linux and macOS the library pins itself with `dlopen(RTLD_NOLOAD | RTLD_NODELETE)`, on Windows with `GetModuleHandleExW`, so the handler stays valid; on Android and iOS it does not.
 
 ### Threading and Async
 
@@ -342,9 +344,9 @@ sequenceDiagram
 
 - **C headers:** `logos_types.h` from `lcn-common logos-types`, and each binding's `<stem>_types.h` from `lcn-common describe`, included by the renders. `abi.hpp` adds `static_assert`s that the fixed structs are standard-layout and trivially copyable; generated C headers compile as C++17 to C++23.
 - **Visibility:** every SDK namespace is hidden, so each module carries its own copy of the SDK and no inline static binds across modules; the export list is still required for `std::` instantiations.
-- **Linking:** on Linux, static libstdc++ and libgcc, `--exclude-libs,ALL`, the version script, `-z defs` and (GCC) `-fno-gnu-unique`; on macOS and iOS, the system libc++ and the exported-symbols list. A module never calls `std::locale::global` with a named locale.
+- **Linking:** on Linux, static libstdc++ and libgcc, `--exclude-libs,ALL`, the version script, `-z defs` and (GCC) `-fno-gnu-unique`; on macOS and iOS, the system libc++ and the exported-symbols list; on Windows, `-static` and a `.def` file, so the DLL needs only Windows' own libraries. `win32.hpp` declares the two calls of Windows that the SDK makes, so no module gets `<windows.h>` with it. A module never calls `std::locale::global` with a named locale.
 - **ABI versions:** `versioned()` compares `abi_version` and minimum `struct_size` for the init input, Runtime Control vtable, invocation context, route vtable and async-call vtable, answering `VERSION_MISMATCH` on a mismatch. The async provider table carries its version and size. All constants come from the header.
-- **`logos-module-check`** checks `NEEDED` (no shared C++ runtime unless `--shared-runtime` with `--placement process`), the exact exports, no `STB_GNU_UNIQUE`, the glibc floor, versioned undefined symbols, no `STATIC_TLS` or `TEXTREL`, the RUNPATH and a non-executable stack; on macOS the exports and the system libc++.
+- **`logos-module-check`** checks `NEEDED` (no shared C++ runtime unless `--shared-runtime` with `--placement process`), the exact exports, no `STB_GNU_UNIQUE`, the glibc floor, versioned undefined symbols, no `STATIC_TLS` or `TEXTREL`, the RUNPATH and a non-executable stack; on macOS the exports and the system libc++; of a DLL, on any system, the machine, the exact exports, the imports against its list of Windows' own libraries, ASLR, DEP and no section both writable and executable.
 
 ### Mobile
 
@@ -354,18 +356,18 @@ sequenceDiagram
 
 ### Testing
 
-Unit suites in one program with the repository's own harness (CBOR, failures, fatal paths in forked children, the guard, owners, payloads, resume, wipe, the secret scan, provider entries over a fake host, the runtime, the consumer, the lease); the 231 oracle vectors and `lcn-conform vectors`; differentials against `logos-sdk-common`'s Nim code (decoder, schema validator and coders, schema responses, declaration roots); and the conformance suites of §4. Of the sanitizers the flake runs ASan with libc++ on Linux, and only CI the others.
+Unit suites in one program with the repository's own harness (CBOR, failures, fatal paths in child processes, the guard, owners, payloads, resume, wipe, the secret scan, provider entries over a fake host, the runtime, the consumer, the lease); the 231 oracle vectors and `lcn-conform vectors`; differentials against `logos-sdk-common`'s Nim code (decoder, schema validator and coders, schema responses, declaration roots); and the conformance suites of §4. Of the sanitizers the flake runs ASan with libc++ on Linux, and only CI the others.
 
 ---
 
 ## 8. Known Limits
 
-- **Windows** is untested; the iOS x86_64 simulator is not built; nothing runs a phone library.
+- **Windows:** x86_64 only, MinGW-w64 with the UCRT only. `lcn-conform` does not run there, and the tests are run by hand. The iOS x86_64 simulator is not built; nothing runs a phone library.
 - **Exceptions:** what the SDK cannot catch (a second throw, stack overflow, `std::terminate`) ends the process. With `-fno-exceptions` any fatal violation aborts, so a module that relies on throwing code should run `hosted_dynamic`. A thread the module starts itself is not guarded, and an escaped exception there prints `what()` through the previous handler.
 - **Coroutines:** code after a `co_await` may never run (destroy ends a suspended handler); in shared mode a handler suspended at `co_await` may resume on a failed instance.
 - **Subscriptions:** a typed subscription ends on an event that does not decode, dropping queued events.
 - **Route lease:** on a confined module thread the first `lease.route()` always answers `NOT_READY`; a deadline longer than the route's validity is never met; a blocking call inside a handler of the lease's own route costs a renewal and a new handle each time; at a replacement the same event may come twice, and nothing is replayed; a remote binding released with `release` on a confined module thread tells no lease or subscription its end (use `release_async`). If an allocation fails while a renewal's end answers waiting `route_async` callbacks, callbacks already taken from the waiting list can be lost (only when memory runs out).
-- **Linking:** `-fno-gnu-unique` is GCC only; a shared C++ runtime is allowed only with process placement.
+- **Linking:** `-fno-gnu-unique` is GCC only; a shared C++ runtime is allowed only with process placement, and not on Windows.
 - **Confined without `--async-api`** is accepted by the CLI but never built in the tree.
 - **Package version:** `VERSION` must be set to the release before its tag; nothing checks it against the tags.
 
