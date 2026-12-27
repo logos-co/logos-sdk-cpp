@@ -8,6 +8,10 @@
 # With a `target` (mobile plan M2.4) it builds the module for a phone instead (nix/mobile-module.nix):
 # an Android target gives a derivation, on x86_64 Linux; an iOS target gives an app that builds the
 # module with the host's Xcode as a framework when it runs, on an arm64 Mac.
+#
+# With `windowsPkgs` it builds the module as a DLL for x86_64 Windows, on Linux, with the compiler of that package
+# set: `pkgsCross.ucrt64`, or the caller's own, so that everything in one package has one C runtime.
+# `logos-module-check` reads the DLL there. `lcn-conform` does not run for it: it would have to load the DLL.
 {
   pkgs,
   logosSdkCpp,
@@ -27,13 +31,22 @@
   asyncApiSymbol ? null,
   placement ? "direct",
   sharedRuntime ? false,
-  stdenv ? (if pkgs.stdenv.hostPlatform.isDarwin then pkgs.llvmPackages_21.stdenv else pkgs.gcc15Stdenv),
+  stdenv ? (
+    if windowsPkgs != null then
+      windowsPkgs.stdenv
+    else if pkgs.stdenv.hostPlatform.isDarwin then
+      pkgs.llvmPackages_21.stdenv
+    else
+      pkgs.gcc15Stdenv
+  ),
   cmakeFlags ? [ ],
   extraNativeBuildInputs ? [ ],
   preConfigure ? "",
   runConform ? (descFile != null),
   # A phone's target (`mobile.targets`: the Rust SDK's triples), or null for this host.
   target ? null,
+  # A package set whose host is x86_64 Windows with the UCRT, or null for this host.
+  windowsPkgs ? null,
 }:
 assert pkgs.lib.assertMsg (placement == "direct" || placement == "process")
   "mkLogosCppModule: placement must be \"direct\" or \"process\", got ${placement}";
@@ -43,21 +56,50 @@ assert pkgs.lib.assertMsg (!sharedRuntime || placement == "process")
 # phone: so it is a file name's, and no value of the module's flake becomes shell. Every other value is quoted.
 assert pkgs.lib.assertMsg (builtins.match "[A-Za-z0-9_][A-Za-z0-9_.+-]*" libName != null)
   "mkLogosCppModule: libName holds only [A-Za-z0-9_.+-] and does not begin with one of .+-";
+assert pkgs.lib.assertMsg (windowsPkgs == null || target == null)
+  "mkLogosCppModule: target is a phone's and windowsPkgs is for Windows; give one of them";
+assert pkgs.lib.assertMsg
+  (
+    windowsPkgs == null
+    || (
+      windowsPkgs.stdenv.hostPlatform.isWindows
+      && windowsPkgs.stdenv.hostPlatform.isx86_64
+      && windowsPkgs.stdenv.hostPlatform.libc == "ucrt"
+    )
+  )
+  "mkLogosCppModule: windowsPkgs must be a package set for x86_64 Windows with the UCRT, such as pkgsCross.ucrt64";
+assert pkgs.lib.assertMsg (windowsPkgs == null || !sharedRuntime)
+  "mkLogosCppModule: sharedRuntime is not for Windows, where a module's DLL has to hold everything but Windows' own libraries";
 let
   inherit (pkgs) lib;
-  dylib = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
+  forWindows = windowsPkgs != null;
+  hostPlatform = if forWindows then windowsPkgs.stdenv.hostPlatform else pkgs.stdenv.hostPlatform;
+  # Where the build runs: what a cross compiler's own set brings for it, else this host's packages.
+  tools = if forWindows then windowsPkgs.buildPackages else pkgs;
+  dylib = hostPlatform.extensions.sharedLibrary;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
   asyncFlag = lib.optionalString (asyncApiSymbol != null) "--async-api-symbol ${lib.escapeShellArg asyncApiSymbol}";
   sharedFlag = lib.optionalString sharedRuntime "--shared-runtime";
-  floorFlag = lib.optionalString (glibcFloor != null) "--glibc-floor ${lib.escapeShellArg glibcFloor}";
+  floorFlag = lib.optionalString (glibcFloor != null && !forWindows) "--glibc-floor ${lib.escapeShellArg glibcFloor}";
+
+  moduleCheck = ''
+    ${logosSdkCpp}/bin/logos-module-check "$libfile" \
+      --exports ${lib.escapeShellArg "${exportsFile}"} \
+      --lang cpp \
+      --placement ${placement} \
+      ${asyncFlag} ${sharedFlag} ${floorFlag}
+  '';
 
   modulePkg = stdenv.mkDerivation {
     inherit pname version src preConfigure;
     nativeBuildInputs = [
-      pkgs.cmake
+      tools.cmake
       logosSdkCpp
-      pkgs.python3
-    ] ++ (if isLinux then [ pkgs.binutils ] else [ pkgs.darwin.cctools ]) ++ extraNativeBuildInputs;
+      tools.python3
+    ]
+    # What `logos-module-check` reads a library with; a DLL it reads by itself.
+    ++ lib.optional (!forWindows) (if isLinux then pkgs.binutils else pkgs.darwin.cctools)
+    ++ extraNativeBuildInputs;
 
     cmakeFlags = [
       "-DCMAKE_BUILD_TYPE=Release"
@@ -77,11 +119,7 @@ let
         fi
       done
       test -n "$libfile" || { echo "FAIL: missing built library lib${libName}${dylib}" >&2; ls -la; exit 1; }
-      ${logosSdkCpp}/bin/logos-module-check "$libfile" \
-        --exports ${lib.escapeShellArg "${exportsFile}"} \
-        --lang cpp \
-        --placement ${placement} \
-        ${asyncFlag} ${sharedFlag} ${floorFlag}
+      ${moduleCheck}
       runHook postCheck
     '';
 
@@ -99,9 +137,15 @@ let
       runHook postInstall
     '';
 
+    # A cross build has no check phase, so the check comes here, over the file as it is delivered.
+    postFixup = lib.optionalString forWindows ''
+      libfile="$out/lib/lib${libName}${dylib}"
+      ${moduleCheck}
+    '';
+
     passthru = {
       inherit moduleName libName placement sharedRuntime;
-      conformCheck = lib.optionalAttrs runConform (
+      conformCheck = lib.optionalAttrs (runConform && !forWindows) (
         pkgs.runCommand "${pname}-conform" { } ''
           ${lcnConform}/bin/lcn-conform check \
             "${modulePkg}/lib/lib${libName}${dylib}" \

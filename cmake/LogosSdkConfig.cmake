@@ -8,6 +8,8 @@
 #   - LOGOS_MODULE_CHECK     path to `logos-module-check`
 #   - logos_configure_module_target(...) helper applying §4.4 visibility, export lists,
 #     static C++ runtime (Q9(a)), -fno-gnu-unique (GCC only), and P2 placement enforcement.
+#     For Windows (MinGW-w64 with the UCRT): the export list as a .def file written from EXPORTS_MAP, and
+#     everything but Windows' own libraries linked into the DLL.
 #
 # Its version file, LogosSdkConfigVersion.cmake, is written beside it when the package is built
 # (nix/c6.nix, from VERSION).
@@ -30,6 +32,10 @@ if(NOT TARGET LogosSdk::sdk)
         INTERFACE_COMPILE_FEATURES "cxx_std_20"
         INTERFACE_LINK_LIBRARIES "Threads::Threads"
     )
+    if(WIN32)
+        # BCryptGenRandom, for a route lease's request key. A module that takes no lease imports nothing of it.
+        set_property(TARGET LogosSdk::sdk APPEND PROPERTY INTERFACE_LINK_LIBRARIES "bcrypt")
+    endif()
 endif()
 
 # Configures a Logos native C++ module SHARED library target according to stepSDK-plan §4.4.
@@ -68,6 +74,10 @@ function(logos_configure_module_target)
     # registered direct_static. There is no Module Host to place a module in, so no shared C++ runtime either.
     if((ANDROID OR IOS) AND ARG_PLACEMENT STREQUAL "process")
         message(FATAL_ERROR "logos_configure_module_target: PLACEMENT process has no host on Android or iOS, where a module runs in the app's process (DECISIONS G106, G900)")
+    endif()
+
+    if(WIN32 AND ARG_SHARED_RUNTIME)
+        message(FATAL_ERROR "logos_configure_module_target: SHARED_RUNTIME is not for Windows: the host loads its own copy of a module's DLL, and Windows does not look beside it for the libraries that it needs")
     endif()
 
     target_link_libraries(${ARG_TARGET} PRIVATE LogosSdk::sdk)
@@ -117,6 +127,31 @@ function(logos_configure_module_target)
             target_link_options(${ARG_TARGET} PRIVATE
                 "-Wl,--version-script=${ARG_EXPORTS_MAP}"
             )
+        endif()
+    elseif(WIN32)
+        # [IMPL] -static: the C++ runtime, the unwinder and the compiler's thread library lie inside the DLL. The
+        # host loads its own copy of the DLL from a private folder, where no other library lies, so what is not
+        # inside has to be Windows' own. ASLR and DEP are the linker's defaults; they are named so that no other
+        # default takes them away. Without the time stamp the same source gives the same bytes.
+        target_link_options(${ARG_TARGET} PRIVATE
+            "-static"
+            "-Wl,--dynamicbase"
+            "-Wl,--high-entropy-va"
+            "-Wl,--nxcompat"
+            "-Wl,--no-insert-timestamp"
+        )
+        # A .def file is the export list of this platform. It is written from the .map, so there is one list.
+        if(ARG_EXPORTS_MAP)
+            file(STRINGS "${ARG_EXPORTS_MAP}" _logos_exports REGEX "^[ \t]+[A-Za-z_][A-Za-z0-9_]*;[ \t]*$")
+            list(TRANSFORM _logos_exports REPLACE "^[ \t]+([A-Za-z_][A-Za-z0-9_]*);[ \t]*$" "    \\1")
+            if(NOT _logos_exports)
+                message(FATAL_ERROR "logos_configure_module_target: ${ARG_EXPORTS_MAP} names no symbol")
+            endif()
+            list(JOIN _logos_exports "\n" _logos_exports)
+            set(_logos_def "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}.def")
+            file(CONFIGURE OUTPUT "${_logos_def}" CONTENT "EXPORTS\n${_logos_exports}\n" @ONLY)
+            target_sources(${ARG_TARGET} PRIVATE "${_logos_def}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ARG_EXPORTS_MAP}")
         endif()
     elseif(UNIX)
         target_link_options(${ARG_TARGET} PRIVATE "-Wl,-z,defs")
