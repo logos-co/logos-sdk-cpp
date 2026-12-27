@@ -61,7 +61,6 @@
 #include <mutex>
 #include <new>
 #include <optional>
-#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -77,6 +76,8 @@
 #include <stdlib.h>  // arc4random_buf
 #elif defined(__linux__)
 #include <unistd.h>  // getentropy (glibc 2.25, musl)
+#elif defined(_WIN32)
+#include "win32.hpp"  // BCryptGenRandom
 #endif
 
 LOGOS_SDK_BEGIN
@@ -3763,7 +3764,8 @@ public:
     }
 
     // Fills `b` from the operating system's random source: `arc4random_buf` (cannot fail) on Apple,
-    // Android and the BSDs, `getentropy` on Linux; `false` when there is none or the call is refused.
+    // Android and the BSDs, `getentropy` on Linux, `BCryptGenRandom` on Windows; `false` when there is none or the
+    // call is refused.
     static bool system_random(std::array<std::uint8_t, 16>& b) noexcept {
 #if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
     defined(__OpenBSD__)
@@ -3771,18 +3773,8 @@ public:
         return true;
 #elif defined(__linux__)
         return ::getentropy(b.data(), b.size()) == 0;
-#elif defined(_WIN32) && LOGOS_SDK_EXCEPTIONS
-        // [IMPL] No Windows build of this SDK is tested; its `std::random_device` is the system's.
-        try {
-            std::random_device rd;
-            for (std::size_t i = 0; i < b.size(); i += 4) {
-                const auto v = static_cast<std::uint32_t>(rd());
-                for (std::size_t j = 0; j < 4; ++j) b[i + j] = static_cast<std::uint8_t>(v >> (8 * j));
-            }
-            return true;
-        } catch (...) {
-            return false;
-        }
+#elif defined(_WIN32)
+        return detail::win32::random_bytes(b.data(), static_cast<unsigned long>(b.size()));
 #else
         (void)b;
         return false;

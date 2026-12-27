@@ -24,10 +24,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 #if defined(__has_feature)
 #if __has_feature(memory_sanitizer)
 #include <sanitizer/msan_interface.h>
@@ -51,9 +47,7 @@ LOGOS_SDK_BEGIN
 // Zeroes `n` bytes at `p`; nothing when `p` is null or `n` is zero.
 inline void secure_zero(void* p, std::size_t n) noexcept {
     if (p == nullptr || n == 0) return;
-#if defined(_WIN32)
-    SecureZeroMemory(p, n);
-#elif defined(__GLIBC__) && !defined(__ANDROID__) && !defined(LOGOS_SDK_ZERO_IS_CHECKED)
+#if defined(__GLIBC__) && !defined(__ANDROID__) && !defined(LOGOS_SDK_ZERO_IS_CHECKED)
     explicit_bzero(p, n);
     // MemorySanitizer intercepts memset and bzero but not explicit_bzero (the kit's note, clang 21).
     LOGOS_SDK_ZEROED(p, n);

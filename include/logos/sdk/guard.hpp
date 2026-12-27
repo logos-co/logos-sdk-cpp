@@ -40,17 +40,19 @@
 #include <TargetConditionals.h>
 #endif
 
-// Whether the library pins itself for its terminate handler (`detail::keep_library_loaded`): on Linux and
-// macOS, where a loader can open a module library and close it again. Not on Windows. Not on Android and
+// Whether the library pins itself for its terminate handler (`detail::keep_library_loaded`): on Linux, macOS
+// and Windows, where a loader can open a module library and close it again. Not on Android and
 // iOS [DECISIONS G106, G900]: there a module library is linked into the app, the only process there is,
 // which loads it once and never closes it; and a phone's library calls no `dlopen` (G900's refusals).
-#if defined(_WIN32) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 #define LOGOS_SDK_PINS_LIBRARY 0
 #else
 #define LOGOS_SDK_PINS_LIBRARY 1
 #endif
 
-#if LOGOS_SDK_PINS_LIBRARY
+#if defined(_WIN32)
+#include "win32.hpp"
+#elif LOGOS_SDK_PINS_LIBRARY
 #include <dlfcn.h>
 #if defined(__linux__)
 #include <sys/auxv.h>
@@ -155,7 +157,12 @@ inline std::atomic<std::terminate_handler> previous_terminate{nullptr};
 #if LOGOS_SDK_PINS_LIBRARY
 // Where the process shares a C++ runtime, it or a later library's handler may lead to this one for as long as
 // the process lives. A conforming host never unmaps a module (RUNTIME l.370): this is for one that does.
+// On Windows a module has a C++ runtime of its own, and the pin keeps its thread storage: a thread of the host
+// that called the module may end after the module was closed.
 inline bool keep_library_loaded() noexcept {
+#if defined(_WIN32)
+    return win32::pin_library_of(reinterpret_cast<const void*>(&on_terminate));
+#else
     Dl_info self{};
     if (dladdr(reinterpret_cast<const void*>(&on_terminate), &self) == 0) return false;
 #if defined(__linux__)
@@ -166,6 +173,7 @@ inline bool keep_library_loaded() noexcept {
 #endif
     return self.dli_fname != nullptr &&
            dlopen(self.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+#endif
 }
 #endif
 
