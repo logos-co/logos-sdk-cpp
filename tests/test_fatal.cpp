@@ -1,5 +1,5 @@
 // Broken preconditions end the process (G613): one line to standard error, then abort. Each case runs
-// in a forked child; the parent checks the child died of SIGABRT and wrote the fatal line.
+// in a child; the parent checks that the child aborted and wrote the fatal line.
 #include <logos/sdk/executor.hpp>
 #include <logos/sdk/expected.hpp>
 #include <logos/sdk/failure.hpp>
@@ -9,7 +9,7 @@
 
 #include "check.hpp"
 
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
 
 #include <csignal>
 #include <cstdio>
@@ -17,9 +17,14 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <utility>
+
+#if defined(_WIN32)
+#include <run_self.h>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
-#include <utility>
+#endif
 
 namespace sdk = logos::sdk;
 
@@ -27,6 +32,49 @@ namespace {
 
 void no_release(void*) {}
 
+// What the child wrote to standard error is what the case wants.
+bool said(const std::string& err, const char* what, const char* never) {
+    return err.find(std::string("logos-sdk-cpp: fatal: ") + what) != std::string::npos &&
+           (never == nullptr || err.find(never) == std::string::npos);
+}
+
+#if defined(_WIN32)
+[[noreturn]] void pause() {
+    for (;;) Sleep(INFINITE);
+}
+
+// The number of the case that begins, within the test that runs.
+int next_case() {
+    static std::string test;
+    static int number = 0;
+    if (test != ::check::running()) {
+        test = ::check::running();
+        number = 0;
+    }
+    return ++number;
+}
+
+// The child is this program again: it runs the same test only (CHECK_ONLY), passes over the cases before this one
+// and runs `body` of this one (FATAL_CASE). As on the other systems, true when it aborted after the fatal line.
+template <class F>
+bool dies(F body, const char* what, const char* never = nullptr) {
+    const int number = next_case();
+    if (const char* wanted = std::getenv("FATAL_CASE")) {
+        if (std::atoi(wanted) != number) return true;
+        body();
+        std::_Exit(0);  // the precondition held: not what the case wants
+    }
+    static char err[4096];
+    SetEnvironmentVariableA("CHECK_ONLY", ::check::running());
+    SetEnvironmentVariableA("FATAL_CASE", std::to_string(number).c_str());
+    const unsigned long code = run_self("", err, sizeof err);
+    SetEnvironmentVariableA("CHECK_ONLY", nullptr);
+    SetEnvironmentVariableA("FATAL_CASE", nullptr);
+    const bool ok = code == RUN_SELF_ABORTED && said(err, what, never);
+    if (!ok) std::printf("     child exit code %#lx, stderr: %s\n", code, err);
+    return ok;
+}
+#else
 // Runs `body` in a child; true when the child aborted after writing "logos-sdk-cpp: fatal: <what>", and
 // nothing with `never` in it.
 template <class F>
@@ -51,12 +99,11 @@ bool dies(F body, const char* what, const char* never = nullptr) {
     close(fds[0]);
     int status = 0;
     waitpid(pid, &status, 0);
-    const bool aborted = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
-    const bool said = err.find(std::string("logos-sdk-cpp: fatal: ") + what) != std::string::npos &&
-                      (never == nullptr || err.find(never) == std::string::npos);
-    if (!aborted || !said) std::printf("     child status %d, stderr: %s\n", status, err.c_str());
-    return aborted && said;
+    const bool ok = WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT && said(err, what, never);
+    if (!ok) std::printf("     child status %d, stderr: %s\n", status, err.c_str());
+    return ok;
 }
+#endif
 
 }  // namespace
 

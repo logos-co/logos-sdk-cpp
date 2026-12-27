@@ -5,6 +5,8 @@
 
 #include "probe.h"
 
+#include <chrono>
+#include <cstring>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -56,6 +58,18 @@ C1PROBE_EXPORT logos_result_t c1probe_call(c1probe_t* p, const char* op, const u
         }
         if (o == "long") return sdk::failure_result(sdk::module_error(std::string(600, 'L')));
         if (o == "nul") return sdk::failure_result(sdk::module_error(std::string("a\0b", 3)));
+        if (o == "linger") {
+            int* ended = nullptr;
+            if (params_len != sizeof ended) return sdk::failure_result(sdk::module_error("not an address"));
+            std::memcpy(&ended, params, sizeof ended);
+            std::thread([ended] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                thread_local std::string storage;  // a destructor of this library runs when the thread ends
+                storage.assign(64, 'x');
+                __atomic_store_n(ended, 1, __ATOMIC_RELEASE);
+            }).detach();
+            return sdk::ok_result();
+        }
 #if LOGOS_SDK_EXCEPTIONS
         if (o == "throw") throw std::runtime_error("what() text that must not leave the library");
         const std::string text(reinterpret_cast<const char*>(params), params_len);

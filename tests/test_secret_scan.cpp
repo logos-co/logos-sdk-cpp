@@ -28,6 +28,8 @@ std::atomic<int> g_hits{0};
 std::size_t block_size(void* p) noexcept {
 #if defined(__APPLE__)
     return malloc_size(p);
+#elif defined(_WIN32)
+    return _msize(p);
 #else
     return malloc_usable_size(p);
 #endif

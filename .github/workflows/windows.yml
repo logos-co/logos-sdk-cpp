@@ -1,0 +1,27 @@
+name: Windows build
+
+# A workflow of its own: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners, and no cache
+# has it. Every file counts but the documents: the compiler comes from flake.lock, the tests from nix/ and tests/.
+# It builds the tests for Windows and reads every DLL. Running them takes a Windows machine (docs/MODULE-KIT.md §3).
+on:
+  push:
+    branches: [main, master]
+    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md", "LICENSE*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build:
+    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build the tests and the test modules for Windows
+        run: nix build --no-update-lock-file --print-build-logs .#windows-test-suite

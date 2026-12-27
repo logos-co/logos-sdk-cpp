@@ -13,8 +13,9 @@
  * - with exceptions on, one that meets std::terminate in guarded code ends the process with fixed text,
  *   never its own (IF l.375), with both copies loaded and after the second is closed; on a thread of the
  *   module's own the handler before the SDK's runs;
- * - a third copy stays mapped when it is closed, though only a thread that has ended used it: its handler
- *   may still be the process's.
+ * - a third copy stays mapped when it is closed, though only threads that have ended used it: its handler
+ *   may still be the process's. One of them, the host's, called it before the close and ended after; another is
+ *   the library's own and ran on after the close.
  * The first copy is loaded RTLD_GLOBAL, the worst case for symbol binding; the others RTLD_LOCAL.
  *
  * Usage: host LIB_A LIB_B LIB_C */
@@ -22,12 +23,18 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#include <run_self.h>
+#else
+#include <sched.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 typedef c1probe_t* (*create_fn)(void);
 typedef void (*destroy_fn)(c1probe_t*);
@@ -330,9 +337,29 @@ static void stress(const lib_t* l) {
     l->destroy(p);
 }
 
-/* What a child that calls `op` with a planted text writes to standard error; it must end by SIGABRT. */
-static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
+static char** paths; /* the three copies' */
+
+/* How far the process is: both copies loaded, the second closed, the third used and closed. */
+enum { BOTH_LOADED, SECOND_CLOSED, THIRD_CLOSED };
+static int stage = BOTH_LOADED;
+
+static void call_planted(const lib_t* l, const char* op) {
     static const char token[] = "PLANTED-TOKEN";
+    uint8_t* out;
+    size_t out_len;
+    call(l, l->create(), op, (const uint8_t*)token, sizeof token - 1, &out, &out_len);
+}
+
+/* What a child that calls `op` with a planted text writes to standard error; it must end by an abort. */
+#if defined(_WIN32)
+/* No fork: the child is this program again, and comes to the parent's stage first (`child`). */
+static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
+    char args[4096];
+    snprintf(args, sizeof args, "--child %s %s %d \"%s\" \"%s\" \"%s\"", l->name, op, stage, paths[0], paths[1], paths[2]);
+    CHECK(run_self(args, err, err_size) == RUN_SELF_ABORTED);
+}
+#else
+static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
     int fds[2];
     int status = 0;
     size_t n = 0;
@@ -342,11 +369,9 @@ static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
     const pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
-        uint8_t* out;
-        size_t out_len;
         close(fds[0]);
         dup2(fds[1], 2);
-        call(l, l->create(), op, (const uint8_t*)token, sizeof token - 1, &out, &out_len);
+        call_planted(l, op);
         _exit(0);
     }
     close(fds[1]);
@@ -356,6 +381,7 @@ static void ends(const lib_t* l, const char* op, char* err, size_t err_size) {
     waitpid(pid, &status, 0);
     CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 }
+#endif
 
 static void terminates(const lib_t* l) {
     char err[4096];
@@ -367,28 +393,85 @@ static void terminates(const lib_t* l) {
     CHECK(strstr(err, "PLANTED-TOKEN") != NULL);
 }
 
-static void* use_once(void* arg) {
-    const lib_t* l = arg;
-    l->destroy(l->create());
+static void yield(void) {
+#if defined(_WIN32)
+    Sleep(1);
+#else
+    sched_yield();
+#endif
+}
+
+static void wait_for(const int* flag) {
+    while (__atomic_load_n(flag, __ATOMIC_ACQUIRE) == 0) yield();
+}
+
+typedef struct {
+    const lib_t* lib;
+    int called;     /* this thread has the library's thread storage */
+    int closed;     /* the host has closed the library */
+    int lingered;   /* the library's own thread is at its end */
+} outlive_t;
+
+static void* call_then_outlive(void* arg) {
+    outlive_t* o = arg;
+    int* lingered = &o->lingered;
+    uint8_t* out;
+    size_t out_len;
+    c1probe_t* p = o->lib->create();
+    CHECK(call(o->lib, p, "long", NULL, 0, &out, &out_len).code == LOGOS_ERR_MODULE);
+    CHECK(call(o->lib, p, "linger", (const uint8_t*)&lingered, sizeof lingered, &out, &out_len).code == LOGOS_OK);
+    o->lib->destroy(p);
+    __atomic_store_n(&o->called, 1, __ATOMIC_RELEASE);
+    wait_for(&o->closed);
     return NULL;
 }
 
-/* A thread's destructors keep a library mapped as well, so the one that uses this copy ends first. */
-static void stays_mapped(const lib_t* other, const char* path) {
+/* The third copy is closed while a thread of the host still holds its storage and a thread of its own runs. Both
+ * end before the copy is looked for: a thread's destructors keep a library mapped as well, on Linux. */
+static void use_and_close(const char* path) {
     pthread_t t;
     lib_t c = load("C", path, RTLD_NOW | RTLD_LOCAL);
-    CHECK(pthread_create(&t, NULL, use_once, &c) == 0);
-    pthread_join(t, NULL);
+    outlive_t o = {&c, 0, 0, 0};
+    CHECK(pthread_create(&t, NULL, call_then_outlive, &o) == 0);
+    wait_for(&o.called);
     CHECK(dlclose(c.handle) == 0);
+    __atomic_store_n(&o.closed, 1, __ATOMIC_RELEASE);
+    pthread_join(t, NULL);
+    wait_for(&o.lingered);
+    stage = THIRD_CLOSED;
+}
+
+static void stays_mapped(const lib_t* other, const char* path) {
+    use_and_close(path);
     CHECK(dlopen(path, RTLD_NOW | RTLD_NOLOAD) != NULL);
     terminates(other);
 }
 
+#if defined(_WIN32)
+/* --child LIB OP STAGE LIB_A LIB_B LIB_C */
+static int child(char** argv) {
+    lib_t a = load("A", argv[5], RTLD_NOW | RTLD_GLOBAL);
+    lib_t b = load("B", argv[6], RTLD_NOW | RTLD_LOCAL);
+    const int wanted = atoi(argv[4]);
+    /* As in the parent, both copies have an instance before one is closed. */
+    a.destroy(a.create());
+    b.destroy(b.create());
+    if (wanted >= SECOND_CLOSED) dlclose(b.handle);
+    if (wanted >= THIRD_CLOSED) use_and_close(argv[7]);
+    call_planted(strcmp(argv[2], "A") == 0 ? &a : &b, argv[3]);
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    if (argc == 8 && strcmp(argv[1], "--child") == 0) return child(argv);
+#endif
     if (argc != 4) {
         fprintf(stderr, "usage: host LIB_A LIB_B LIB_C\n");
         return 2;
     }
+    paths = argv + 1;
     lib_t a = load("A", argv[1], RTLD_NOW | RTLD_GLOBAL);
     lib_t b = load("B", argv[2], RTLD_NOW | RTLD_LOCAL);
     const lib_t* libs[2] = {&a, &b};
@@ -403,6 +486,7 @@ int main(int argc, char** argv) {
     terminates(&a);
     terminates(&b);
     CHECK(dlclose(b.handle) == 0);
+    stage = SECOND_CLOSED;
     terminates(&a);
     stays_mapped(&a, argv[3]);
     printf("%s host: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);

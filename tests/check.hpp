@@ -38,6 +38,12 @@ inline std::atomic<int>& checks() {
     return n;
 }
 
+// The name of the test that runs.
+inline const char*& running() {
+    static const char* name = "";
+    return name;
+}
+
 struct Register {
     Register(const char* name, void (*fn)()) { cases().push_back(Case{name, fn}); }
 };
@@ -68,6 +74,7 @@ inline int run_all(const char* suite) {
         ++ran;
         if (progress) std::fprintf(stderr, "     test %s\n", c.name);
         const int before = failures();
+        running() = c.name;
         c.fn();
         if (failures() != before) std::printf("     in %s\n", c.name);
     }

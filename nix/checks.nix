@@ -146,6 +146,22 @@ let
     template = ../template;
   };
 
+  # The tests for x86_64 Windows, built on x86_64 Linux.
+  windows = import ./windows.nix {
+    inherit
+      pkgs
+      src
+      headers
+      c2
+      c3
+      c4
+      c5
+      ;
+    c1 = { inherit oracleVectors corpus nimVerdicts layoutRef; };
+    inherit (c6) logosSdkCpp mkLogosCppModule templateGenerated;
+  };
+  forWindows = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+
   # The layout as the default C compiler of this system lays it out; every leg must agree with it.
   layoutRef = pkgs.runCommandCC "c1-layout-ref" { } ''
     cc -std=c11 -I${headers}/include -I${../tests/layout} -o probe ${../tests/layout}/probe_c.c
@@ -252,6 +268,10 @@ in
     inherit (c6) mkLogosCppModule;
     # The phone targets `mkLogosCppModule` builds for on this host (nix/mobile-module.nix).
     mobileTargets = c6.mobileModule.targets;
+  }
+  // lib.optionalAttrs forWindows {
+    # The SDK's tests with the caller's own Windows compiler: `mkWindowsTestSuite { windowsPkgs = ...; }`.
+    mkWindowsTestSuite = windows.mkSuite;
   };
   packages =
     legs
@@ -292,6 +312,12 @@ in
         report
         ;
       default = report;
+    }
+    # Packages, and not checks: the first build of them builds the Windows compiler, which takes longer than the
+    # job of `nix flake check` may (.github/workflows/windows.yml has a job of its own).
+    // lib.optionalAttrs forWindows {
+      windows-test-suite = windows.suite;
+      windows-template-module = windows.suite.template;
     };
   checks =
     legs
@@ -301,6 +327,7 @@ in
     // c6.checks
     // mobile.checks
     // lib.optionalAttrs (!isDarwin) { clang21-libcxx-asan = libcxxAsan; }
+    // lib.optionalAttrs forWindows { windows-refusals = windows.refusals; }
     // {
       inherit (c2) cppGen described goldens schemaResponses accessRoots clientNames oneContract aliasCycle acceptsAdmission;
     };
