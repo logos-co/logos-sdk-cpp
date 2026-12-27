@@ -22,27 +22,23 @@ let
   inherit (pkgs) lib;
 
   # As nix/c3.nix, nix/c4.nix and nix/c5.nix build them.
-  moduleList = lib.concatStringsSep ";" (
-    map
-      (
-        m:
-        "${m.name}|${m.impl}|${m.dir}|${m.out or "shared"}"
-      )
-      [
-        { name = "meter_module"; impl = "meter_impl.cpp"; dir = c2.rendered; }
-        { name = "sensor_module"; impl = "sensor_impl.cpp"; dir = c2.rendered; }
-        { name = "shapes_module"; impl = "shapes_impl.cpp"; dir = c2.rendered; }
-        { name = "tuner_module"; impl = "tuner_impl.cpp"; dir = c2.rendered; }
-        { name = "metrics_only_module"; impl = "metrics_only_impl.cpp"; dir = c2.renderedExtra; }
-        { name = "idle_module"; impl = "idle_impl.cpp"; dir = c2.renderedExtra; }
-        { name = "coverage_module"; impl = "coverage_impl.cpp"; dir = c2.rendered; }
-        { name = "conform_probe_module"; impl = "conform_probe_impl.cpp"; dir = c2.rendered; }
-        { name = "watch_module"; impl = "watch_impl.cpp"; dir = c5.watchRendered; }
-        { name = "conform_probe_module"; impl = "conform_probe_confined_impl.cpp"; dir = c4.renderedConfined; out = "confined"; }
-        { name = "sensor_module"; impl = "sensor_confined_impl.cpp"; dir = c4.renderedConfined; out = "confined"; }
-        { name = "watch_module"; impl = "watch_confined_impl.cpp"; dir = c5.watchRenderedConfined; out = "confined"; }
-      ]
-  );
+  modules = [
+    { name = "meter_module"; impl = "meter_impl.cpp"; dir = c2.rendered; }
+    { name = "sensor_module"; impl = "sensor_impl.cpp"; dir = c2.rendered; }
+    { name = "shapes_module"; impl = "shapes_impl.cpp"; dir = c2.rendered; }
+    { name = "tuner_module"; impl = "tuner_impl.cpp"; dir = c2.rendered; }
+    { name = "metrics_only_module"; impl = "metrics_only_impl.cpp"; dir = c2.renderedExtra; }
+    { name = "idle_module"; impl = "idle_impl.cpp"; dir = c2.renderedExtra; }
+    { name = "coverage_module"; impl = "coverage_impl.cpp"; dir = c2.rendered; }
+    { name = "conform_probe_module"; impl = "conform_probe_impl.cpp"; dir = c2.rendered; }
+    { name = "watch_module"; impl = "watch_impl.cpp"; dir = c5.watchRendered; }
+    { name = "conform_probe_module"; impl = "conform_probe_confined_impl.cpp"; dir = c4.renderedConfined; out = "confined"; }
+    { name = "sensor_module"; impl = "sensor_confined_impl.cpp"; dir = c4.renderedConfined; out = "confined"; }
+    { name = "watch_module"; impl = "watch_confined_impl.cpp"; dir = c5.watchRenderedConfined; out = "confined"; }
+  ];
+  moduleList = lib.concatMapStringsSep ";" (m: "${m.name}|${m.impl}|${m.dir}|${m.out or "shared"}") modules;
+  # The steps of run-suite.ps1: one for each module but tuner_module, with exceptions and without, and the others.
+  steps = 21 + 2 * (lib.length modules - 1);
   moduleIncludes = lib.concatStringsSep ";" [
     "${headers}/include"
     "${c2.described}/include"
@@ -120,6 +116,7 @@ let
         cxx $strict $c2inc -static -o suite/bin/schema_check.exe tests/c2/schema_check.cpp
         cxx $strict $c2inc -static -o suite/bin/marked_call.exe tests/c2/marked_call.cpp tests/c2/marked_input.cpp \
           tests/test_secret_scan.cpp tests/goldens/ledger_module_module.cpp
+        cxx $strict $inc -static -o suite/bin/windows_first.exe tests/windows/windows_first.cpp -lbcrypt
         cp $C2_CORPUS suite/data/schema-corpus.tsv
         cp $C2_VERDICTS suite/data/schema-verdicts.txt
 
@@ -190,6 +187,7 @@ let
           done
         done
         $CXX --version | head -1 > suite/data/compiler.txt
+        echo ${toString steps} > suite/data/rows.count
         cp tests/windows/run-suite.ps1 suite/
         runHook postBuild
       '';

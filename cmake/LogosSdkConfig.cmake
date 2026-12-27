@@ -141,7 +141,10 @@ function(logos_configure_module_target)
             "-Wl,--no-insert-timestamp"
         )
         # A .def file is the export list of this platform. It is written from the .map, so there is one list.
-        if(ARG_EXPORTS_MAP)
+        # Without one a DLL would export every global symbol of the module.
+        if(NOT ARG_EXPORTS_MAP)
+            message(FATAL_ERROR "logos_configure_module_target: EXPORTS_MAP is needed for Windows")
+        else()
             file(STRINGS "${ARG_EXPORTS_MAP}" _logos_exports REGEX "^[ \t]+[A-Za-z_][A-Za-z0-9_]*;[ \t]*$")
             list(TRANSFORM _logos_exports REPLACE "^[ \t]+([A-Za-z_][A-Za-z0-9_]*);[ \t]*$" "    \\1")
             if(NOT _logos_exports)

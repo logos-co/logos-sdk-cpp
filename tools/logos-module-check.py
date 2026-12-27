@@ -76,7 +76,8 @@ ALLOWED_UNVERSIONED_WEAK_CPP_STATIC = ALLOWED_UNVERSIONED_WEAK_BASE | {
 
 # The libraries of Windows itself that a module may import. This is the one reviewed list: whoever checks a module's
 # DLL runs this program. A new name goes in after a look at what the module calls there, and only when every
-# supported Windows has the library in its system folder.
+# supported Windows has the library in its system folder. advapi32, crypt32, user32 and ws2_32 are here for
+# https_fetch_module, the first module with OpenSSL in it.
 WINDOWS_DLLS = {
     "advapi32.dll",  # access lists, tokens, the registry
     "bcrypt.dll",  # random bytes, hashes
@@ -86,8 +87,14 @@ WINDOWS_DLLS = {
     "user32.dll",  # a statically linked OpenSSL asks for the window station
     "ws2_32.dll",  # sockets
 }
-# The UCRT's names. Its other name, ucrtbase.dll, is not for programs to import.
-WINDOWS_DLL_PREFIX = "api-ms-win-crt-"
+# The UCRT's names, all fifteen. Its other name, ucrtbase.dll, is not for programs to import.
+WINDOWS_DLLS |= {
+    f"api-ms-win-crt-{part}-l1-1-0.dll"
+    for part in (
+        "conio", "convert", "environment", "filesystem", "heap", "locale", "math", "multibyte",
+        "private", "process", "runtime", "stdio", "string", "time", "utility",
+    )
+}
 
 ALLOWED_UNVERSIONED_WEAK_RUST = ALLOWED_UNVERSIONED_WEAK_BASE | {
     "__deregister_frame_info",
@@ -272,7 +279,11 @@ class PeError(Exception):
 
 
 class PeFile:
-    """What the checks need of a PE file, read by hand: they run on Linux, macOS and Windows alike."""
+    """What the checks need of a PE file, read by hand: they run on Linux, macOS and Windows alike.
+
+    This is a check of an honest build, not a gate against a hostile file: a module is code, and what it loads with
+    LoadLibrary while it runs is in no table, as with dlopen elsewhere.
+    """
 
     def __init__(self, data: bytes) -> None:
         self.data = data
@@ -284,6 +295,7 @@ class PeFile:
         opt = pe + 24
         if self.u16(opt) != 0x20B:
             raise PeError("not a 64-bit image (PE32+)")
+        self.base = struct.unpack("<Q", self.at(opt + 24, 8))[0]
         self.dll_characteristics = self.u16(opt + 70)
         count = self.u32(opt + 108)
         if optional_size < 112 + 8 * count:
@@ -378,7 +390,7 @@ def check_windows(args: argparse.Namespace, expected: set[str]) -> list[str]:
         low = dep.lower()
         if low == "msvcrt.dll":
             errors.append("dependency violation: imports msvcrt.dll, a second C runtime beside the UCRT")
-        elif low not in WINDOWS_DLLS and not low.startswith(WINDOWS_DLL_PREFIX):
+        elif low not in WINDOWS_DLLS:
             errors.append(f"dependency violation: imports {dep}, which is not one of Windows' own libraries on the list")
 
     missing = sorted(expected - exported)
@@ -393,6 +405,9 @@ def check_windows(args: argparse.Namespace, expected: set[str]) -> list[str]:
         errors.append("ASLR violation: the library cannot be moved in memory (DYNAMIC_BASE and relocations)")
     if not pe.dll_characteristics & 0x20:
         errors.append("ASLR violation: the full address range is not used (HIGH_ENTROPY_VA)")
+    elif pe.base < 1 << 32:
+        # Windows moves such an image within the low 4 GB, whatever the flag says (measured on Windows 11).
+        errors.append(f"ASLR violation: the full address range is not used (the image's base {pe.base:#x} is below 4 GB)")
     if not pe.dll_characteristics & 0x100:
         errors.append("DEP violation: data may be executed (NX_COMPAT is missing)")
     for name, _, _, _, _, flags in pe.sections:

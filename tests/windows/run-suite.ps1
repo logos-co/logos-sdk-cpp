@@ -3,7 +3,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File run-suite.ps1 [-Out DIR]
 #
-# One line for each step, "ok" or "FAIL", and at the end PASSED or FAILED; the exit code says the same. It writes
+# One line for each step, "ok" or "FAIL", and at the end PASSED with the number of steps, or FAILED; the exit code says
+# the same. A step that is missing is a failure: the build wrote how many there are (data\rows.count). It writes
 # only below -Out (a new directory beside it by default), installs nothing and needs no rights.
 param([string]$Out = (Join-Path $PSScriptRoot 'out'), [int]$UnitLimit = 900)
 $ErrorActionPreference = 'Stop'
@@ -11,8 +12,8 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $bin = Join-Path $root 'bin'; $lib = Join-Path $root 'lib'; $data = Join-Path $root 'data'
 New-Item -ItemType Directory -Force $Out | Out-Null
-$script:failed = 0
-function Good([string]$what) { "ok   $what" }
+$script:failed = 0; $script:good = 0
+function Good([string]$what) { $script:good++; "ok   $what" }
 function Bad([string]$what) { $script:failed++; "FAIL $what" }
 
 # Runs a program with its output in files, for at most -Limit seconds; its exit code, or 'no end'.
@@ -60,6 +61,7 @@ foreach ($v in 'unit', 'unit-noexc') {
 Step 'oracle' (Join-Path $bin 'oracle.exe') @((Join-Path $data 'vectors.tsv'), (Get-Content (Join-Path $data 'vectors.count')))
 $code = Run 'diff_verdict' (Join-Path $bin 'diff_verdict.exe') @((Join-Path $data 'corpus.hex'), (Join-Path $Out 'verdicts.txt'))
 if ($code -ne 0) { Bad "differential: a decoded input did not re-encode ($code)" }
+elseif (-not (Text (Join-Path $data 'nim-verdicts.txt'))) { Bad "differential: the Nim kit's verdicts are missing" }
 elseif ((Text (Join-Path $Out 'verdicts.txt')) -ceq (Text (Join-Path $data 'nim-verdicts.txt'))) {
     Good "differential: $(@(Get-Content (Join-Path $data 'corpus.hex')).Count) inputs x 3 option sets, verdicts and offsets equal to the Nim kit's"
 }
@@ -67,6 +69,7 @@ else { Bad "differential: verdicts differ from the Nim kit's" }
 Step 'schema' (Join-Path $bin 'schema_check.exe') @('check', (Join-Path $data 'schema-corpus.tsv'), (Join-Path $data 'schema-verdicts.txt'))
 Step 'renders' (Join-Path $bin 'link.exe')
 Step 'marked' (Join-Path $bin 'marked_call.exe')
+Step 'windows-first' (Join-Path $bin 'windows_first.exe')
 
 # 3. The layout of the C interface: this C compiler, this C++ compiler and Linux's agree.
 $null = Run 'layout_c' (Join-Path $bin 'probe_c.exe'); $null = Run 'layout_cpp' (Join-Path $bin 'probe_cpp.exe')
@@ -99,7 +102,8 @@ foreach ($v in 'exc', 'noexc') {
         if ($module -eq 'idle_module') { $with[0] = '--one-idle' }
         if ($module -eq 'watch_module' -and $f.Directory.Name -eq 'shared') {  # it reads its commands from its state directory
             $state = Join-Path $Out "watch-$v"; New-Item -ItemType Directory -Force $state | Out-Null
-            $null = Run "watch-commands-$v" (Join-Path $bin 'watch_commands.exe')
+            $code = Run "watch-commands-$v" (Join-Path $bin 'watch_commands.exe')
+            if ($code -ne 0) { Bad "watch-commands-$v ($code)" }
             Copy-Item (Join-Path $Out "watch-commands-$v.out.txt") (Join-Path $state 'watch.cmd')
             $with += $state
         }
@@ -113,5 +117,7 @@ foreach ($module in 'conform_probe_module', 'sensor_module') {  # the confined o
 }
 Step 'one-template' (Join-Path $bin 'test_coload.exe') @('--one', (Join-Path $lib 'libgreeter_module.dll'), 'greeter_module')
 
-if ($script:failed -eq 0) { 'PASSED suite'; exit 0 }
+$expected = [int](Get-Content (Join-Path $data 'rows.count'))
+if ($script:good + $script:failed -ne $expected) { Bad "$($script:good + $script:failed) steps of $expected" }
+if ($script:failed -eq 0) { "PASSED suite: $($script:good) steps"; exit 0 }
 "FAILED suite: $($script:failed) step(s)"; exit 1

@@ -78,9 +78,10 @@ inline int run_all(const char* suite) {
         c.fn();
         if (failures() != before) std::printf("     in %s\n", c.name);
     }
-    std::printf("%s %s: %zu tests, %d checks, %d failed\n", failures() == 0 ? "PASSED" : "FAILED", suite,
-                ran, checks().load(), failures().load());
-    return failures() == 0 ? 0 : 1;
+    const bool passed = ran != 0 && failures() == 0;
+    std::printf("%s %s: %zu tests, %d checks, %d failed\n", passed ? "PASSED" : "FAILED", suite, ran,
+                checks().load(), failures().load());
+    return passed ? 0 : 1;
 }
 
 }  // namespace check

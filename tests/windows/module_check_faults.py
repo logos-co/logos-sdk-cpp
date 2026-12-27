@@ -45,6 +45,20 @@ def renamed(old: bytes, new: bytes) -> bytes:
     return data.replace(old + b"\0", new.ljust(len(old) + 1, b"\0"))
 
 
+def with_delayed_import() -> bytes:
+    """One entry in the table of delayed imports, in the unused end of a section. Its library is an existing text."""
+    out = bytearray(data)
+    for _, _, va, size, raw in sections:
+        at = data.find(bytes(72), raw, raw + size)
+        if at < 0:
+            continue
+        at = (at + 7) & ~7
+        struct.pack_into("<II", out, at, 1, name_rva)
+        struct.pack_into("<II", out, opt + 112 + 8 * 13, va + at - raw, 64)
+        return bytes(out)
+    raise SystemExit("no room for an entry in any section")
+
+
 def exported() -> int:
     return offset(struct.unpack_from("<I", data, opt + 112)[0])
 
@@ -56,6 +70,7 @@ def first_export_name() -> bytes:
 
 flags_at, characteristics_at = opt + 70, pe + 22
 first_name = first_export_name()
+name_rva = struct.unpack_from("<I", data, offset(struct.unpack_from("<I", data, exported() + 32)[0]))[0]
 code_section = sections[0][0]
 export_rva = struct.unpack_from("<I", data, opt + 112)[0]
 first_function = offset(struct.unpack_from("<I", data, exported() + 28)[0])
@@ -67,11 +82,16 @@ faults = [
     ("ASLR without relocations", patched(opt + 112 + 8 * 5 + 4, "<I", lambda _: 0), "cannot be moved in memory"),
     ("relocations stripped", patched(characteristics_at, "<H", lambda v: v | 0x1), "cannot be moved in memory"),
     ("ASLR in the low addresses only", patched(flags_at, "<H", lambda v: v & ~0x20), "HIGH_ENTROPY_VA"),
+    ("a base in the low addresses", patched(opt + 24, "<Q", lambda _: 0x10000000), "is below 4 GB"),
     ("no DEP", patched(flags_at, "<H", lambda v: v & ~0x100), "NX_COMPAT"),
     ("code that can be written", patched(code_section + 36, "<I", lambda v: v | 0x80000000), "both writable and executable"),
     ("the old C runtime", renamed(b"KERNEL32.dll", b"msvcrt.dll"), "imports msvcrt.dll"),
     ("a library of Qt", renamed(b"KERNEL32.dll", b"Qt6Core.dll"), "imports Qt6Core.dll"),
     ("a library that Windows has, but not on the list", renamed(b"KERNEL32.dll", b"winhttp.dll"), "imports winhttp.dll"),
+    ("a name that only looks like the C runtime's", renamed(b"api-ms-win-crt-heap-l1-1-0.dll", b"api-ms-win-crt-help-l1-1-0.dll"), "imports api-ms-win-crt-help-l1-1-0.dll"),
+    ("a delayed import", with_delayed_import(), f"imports {first_name.decode()}"),
+    ("an export without a name", patched(exported() + 24, "<I", lambda v: v - 1), "export without a name"),
+    ("a 32-bit image", patched(opt, "<H", lambda _: 0x10B), "not a 64-bit image"),
     ("an export under another name", renamed(first_name, first_name[:-1] + b"_"), "missing expected exported symbols"),
     ("an export passed on", patched(first_function, "<I", lambda _: export_rva + 40), "passed on to another library"),
     ("cut short", data[: len(data) // 8], "not a library that Windows can load"),

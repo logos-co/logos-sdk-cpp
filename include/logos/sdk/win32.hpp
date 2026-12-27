@@ -2,8 +2,8 @@
 //
 // [IMPL] Declared here, and not by <windows.h>: that header defines macros such as `min`, `near`, `small` and
 // `ERROR`, and every module's author, and every name of a contract, would get them with the SDK. The declarations
-// have names of the SDK's own, bound to the system's symbols, so a module may include <windows.h> as well, before
-// the SDK or after it.
+// have names of the SDK's own, bound to the system's symbols, so a module may include <windows.h> as well: after the
+// SDK, or before it with NOMINMAX defined.
 #ifndef LOGOS_SDK_WIN32_HPP
 #define LOGOS_SDK_WIN32_HPP
 

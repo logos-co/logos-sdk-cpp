@@ -143,7 +143,8 @@ folder of the *program*, not beside the DLL, so a library that you put next to y
 - `SHARED_RUNTIME` is refused.
 - **The export list is the `.map` file.** `logos_configure_module_target` writes the `.def` file that the linker
   wants from it.
-- ASLR with the full address range and DEP are on. `logos-module-check` refuses a DLL without them.
+- ASLR with the full address range and DEP are on. `logos-module-check` refuses a DLL without them, and one whose
+  image base you set below 4 GB: Windows then keeps it in the low addresses.
 - The SDK does not include `<windows.h>`, whose macros (`min`, `near`, `ERROR`, …) could meet the names of your
   contract. If you include it, define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` before.
 - **The process's code page can be UTF-8,** by the manifest of the program that loads your module, whatever the
