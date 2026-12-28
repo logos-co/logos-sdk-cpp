@@ -226,7 +226,7 @@ let
 
   # The unit suites with libc++ and AddressSanitizer. Only this pair knows a container's size: libc++ marks the memory
   # past it, and a read or write there is reported although it is inside the allocation. The Linux legs and the
-  # sanitizer steps of `.github/workflows/ci.yml` have libstdc++, which marks nothing. On Linux only: one system is
+  # sanitizer steps of `.github/workflows/nightly.yml` have libstdc++, which marks nothing. On Linux only: one system is
   # enough for it, and the Darwin legs have libc++ without the sanitizer.
   libcxxAsan = pkgs.llvmPackages_21.libcxxStdenv.mkDerivation {
     name = "clang21-libcxx-asan";
@@ -314,7 +314,7 @@ in
       default = report;
     }
     # Packages, and not checks: the first build of them builds the Windows compiler, which takes longer than the
-    # job of `nix flake check` may (.github/workflows/windows.yml has a job of its own).
+    # job of `nix flake check` may (.github/workflows/nightly.yml has a job of its own).
     // lib.optionalAttrs forWindows {
       windows-test-suite = windows.suite;
       windows-template-module = windows.suite.template;

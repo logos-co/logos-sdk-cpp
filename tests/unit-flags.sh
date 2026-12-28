@@ -1,5 +1,5 @@
 # tests/unit-flags.sh: the flags of every compile of the unit suites. `tests/run-leg.sh` reads them from here, and so
-# do the two sanitizer steps of `.github/workflows/ci.yml`.
+# do the two sanitizer steps of `.github/workflows/nightly.yml`.
 
 # The SDK's own warnings, which the rest of a leg has too.
 warnflags="-Wall -Wextra -Wpedantic -Werror -pthread"

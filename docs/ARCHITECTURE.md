@@ -184,7 +184,7 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 ### CI
 
-`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), and a `sanitizers-linux` job that compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory. `.github/workflows/windows.yml` builds `windows-test-suite`, in a job of its own because the first build of the MinGW compiler takes over 80 minutes; it is left out when only documents change.
+`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), for every push. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory. `.github/workflows/nightly.yml`, at night on master's newest commit and on demand (`gh workflow run nightly.yml`): `sanitizers-linux` compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan, and two jobs build `windows-test-suite`, where the first build of the MinGW compiler takes over 80 minutes, and run it on Windows.
 
 ---
 

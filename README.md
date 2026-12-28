@@ -99,7 +99,7 @@ the Xcode that `xcode-select` names (`DEVELOPER_DIR` is not read). Nothing here 
 suites with exceptions on and off, the runs against the Nim kit, the layout, the probe library with its host, and the
 conformance modules and the template as DLLs, each checked by `logos-module-check`. `run-suite.ps1` in the result runs
 them on a Windows machine. It is a package and not a check, since its first build builds the MinGW compiler;
-`.github/workflows/windows.yml` builds it. Nothing in CI runs it. `lcn-conform` does not run on Windows.
+`.github/workflows/nightly.yml` builds and runs it at night. `lcn-conform` does not run on Windows.
 
 ```sh
 nix build .#report          # every leg of this system

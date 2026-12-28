@@ -1,0 +1,110 @@
+name: Nightly
+
+# What takes too long for every push: the sanitizers, and the tests on Windows. It runs at night on master's
+# newest commit, and on demand:  gh workflow run nightly.yml
+# A night starts no job when a nightly has passed on that commit; after a red one the next night runs again.
+# So the last run's colour is the state of the last commit that had a nightly.
+#
+# Windows: the first build of the MinGW compiler takes more than 80 minutes on GitHub's runners, and no cache has it. The first
+# job builds the tests for Windows and reads every DLL. The second one runs them on Windows, where there is no compiler and no Nix:
+# all that they need is in the directory (docs/MODULE-KIT.md §3).
+on:
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+
+jobs:
+  new:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.new.outputs.run }}
+    steps:
+      - name: Has a nightly passed on this commit?
+        id: new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$GITHUB_SHA&status=success" -q .total_count || echo 0)
+          echo "nightlies that passed on ${GITHUB_SHA:0:8}: $passed"
+          if [ "$EVENT" = schedule ] && [ "$passed" -gt 0 ]; then run=no; else run=yes; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  sanitizers-linux:
+    needs: new
+    if: ${{ needs.new.outputs.run == 'yes' }}
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build core C headers
+        run: nix build --no-update-lock-file -o headers .#packages.x86_64-linux.headers
+      - name: Run unit tests under ASan + UBSan (shared C++ runtime per §4.4 / §6.4)
+        run: |
+          . tests/unit-flags.sh
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            $unitflags \
+            -Iinclude -Iheaders/include -Itests \
+            -o unit_asan tests/unit_main.cpp tests/test_*.cpp
+          ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 ./unit_asan
+      - name: Run unit tests under TSan (shared C++ runtime per §4.4 / §6.4)
+        run: |
+          . tests/unit-flags.sh
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=thread \
+            $unitflags \
+            -Iinclude -Iheaders/include -Itests \
+            -o unit_tsan tests/unit_main.cpp tests/test_*.cpp
+          ./unit_tsan
+
+  windows-build:
+    needs: new
+    if: ${{ needs.new.outputs.run == 'yes' }}
+    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build the tests and the test modules for Windows
+        run: |
+          nix build --no-update-lock-file --print-build-logs .#windows-test-suite
+          mkdir suite && cp -rL result/. suite/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-suite
+          path: suite
+          if-no-files-found: error
+
+  windows-run:
+    needs: windows-build
+    timeout-minutes: 45
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-suite
+          path: suite
+      - name: Run the tests
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File suite\run-suite.ps1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: windows-run
+          path: suite/out
