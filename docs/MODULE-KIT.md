@@ -471,6 +471,8 @@ The C++ choices:
   replacement: nothing is replayed (INTERFACE l.1395), so read the state again where it matters.
   - `renew_now()` renews although nothing is due, for a provider that ends an admission without traffic. It answers
     success when the Runtime renewed the route and the lease has a handle, also when no end moved.
+  - `renewal_failure()` answers the failure of the last renewal or open until one succeeds. In the pause after a failed
+    one `renew_if_due()` answers success, and another thread's use may have run it, so ask this when you show the state.
   - `left_ms()` answers what the handle still has, as far as the lease knows, or that there is no live one. After a
     failed renewal it tells whether events can still arrive.
 - **Replaced handles** stay valid for whoever holds one until their own end. The lease releases one once its end was
