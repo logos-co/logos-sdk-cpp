@@ -37,6 +37,9 @@ This guide explains how to author, build, test, and package Logos native modules
 
    # Typed consumer client (`<stem>_client.hpp`) for a provider you consume:
    logos-cpp-gen client generated/meter_module.lcnbd --out:generated
+
+   # The bridge class of an app that contains the Runtime (§7.2):
+   logos-cpp-gen bridge app_bridge.bridge --bind:meter=generated/meter_module.lcnbd --out:generated
    ```
    `render` writes:
    - `<stem>.hpp`: C++ types, deterministic CBOR codec, schema validators, and `::logos::module::<Module>Base`
@@ -553,6 +556,100 @@ make a new lease, subscribe, and read your state again.
   thread, where `connect_remote` is refused: once `cb` has run, connect from a thread of your own.
 - Under Mutual Runtime Enrollment there is no admission, and such a lease does not end by itself: once the connection
   is lost, each use fails with `TRANSPORT_ERROR`.
+
+### 7.2 A host app's bridge (`HostBridge`)
+
+An app that contains the Runtime (core's `docs/STANDALONE-APP.md`) calls other modules through a small module of its
+own, its bridge. You write neither that module nor its rules. One file, `<module>.bridge`, names the contracts that the
+app uses. The generator here writes the class that the app holds, and core's `lcn-app-config bridge` writes the rules
+that permit exactly those calls. All of this section is our own choice `[IMPL]`; the specs know no host app's bridge.
+
+**Making it.** The class is compiled into the app's own program, on a phone into the app's one library:
+
+```nix
+bridge = logos-sdk-cpp.lib.mkLogosCppHostBridge {
+  system = "aarch64-darwin";
+  moduleName = "app_bridge";                    # the class is logos::host::AppBridge
+  bindings = {
+    meter = { description = ./meter_module.lcnbd; methods = [ "read" ]; };
+    ledger = { description = ./ledger_module.lcnbd; reach = "facade"; };
+  };
+  runtimeControl = [ "list_modules" ];          # what the app itself asks the Runtime; empty when left out
+};
+```
+
+- Put `${bridge}/include` on the include path, beside the SDK's, and compile everything in `${bridge}/src`: the
+  `.cpp` files and one `.c` file. `${bridge}/app_bridge.bridge` is for `lcn-app-config bridge`.
+- `reach` is `local` for a module in the app's own Runtime, which is the default, or `facade` for one on another Runtime
+  that this Runtime presents. Behind a facade the methods with a marked payload are left out, and the class says so in a
+  comment. `open-admission` is part of the file's format, but the generator refuses it for now.
+- `methods` and `events` make the list shorter. The contract's client keeps its other methods, but the Runtime refuses
+  them, and a comment above the accessor names them. An empty `events` list also means that no event arrives.
+- Without Nix, run the commands of `nix/host-bridge.nix` yourself: `lcn-common bridge`, `describe`, `static-table`, and
+  `logos-cpp-gen render`, `client` and
+  `logos-cpp-gen bridge app_bridge.bridge --bind:meter=meter_module.lcnbd --bind:ledger=ledger_module.lcnbd --out:DIR`.
+  It checks each description against the file and refuses one of another contract, or without a named declaration.
+
+**Using it:**
+
+```cpp
+logos::host::BridgeCallbacks callbacks;
+callbacks.on_state = [&](std::string_view alias, const logos::host::BindingState& s) {
+    app.post([&, alias = std::string(alias), s] { app.binding_changed(alias, s); });  // not here: see below
+};
+auto made = logos::host::AppBridge::create(callbacks);        // before logos_runtime_start
+if (!made) return report(made.error());
+std::unique_ptr<logos::host::AppBridge> bridge = std::move(*made);
+logos_runtime_register_binding(runtime, &bridge->binding());  // a phone's app registers its own static table
+// ... logos_runtime_start(...) ...
+if (auto ready = bridge->wait_ready(std::chrono::seconds(10)); !ready) return report(ready.error());
+auto answer = bridge->meter().read({.channel = 3});
+```
+
+- **There is one of a kind in a process.** `create` answers `NOT_READY` while the process has another of the same
+  class. Without one the module's start fails and says so.
+- **Take the client anew for each use,** as `bridge->meter()`. It is a client over a lease (7.1), so renewals, new
+  routes and the safe retries are done for you. A client that you kept answers `NOT_READY` once the Runtime has
+  restarted the bridge's module. So does every call while the module does not run.
+- **`wait_ready(timeout)`** waits until the module runs and every binding has a route. Its failure begins with the
+  binding's alias. `NOT_AUTHORISED` ends the wait at once: the rules refuse the route, or no decision could be obtained.
+  Every other code is tried again until the timeout.
+- **`wake()`** looks at every binding now. Call it when the app comes to the front or the network has changed.
+- **`runtime_control()`** has one method for each name in `runtimeControl`, and no other.
+
+**What `on_state` tells.** One thread for each binding asks its lease every second, also when the app makes no call, so
+an app that only listens keeps its events. It calls `on_state` when something has changed:
+
+| What it says | What it means | What the app does |
+|---|---|---|
+| `Ready`, with a higher `count` | All that the app held of this binding is dead. The first one has 1 | Takes the client, subscribes and reads its state again |
+| `Ready`, with `events_may_be_missing` | Clients and subscriptions go on, but events may have been lost | Reads its state again, and subscribes to nothing |
+| `Ready`, with neither | A failure has passed, and nothing was lost | Shows that it works again |
+| `Failing`, with `failure` | A renewal or a new route failed. It kills nothing | Shows it at most. Calls may fail and events may stop |
+
+- Subscribe on a higher `count` and nowhere else, or the app hears each event twice.
+- The callback runs on the binding's own thread, which renews nothing meanwhile. Note the state there and act on another
+  thread. Every function of the bridge may be called in it but `wait_ready`, which is refused.
+- A subscription has its own `on_end` as well: for the delivery bound, an event that does not decode, or an event that
+  the app may no longer receive. The binding is `Ready` all the same, and only that subscription is over.
+- One gap goes unsaid. When a new handle refuses a carried subscription for some seconds and then takes it, the events of
+  that time are lost, although `Ready` came before. A refusal that stays ends the subscription, and `on_end` tells.
+
+**Threads.** A blocking call waits for the Runtime, and so do subscribing and ending a subscription. Make none of them on
+the thread that draws the app's window, but on another thread of the app's. For a call from the window's thread:
+
+- Keep a `logos::sdk::NonBlockingThreadGuard` on that thread. The SDK then refuses a blocking call there at once with
+  `NOT_READY`, and a prepared call there waits for no renewal. The guard does not refuse a subscribe.
+- Use the prepared form, `prepare_read`. Its completion comes on a thread of the Runtime's, not on the window's.
+
+**The end.** Keep this order:
+
+1. Let go of every client and every `Subscription` that came from the bridge.
+2. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`.
+3. Destroy the bridge, and not inside `on_state`: that ends the process with a message.
+
+A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
+that call still uses until the bridge itself goes. That is why it goes last.
 
 ## 8. Packaging & CMake / Nix Integration
 

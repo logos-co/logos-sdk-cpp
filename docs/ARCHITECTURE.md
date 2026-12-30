@@ -36,7 +36,7 @@
 - **Provider:** a module serving its contract (`provider.hpp`): init, dispatch, typed calls, configuration, events, the deferred provider API, destroy.
 - **Consumer:** a module calling others through routes it opens with Runtime Control (`consumer.hpp`): `RouteSet`, `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>`, `RouteLease`, and generated typed clients.
 
-Beside the headers it ships `logos-cpp-gen`, which renders a binding description into C++ types, codecs, validators, the export lists and the C entry glue; `logos-module-check`, which checks a built library; a CMake package (`LogosSdk`); a Nix function, `lib.mkLogosCppModule`; and a template module.
+Beside the headers it ships `logos-cpp-gen`, which renders a binding description into C++ types, codecs, validators, the export lists and the C entry glue; `logos-module-check`, which checks a built library; a CMake package (`LogosSdk`); two Nix functions, `lib.mkLogosCppModule` for a module and `lib.mkLogosCppHostBridge` for the bridge of an app that contains the Runtime; and a template module.
 
 ### What It Is Not
 
@@ -58,7 +58,7 @@ flowchart TB
 
   subgraph ThisRepo["logos-sdk-cpp"]
     HDRS["include/logos/sdk/*.hpp\n(provider, consumer, codec, runtime)"]
-    GEN["logos-cpp-gen\n(render, client, sources, schema)"]
+    GEN["logos-cpp-gen\n(render, client, bridge, sources, schema)"]
     CHECK["logos-module-check"]
     PKG["LogosSdk CMake package,\nlib.mkLogosCppModule"]
   end
@@ -112,7 +112,7 @@ The repository keeps no spectrace ledger; it is checked by `lcn-conform` and by 
 
 | Path | Role |
 |---|---|
-| `include/logos/sdk/` | The SDK, namespace `logos::sdk`, hidden visibility; `sdk.hpp` includes all. |
+| `include/logos/sdk/` | The SDK, namespace `logos::sdk`, hidden visibility; `sdk.hpp` includes all but `host_bridge.hpp`. |
 | `config.hpp` | The C++20 floor, `LOGOS_SDK_EXCEPTIONS`, `LOGOS_SDK_HIDDEN`, `fatal` and `LOGOS_SDK_REQUIRE`. |
 | `abi.hpp` | `logos_types.h` and its C++ view: `ErrorCode`, limits, ABI versions, views, layout `static_assert`s. |
 | `expected.hpp` | `Expected<T, E>` (C++20 has no `std::expected`); `Result<T>` is `Expected<T, Failure>`. |
@@ -126,13 +126,14 @@ The repository keeps no spectrace ledger; it is checked by `lcn-conform` and by 
 | `provider.hpp` | ABI checks, `Services`, `Invocation`, `ModuleInit`, the entry helpers the generated exports call, shared and confined. |
 | `lease_term.hpp` | How long a lease's handle lives and when to renew it: plain values, no I/O. |
 | `consumer.hpp` | `RouteSet`, `RemoteRuntimeControl`, `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>`, `RouteLease`, `ClientRoute`. |
+| `host_bridge.hpp` | Namespace `logos::host`: the part of a host app's bridge that is the same for every app, over one `RouteLease` for each contract (MODULE-KIT §7.2). |
 | `codec.hpp`, `schema.hpp` | `Box<T>`, coders, `decode<T>` / `encode<T>`, `wipe_typed`; schema tables and validator. |
 | `gen/` | Committed renders shipped with the SDK: the common schema, `lcn.storage_fetch`, Runtime Control. |
 | `cmake/LogosSdkConfig.cmake` | The hand-written CMake package config; `nix/c6.nix` writes its version file. |
 | `VERSION` | The SDK's version, which the CMake version file carries. |
-| `tools/logos-cpp-gen/` | The renderer: CLI, description reader, model, `render.hpp`, schema response, and its reader's own render of the format's description. |
+| `tools/logos-cpp-gen/` | The renderer: CLI, description reader, model, `render.hpp`, schema response, `bridge.hpp` (a host app's bridge), and its readers' own renders of the two formats' descriptions. |
 | `tools/logos-module-check.py` | Binary checker of a built module library. |
-| `nix/` | `checks.nix` (compiler legs, headers, oracle, report, `lib`, dev shell), `c2.nix` (renderer, goldens, differentials), `c3.nix`–`c6.nix` (conformance and packaging), `mkLogosCppModule.nix`, `mobile.nix`, `mobile-module.nix`, iOS build scripts. |
+| `nix/` | `checks.nix` (compiler legs, headers, oracle, report, `lib`, dev shell), `c2.nix` (renderer, goldens, differentials), `c3.nix`–`c6.nix` (conformance and packaging), `mkLogosCppModule.nix`, `host-bridge.nix`, `mobile.nix`, `mobile-module.nix`, iOS build scripts. |
 | `template/` | `greeter_module`: CMake project, contract, implementation, README. |
 | `tests/` | Unit suites (one program with its own harness), oracle and differential drivers, C/C++ layout, the probe library and C host, renderer checks, test modules, goldens, Nim verdict programs, `run-leg.sh`. |
 
@@ -162,13 +163,17 @@ The package prefix (`packages.logos-sdk-cpp`) holds `include/logos/…`, `includ
 
 A Nix function for module projects: given `pname`, `src`, `moduleName`, `libName`, the generated `exportsFile` and `descFile`, `placement` (default `direct`), `sharedRuntime`, a `stdenv` (default gcc 15 on Linux, clang 21 on macOS) and optionally a phone `target` or a Windows package set `windowsPkgs`, it builds the library with CMake against the SDK prefix, runs `logos-module-check` in its check phase, installs `lib/lib<libName>.<ext>`, and exposes `passthru.conformCheck` (`lcn-conform check`). Generating the description and the render is the module project's step, done before.
 
+### `lib.mkLogosCppHostBridge`
+
+From the binding descriptions of the contracts that an app uses, the sources of its bridge: `include/` (the class, the clients, the types, the C headers), `src/` (to compile into the app's program), `<module>.bridge` (for core's `lcn-app-config bridge`) and `<module>.lcnbd` (the bridge's own module, a lifecycle and nothing else). It compiles nothing. Arguments: `moduleName`, `bindings`, `runtimeControl`, `forApple` (MODULE-KIT §7.2).
+
 ### Flake Outputs
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 | Output | Contents |
 |---|---|
-| `lib` | `mkLogosCppModule`, `mobileTargets`, and on x86_64 Linux `mkWindowsTestSuite`. |
+| `lib` | `mkLogosCppModule`, `mkLogosCppHostBridge`, `mobileTargets`, and on x86_64 Linux `mkWindowsTestSuite`. |
 | `packages` | `logos-sdk-cpp` (the prefix), `logos-module-check`, `cppGen` (the renderer), each compiler leg, the `c3-*`…`c6-*` suites, the renderer's derivations (`described`, `rendered`, `goldens`, `schemaResponses`, `accessRoots`, …), `report` (default), the Android template builds and `windows-test-suite` on x86_64 Linux. |
 | `checks` | Compiler legs, `c3`–`c6`, the renderer checks, and the Android template builds. |
 | `apps` | On `aarch64-darwin`: `build-ios-template`, `build-ios-template-framework`. |
@@ -176,15 +181,16 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 
 ### Checks
 
-- **Compiler legs** (`tests/run-leg.sh`): Linux gcc 13, 14, 15 and clang 18, 21; macOS clang 18, 21; C++20 everywhere, C++23 on gcc 15 and clang 21, `-fno-exceptions` on all but gcc 14. Each leg runs the unit suites, the 231 oracle vectors, a differential against the Nim decoder (100,000 inputs plus 200 nested), the C versus C++ layout of `logos_types.h`, and a probe library built as a module and loaded three times by a C host (on Linux again with a shared C++ runtime). It then runs the renderer checks: every render compiled alone and in two translation units, the schema differential, erasure of a marked method's payload, and a module library per binding.
+- **Compiler legs** (`tests/run-leg.sh`): Linux gcc 13, 14, 15 and clang 18, 21; macOS clang 18, 21; C++20 everywhere, C++23 on gcc 15 and clang 21, `-fno-exceptions` on all but gcc 14. Each leg runs the unit suites, the 231 oracle vectors, a differential against the Nim decoder (100,000 inputs plus 200 nested), the C versus C++ layout of `logos_types.h`, and a probe library built as a module and loaded three times by a C host (on Linux again with a shared C++ runtime). It then runs the renderer checks: every render compiled alone and in two translation units, the schema differential, erasure of a marked method's payload, and a module library per binding. Last it builds the bridge that `lib.mkLogosCppHostBridge` makes of four test contracts and starts it through its module's real `_MODULE_init` over a stand-in for the Runtime (`tests/host_bridge/`), and compiles one with odd names.
 - **Renderer** (`nix/c2.nix`): `cppGen` builds the renderer and checks it refuses format versions other than 1; `described` re-describes every description from the sources it carries, byte for byte; `goldens` compares renders with the committed ones; `schemaResponses` and `accessRoots` compare the renderer's schema responses and the clients' declaration roots with `logos-sdk-common`'s, and `schemaResponses` reads each client's root with the pattern that apps use at build time too; `clientNames` compiles the client of a contract whose methods have the names of the client's own members; `oneContract` holds each client to one contract, compares an interface described alone with the interface of a module, and expects the refusals.
+- **A host app's bridge:** `cppGen` also runs `tests/c2/refuse_bridge.cpp`, every refusal of `logos-cpp-gen bridge`; `hostBridge` compares the test bridge with the committed one and expects the refusals of `lib.mkLogosCppHostBridge`. Nothing here starts a real Runtime.
 - **Conformance:** `c3` (eight shared-mode providers: `lcn-conform check`, vectors, `coload` across gcc and clang), `c4` (confined with the deferred API), `c5` (the consumer `watch_module` under `lcn-conform consumer --delivery-bound --lease` and `--lease-remote`, and confined under `--lease-confined`), `c6` (the template through `mkLogosCppModule`, `logos-module-check` over every test module, on Linux gcc and clang modules in a process with the shared C++ runtime preloaded, and `c6-package-consumer`: every header the prefix ships compiled alone with only the prefix's `include/` on the path, as C++20 and the C headers as C11, and a CMake project that finds the package by version, is refused the next minor version for that version (the check reads CMake's reason: the version asked for, and the package considered with its version), and builds and runs a program including every shipped header).
 - **Mobile:** the template for Android `x86_64` and `arm64-v8a` (with and without exceptions, and once with the NDK's shared C++ runtime), on x86_64 Linux; the iOS apps build device and simulator frameworks on an arm64 Mac.
-- **Windows** (`nix/windows.nix`, a package and not a check): the unit suites, the differentials, the layout, the probe library and its host, the provider test and the conformance modules, built with MinGW-w64 and the UCRT; `logos-module-check` over every DLL, and over a good one with each fault planted in it. `tests/windows/run-suite.ps1` runs them on a Windows machine.
+- **Windows** (`nix/windows.nix`, a package and not a check): the unit suites, the differentials, the layout, the probe library and its host, the provider test, the test bridge and the conformance modules, built with MinGW-w64 and the UCRT; `logos-module-check` over every DLL, and over a good one with each fault planted in it. `tests/windows/run-suite.ps1` runs them on a Windows machine.
 
 ### CI
 
-`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), for every push. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory. `.github/workflows/nightly.yml`, at night on master's newest commit and on demand (`gh workflow run nightly.yml`): `sanitizers-linux` compiles the unit suites with the runner's `g++` under ASan with UBSan and under TSan, and two jobs build `windows-test-suite`, where the first build of the MinGW compiler takes over 80 minutes, and run it on Windows.
+`.github/workflows/ci.yml`: `nix flake check` on x86_64 Linux and aarch64 macOS (the Android template builds run there as checks; iOS is not built in CI), for every push. The flake's check `clang21-libcxx-asan` runs them on Linux with libc++ and ASan, the one pair that reports a write past a container's size inside its memory. `.github/workflows/nightly.yml`, at night on master's newest commit and on demand (`gh workflow run nightly.yml`): `sanitizers-linux` compiles the unit suites and the test bridge with the runner's `g++` under ASan with UBSan and under TSan, and two jobs build `windows-test-suite`, where the first build of the MinGW compiler takes over 80 minutes, and run it on Windows.
 
 ---
 
@@ -195,6 +201,7 @@ Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`.
 ```text
 logos-cpp-gen render DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api] [--client]
 logos-cpp-gen client DESCRIPTION.lcnbd --out:DIR
+logos-cpp-gen bridge APP.bridge --bind:ALIAS=DESCRIPTION.lcnbd ... --out:DIR
 logos-cpp-gen stubs  DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api]   (tests)
 logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR   (the carried CDDL sources and describe.args)
 logos-cpp-gen schema DESCRIPTION.lcnbd              (the schema response, hex)
@@ -204,11 +211,15 @@ logos-cpp-gen schema DESCRIPTION.lcnbd              (the schema response, hex)
 
 A binding description (`.lcnbd`), format `logos-binding-description` version 1, written by `lcn-common describe` from the module's CDDL contract. The reader reads `format` and `version` first and refuses any version but 1, naming both. The reader is itself generated: it decodes through `gen/lcn_NS_description.hpp`, this renderer's render of the format's own description, and a renderer built over it renders that file again unchanged. A changed format needs that bootstrap re-run.
 
+For `bridge`, a host app's `.bridge` file as well (format `logos-host-bridge`, written by `lcn-common bridge`), read in the same way through `gen/lcn_NS_bridge.hpp`, and one description for each of its bindings.
+
 ### Outputs
 
 - **`<stem>.hpp`:** C++ types (a map becomes a struct; a choice an `enum class` or a struct holding a `std::variant` with `kind()`; a list a `std::vector`; `tstr` a `std::string`; `bstr` a byte vector or `std::array`; a recursive edge a `logos::sdk::Box`), `Codec<T>` specializations, schema tables in `logos::sdk::gen::doc_<ns>`, and, for a module binding, the provider base class `logos::module::<Module>Base` and the factory declaration.
 - **For a module binding:** `<stem>.map` (GNU version script) and `<stem>.exp` (ld64 list), and `<stem>_module.cpp` with the `extern "C"` exports, dispatch by bare method name, the optional async dispatch and `logos_async_provider_api_t` table, and the typed `_CALL_` functions with their C-in, C-out converters.
 - **With `--client` or `client`:** `<stem>_client.hpp` with `logos::client::<Module>Client`, for the description's primary contract alone (G1416). The call of a method named by a C++ keyword, or `contract_root` or `schema_response`, has a trailing `_`; so has one that begins with `method_root_` or `event_root_`.
+
+- **For `bridge`:** `<module>_host.hpp` and `<module>_host.cpp` with `logos::host::<Module>`: a typed accessor for each binding over `logos::host::HostBridge`, the request lists of its routes, the named Runtime Control methods, and the factory of the bridge's own module.
 
 The exported symbol set comes from the description's binding, not from the renderer, and an unknown symbol kind is an error. Contract roots, document roots and declaration roots are copied from the description. The only bytes the renderer computes are the `logos.schema_response`, and the `schemaResponses` check holds them to `logos-sdk-common`. There is no regeneration script: committed renders are compared byte for byte with fresh ones by the `goldens` check.
 

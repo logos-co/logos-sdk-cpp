@@ -53,6 +53,7 @@ Its own reader is its render of the format's description (`gen/`).
 
 `docs/MODULE-KIT.md` is the guide for module authors. `template/` is a module to start from, built with
 CMake (`cmake/LogosSdkConfig.cmake`) or with the flake's `lib.mkLogosCppModule`.
+An app that contains the Runtime gets its bridge to the modules from `lib.mkLogosCppHostBridge` (§7.2 there).
 `tools/logos-module-check.py` (`logos-module-check`) checks a built module library: its exports, its C++
 runtime, its symbol versions and its run path; and a DLL for Windows: its exports, that it needs only Windows'
 own libraries, ASLR and DEP.
