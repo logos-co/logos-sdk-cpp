@@ -82,15 +82,17 @@ let
     ${copyAll sdkOnly}
   '';
 
-  # The C header of the format's own description, which the renderer's reader includes: `lcn-common
-  # describe` on logos-sdk-common's description.cddl, which must write the committed description
-  # unchanged.
+  # The C headers of the two formats that the renderer reads, descriptions and bridge files, which its
+  # readers include: `lcn-common describe` on logos-sdk-common's CDDL, which must write the committed
+  # descriptions unchanged.
   readerHeaders = pkgs.runCommand "c2-reader-headers" { nativeBuildInputs = [ lcnCommon ]; } ''
     mkdir -p $out/include o
-    cp ${common}/logos_sdk_common/codegen/description.cddl .
-    lcn-common describe --out:o description.cddl
-    cmp o/lcn_NS_description.lcnbd ${common}/logos_sdk_common/codegen/lcn_NS_description.lcnbd
-    cp o/lcn_NS_description_types.h $out/include/
+    for f in description bridge; do
+      cp ${common}/logos_sdk_common/codegen/$f.cddl .
+      lcn-common describe --out:o $f.cddl
+      cmp o/lcn_NS_$f.lcnbd ${common}/logos_sdk_common/codegen/lcn_NS_$f.lcnbd
+      cp o/lcn_NS_''${f}_types.h $out/include/
+    done
   '';
 
   cxxflags = "-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror";
@@ -115,11 +117,14 @@ let
     buildPhase = ''
       mkdir pins
       {
-        echo "// The pinned logos-sdk-common's logos_common.lcnbd and logos.runtime_control root, written by nix/c2.nix."
+        echo "// The pinned logos-sdk-common's logos_common.lcnbd, logos_runtime_control.lcnbd and logos.runtime_control"
+        echo "// root, written by nix/c2.nix."
         echo "namespace lcg {"
-        echo "inline constexpr unsigned char kSdkCommonDescription[] = {"
-        od -An -v -tx1 ${descriptions}/logos_common.lcnbd | sed 's/[0-9a-f][0-9a-f]/0x&,/g'
-        echo "};"
+        for d in "kSdkCommonDescription logos_common" "kSdkRuntimeControlDescription logos_runtime_control"; do
+          echo "inline constexpr unsigned char ''${d% *}[] = {"
+          od -An -v -tx1 ${descriptions}/''${d#* }.lcnbd | sed 's/[0-9a-f][0-9a-f]/0x&,/g'
+          echo "};"
+        done
         echo "inline constexpr unsigned char kSdkRuntimeControlRoot[32] = {"
         sed 's/../0x&,/g' ${rcSchemaRootHex}
         echo "};"
@@ -131,6 +136,8 @@ let
         tests/c2/refuse_version.cpp
       c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Ipins -Itools -o refuse_names \
         tests/c2/refuse_names.cpp
+      c++ ${toolflags} -Iinclude -I${headers}/include -I${readerHeaders}/include -Ipins -Itools -o refuse_bridge \
+        tests/c2/refuse_bridge.cpp
     '';
     doCheck = true;
     checkPhase = ''
@@ -138,6 +145,7 @@ let
       for d in ${descriptions}/*.lcnbd; do ./refuse_version $d; ./refuse_names $d; done
       ./refuse_names --cases ${descriptions}/*.lcnbd
       ./refuse_names --fixtures ${badNames}/bad_names.tsv
+      ./refuse_bridge ${common}/logos_sdk_common/testing/generated/app_bridge.bridge ${descriptions}
     '';
     installPhase = ''
       install -Dm755 logos-cpp-gen $out/bin/logos-cpp-gen
@@ -198,7 +206,7 @@ let
       n=$(basename $f)
       case "$n" in
         ${lib.concatStringsSep "|" shippedHeaders}) c=${src}/include/logos/sdk/gen/$n ;;
-        lcn_NS_description.hpp) c=${src}/tools/logos-cpp-gen/gen/$n ;;
+        lcn_NS_bridge.hpp|lcn_NS_description.hpp) c=${src}/tools/logos-cpp-gen/gen/$n ;;
         *) c=${src}/tests/goldens/$n ;;
       esac
       if [ ! -e $c ]; then

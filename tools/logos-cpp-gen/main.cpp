@@ -18,8 +18,13 @@
 //   logos-cpp-gen schema DESCRIPTION.lcnbd
 //       prints, in hex, the `logos.schema_response` of a route that selects the primary contract: the
 //       bytes `<stem>_client.hpp` carries (schema.hpp); `-` for a description with no such contract
+//   logos-cpp-gen bridge APP.bridge --bind:ALIAS=DESCRIPTION.lcnbd ... --out:DIR
+//       writes `<module>_host.hpp` and `<module>_host.cpp`, a host app's bridge (bridge.hpp): one description
+//       for each binding of the file that `lcn-common bridge` wrote. Their clients are `client`'s, and the
+//       module's base class is `render`'s, from the module's own description
 //
 // A description of another format version is refused, naming both versions (G601).
+#include "bridge.hpp"
 #include "read.hpp"
 #include "render.hpp"
 
@@ -29,6 +34,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -38,7 +44,8 @@ int usage() {
                  "       logos-cpp-gen client DESCRIPTION.lcnbd --out:DIR\n"
                  "       logos-cpp-gen stubs DESCRIPTION.lcnbd --out:DIR [--confined] [--async-api]\n"
                  "       logos-cpp-gen sources DESCRIPTION.lcnbd --out:DIR\n"
-                 "       logos-cpp-gen schema DESCRIPTION.lcnbd\n";
+                 "       logos-cpp-gen schema DESCRIPTION.lcnbd\n"
+                 "       logos-cpp-gen bridge APP.bridge --bind:ALIAS=DESCRIPTION.lcnbd ... --out:DIR\n";
     return 2;
 }
 
@@ -114,6 +121,40 @@ void sources(const lcg::Description& d, const std::string& out) {
     write_file(out + "/describe.args", args);
 }
 
+int bridge(const std::string& input, const std::vector<std::string>& args) {
+    std::string out;
+    std::vector<std::pair<std::string, std::string>> binds;  // alias, file
+    for (const std::string& arg : args) {
+        const std::size_t eq = arg.find('=');
+        if (arg.rfind("--out:", 0) == 0) {
+            out = arg.substr(6);
+        } else if (arg.rfind("--bind:", 0) == 0 && eq != std::string::npos) {
+            binds.emplace_back(arg.substr(7, eq - 7), arg.substr(eq + 1));
+        } else {
+            return usage();
+        }
+    }
+    if (out.empty()) return usage();
+    std::string at = input;
+    try {
+        const lcg::bridge::Bridge b = lcg::bridge::read(read_file(input));
+        std::vector<lcg::bridge::Given> given;
+        for (const auto& [alias, file] : binds) {
+            at = file;
+            given.push_back({alias, base_name(file), lcg::read(read_file(file))});
+        }
+        at = input;
+        const lcg::bridge::Written w =
+            lcg::bridge::render(b, base_name(input), given, lcg::read(lcg::kSdkRuntimeControlDescription));
+        write_file(out + "/" + w.header_name, w.header);
+        write_file(out + "/" + w.source_name, w.source);
+    } catch (const std::exception& e) {
+        std::cerr << "logos-cpp-gen: " << at << ": " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -129,6 +170,7 @@ int main(int argc, char** argv) {
     }
     if (argc < 4) return usage();
     const std::string command = argv[1], input = argv[2];
+    if (command == "bridge") return bridge(input, std::vector<std::string>(argv + 3, argv + argc));
     std::string out;
     lcg::RenderOptions opts;
     for (int i = 3; i < argc; ++i) {

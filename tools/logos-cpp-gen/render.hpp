@@ -186,6 +186,52 @@ public:
         return client_header(header_name());
     }
 
+    // What a host app's bridge (bridge.hpp) needs of the contract that this description's client is for: the names in
+    // `<stem>_client.hpp`, and its methods and events in the description's order.
+    struct ClientFacts {
+        struct Declared {
+            std::string name;      // a method's bare name, an event's id
+            std::string constant;  // `method_root_<name>`, `event_root_<name>`
+            Bytes root;
+            bool marked = false;  // one of a method's payloads is
+        };
+        std::string cls, header;
+        Bytes contract;
+        std::vector<Declared> methods, events;
+    };
+    ClientFacts client_facts() {
+        index();
+        ClientFacts f;
+        f.cls = client_class_name();
+        f.header = d_.c.stem + "_client.hpp";
+        f.contract = primary_document(d_).root;
+        for (const SurfaceCall* m : of_primary(d_.surface_methods))
+            f.methods.push_back({m->bare, "method_root_" + method_cpp_name(m->bare),
+                                 declared_root(m->doc, m->name, "method"),
+                                 m->sensitive_request || m->sensitive_response});
+        for (const SurfaceEmit* ev : of_primary(d_.surface_events))
+            f.events.push_back(
+                {ev->id, "event_root_" + event_cpp_suffix(*ev), declared_root(ev->doc, ev->id, "event"), false});
+        return f;
+    }
+
+    // One method of the primary contract as a typed call: what bridge.hpp writes for Runtime Control.
+    struct CallFacts {
+        std::string bare, fn, request, response;
+        bool sensitive_request = false, sensitive_response = false;
+    };
+    std::vector<CallFacts> call_facts() {
+        index();
+        std::vector<CallFacts> out;
+        for (const SurfaceCall* m : of_primary(d_.surface_methods))
+            out.push_back({m->bare, method_cpp_name(m->bare), payload_type(m->doc, m->request),
+                           payload_type(m->doc, m->response), m->sensitive_request, m->sensitive_response});
+        return out;
+    }
+
+    static std::string class_name(const std::string& module) { return pascal_ident(module); }
+    static std::string plain_name(const std::string& name) { return escape_cpp(name); }
+
     // For tests only: a failing author factory `create_<module>`, so `<stem>_module.cpp` links
     // (`-z defs`) without a hand-written module implementation.
     std::string stubs() {
@@ -1296,26 +1342,33 @@ private:
         return method_cpp_name(ev.id.substr(ev.id.rfind('.') + 1));
     }
 
+    const Bytes& declared_root(std::uint32_t di, const std::string& name, const char* kind) const {
+        const Declaration& decl = doc(di).declarations[decl_index_.at({di, name})];
+        if (decl.kind != kind) throw RenderError(name + " is not a " + kind + " declaration");
+        if (decl.subtree.size() != 32) throw RenderError(name + ": a subtree root is 32 bytes");
+        return decl.subtree;
+    }
+    std::string payload_type(std::uint32_t di, const std::string& name) const {
+        return type_expr(di, *doc(di).declarations[decl_index_.at({di, name})].body);
+    }
+    std::string client_class_name() const {
+        return pascal_ident(d_.binding ? d_.binding->module : d_.c.stem) + "Client";
+    }
+
     // [SPEC RUNTIME l.3146-3150] The declaration root of each method and event a route selecting the primary
     // contract exposes, which are that contract's own (core's `selectContract`): the schema subtree root the
     // description carries for the declaration, which a route's `access` names. Each follows a comment naming
     // its method or event, and `access` builds one list from them.
     std::string client_access_roots() const {
-        auto subtree = [&](std::uint32_t di, const std::string& name, const char* kind) -> const Bytes& {
-            const Declaration& decl = doc(di).declarations[decl_index_.at({di, name})];
-            if (decl.kind != kind) throw RenderError(name + " is not a " + kind + " declaration");
-            if (decl.subtree.size() != 32) throw RenderError(name + ": a subtree root is 32 bytes");
-            return decl.subtree;
-        };
         std::string b =
             "    // [SPEC RUNTIME §9.3.12] The declaration root of each method and event a route to this contract\n"
             "    // exposes, as the description carries them: what a route's `access` lists name.\n";
         for (const SurfaceCall* m : of_primary(d_.surface_methods))
             b += "    // method `" + m->bare + "`\n    static constexpr std::array<std::uint8_t, 32> method_root_" +
-                 method_cpp_name(m->bare) + " = " + bytes_init(subtree(m->doc, m->name, "method")) + ";\n";
+                 method_cpp_name(m->bare) + " = " + bytes_init(declared_root(m->doc, m->name, "method")) + ";\n";
         for (const SurfaceEmit* ev : of_primary(d_.surface_events))
             b += "    // event `" + ev->id + "`\n    static constexpr std::array<std::uint8_t, 32> event_root_" +
-                 event_cpp_suffix(*ev) + " = " + bytes_init(subtree(ev->doc, ev->id, "event")) + ";\n";
+                 event_cpp_suffix(*ev) + " = " + bytes_init(declared_root(ev->doc, ev->id, "event")) + ";\n";
         b += "\n    // [SPEC RUNTIME §9.3.12] One `access` list (`methods`, `publish_events` or `subscribe_events`)\n"
              "    // from those roots, in the order a route request requires and without duplicates, e.g.\n"
              "    // `r.access.methods = access({method_root_a, method_root_b});`. Leaving a list out permits every\n"
@@ -1330,7 +1383,7 @@ private:
         if (!has_routable_primary(d_)) throw RenderError(no_contract(d_));
         const std::string stem = d_.c.stem;
         const std::string guard = "LOGOS_CPP_GEN_" + stem + "_CLIENT_HPP";
-        const std::string cls = pascal_ident(d_.binding ? d_.binding->module : stem) + "Client";
+        const std::string cls = client_class_name();
 
         std::string b = "// " + stem + "_client.hpp: generated by logos-cpp-gen from " + source_ +
                         " (description format version 1). Do not edit.\n"

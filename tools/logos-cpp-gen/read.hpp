@@ -19,8 +19,9 @@
 #include "model.hpp"
 
 #include "gen/lcn_NS_description.hpp"
-// `kSdkCommonDescription`: the pinned logos-sdk-common's `logos_common.lcnbd`, as bytes. The build
-// writes this file (nix/c2.nix `cppGen`); it is not committed.
+// `kSdkCommonDescription`: the pinned logos-sdk-common's `logos_common.lcnbd`, as bytes, and
+// `kSdkRuntimeControlDescription`, its `logos_runtime_control.lcnbd` (bridge.hpp). The build writes this
+// file (nix/c2.nix `cppGen`); it is not committed.
 #include "sdk_common_description.inc"
 
 #include <logos/sdk/cbor.hpp>
