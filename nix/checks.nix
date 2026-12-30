@@ -134,6 +134,86 @@ let
       ;
   };
 
+  # A host app's bridge, from descriptions to sources.
+  hostBridge = import ./host-bridge.nix {
+    inherit pkgs lcnCommon;
+    inherit (c2) cppGen;
+  };
+  # [IMPL] The bridge of the tests: common's own (`testing/generated/app_bridge.bridge`), without the binding whose
+  # reach this SDK has not yet. Its sources are goldens (`tests/host_bridge/goldens`), away from the
+  # test that includes the header: a compiler would take the one beside it.
+  testBridge = hostBridge.mkLogosCppHostBridge {
+    moduleName = "app_bridge";
+    bindings = {
+      meter.description = "${c2.descriptions}/meter_module.lcnbd";
+      probe = {
+        description = "${c2.descriptions}/conform_probe.lcnbd";
+        methods = [ "counts" ];
+        events = [ ];
+      };
+      ledger = {
+        description = "${c2.descriptions}/ledger_module.lcnbd";
+        reach = "facade";
+      };
+      sensor.description = "${c2.descriptions}/sensor_module.lcnbd";
+    };
+    runtimeControl = [
+      "list_modules"
+      "set_provider_export"
+    ];
+  };
+
+  # Aliases that are C++ keywords or names of the class's own members, bindings with events only, a contract that says
+  # nothing of its own, and no Runtime Control method (tests/host_bridge/names.cpp).
+  testBridgeNames = hostBridge.mkLogosCppHostBridge {
+    moduleName = "names";
+    bindings = {
+      class = {
+        description = "${c2.descriptions}/meter_module.lcnbd";
+        methods = [ ];
+      };
+      create.description = "${c2.descriptions}/sensor_module.lcnbd";
+      binding.description = "${c2.descriptions}/shapes_module.lcnbd";
+      wake.description = "${c2.descriptions}/ledger_module.lcnbd";
+      wait_ready.description = "${c2.descriptions}/tuner_module.lcnbd";
+      runtime_control.description = "${c2.descriptions}/coverage_module.lcnbd";
+      on_worker.description = "${c2.descriptions}/conform_probe.lcnbd";
+      end.description = "${c2.descriptions}/beacon_module.lcnbd";
+      shared.description = "${c2.descriptions}/fetch_fake_module.lcnbd";
+    };
+  };
+
+  # The goldens of the tests' bridge, and what the function itself refuses.
+  hostBridgeCheck =
+    let
+      refused =
+        args:
+        !(builtins.tryEval
+          (hostBridge.mkLogosCppHostBridge ({ moduleName = "app_bridge"; bindings = { }; } // args)).drvPath
+        ).success;
+      meter = extra: { bindings.meter = { description = "${c2.descriptions}/meter_module.lcnbd"; } // extra; };
+      cases = {
+        "a module name with a space" = { moduleName = "app bridge"; };
+        "an alias with a comma" = { bindings."a,b".description = "x"; };
+        "another reach" = meter { reach = "remote"; };
+        "a method with a comma" = meter { methods = [ "read,x" ]; };
+        "an event with a quote" = meter { events = [ "a'b" ]; };
+        "a key that it does not know" = meter { method = [ "read" ]; };
+        "a Runtime Control method with a comma" = { runtimeControl = [ "a,b" ]; };
+      };
+      taken = lib.attrNames (lib.filterAttrs (_: args: !refused args) cases);
+    in
+    assert lib.assertMsg (taken == [ ]) "mkLogosCppHostBridge takes ${lib.concatStringsSep ", " taken}";
+    assert lib.assertMsg (!refused (meter { })) "mkLogosCppHostBridge refuses a plain binding";
+    pkgs.runCommand "host-bridge-goldens" { } ''
+      fail=0
+      for f in include/app_bridge_host.hpp src/app_bridge_host.cpp; do
+        diff -u ${src}/tests/host_bridge/goldens/$(basename $f) ${testBridge}/$f >&2 || fail=1
+      done
+      [ $fail = 0 ] || { echo "the bridge's sources differ from the committed goldens" >&2; exit 1; }
+      touch $out
+    '';
+
   # The template module for Android and iOS (mobile plan M1.7).
   mobile = import ./mobile.nix {
     inherit pkgs mobileAudit;
@@ -159,6 +239,7 @@ let
       ;
     c1 = { inherit oracleVectors corpus nimVerdicts layoutRef; };
     inherit (c6) logosSdkCpp mkLogosCppModule templateGenerated;
+    inherit testBridge;
   };
   forWindows = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 
@@ -186,6 +267,7 @@ let
         export ORACLE_COUNT=$(cat ${oracleVectors}/count) CORPUS=${corpus}/corpus.hex
         export NIM_VERDICTS=${nimVerdicts}/verdicts.txt LAYOUT_REF=${layoutRef}
         ${c2.legEnv}
+        export BRIDGE=${testBridge} BRIDGE_NAMES=${testBridgeNames}
         mkdir work
         cd work
         # As it runs, so that a step that does not end shows where it is.
@@ -266,6 +348,7 @@ in
 {
   lib = {
     inherit (c6) mkLogosCppModule;
+    inherit (hostBridge) mkLogosCppHostBridge;
     # The phone targets `mkLogosCppModule` builds for on this host (nix/mobile-module.nix).
     mobileTargets = c6.mobileModule.targets;
   }
@@ -281,6 +364,8 @@ in
     // c6.packages
     // mobile.packages
     // {
+      inherit testBridge testBridgeNames;
+      hostBridge = hostBridgeCheck;
       inherit (c2)
         descriptions
         readerHeaders
@@ -330,6 +415,7 @@ in
     // lib.optionalAttrs forWindows { windows-refusals = windows.refusals; }
     // {
       inherit (c2) cppGen described goldens schemaResponses accessRoots clientNames oneContract aliasCycle acceptsAdmission;
+      hostBridge = hostBridgeCheck;
     };
   inherit (mobile) apps;
   devShell = pkgs.mkShell {

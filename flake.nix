@@ -61,6 +61,9 @@
               ...
             }@args:
             bySystem.${system}.lib.mkLogosCppModule (builtins.removeAttrs args [ "system" ]);
+          mkLogosCppHostBridge =
+            { system, ... }@args:
+            bySystem.${system}.lib.mkLogosCppHostBridge (builtins.removeAttrs args [ "system" ]);
         };
       packages = forAllSystems (system: bySystem.${system}.packages);
       checks = forAllSystems (system: bySystem.${system}.checks);

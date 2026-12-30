@@ -70,6 +70,7 @@ Step 'schema' (Join-Path $bin 'schema_check.exe') @('check', (Join-Path $data 's
 Step 'renders' (Join-Path $bin 'link.exe')
 Step 'marked' (Join-Path $bin 'marked_call.exe')
 Step 'windows-first' (Join-Path $bin 'windows_first.exe')
+Step 'host-bridge' (Join-Path $bin 'host_bridge.exe')
 
 # 3. The layout of the C interface: this C compiler, this C++ compiler and Linux's agree.
 $null = Run 'layout_c' (Join-Path $bin 'probe_c.exe'); $null = Run 'layout_cpp' (Join-Path $bin 'probe_cpp.exe')

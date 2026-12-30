@@ -19,6 +19,8 @@
 #   C2_STUBS         C2: the test stubs of every binding's hooks
 #   C2_CORPUS        C2: the schema differential's corpus; unset, the leg runs C1's checks only
 #   C2_VERDICTS      C2: the Nim kit's schema verdicts on C2_CORPUS
+#   BRIDGE           a host app's bridge, as nix/checks.nix `testBridge` writes it; unset, the leg leaves it out
+#   BRIDGE_NAMES     the same for `testBridgeNames`
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
@@ -231,6 +233,29 @@ if [ -n "${C2_CORPUS:-}" ]; then
     fi
   done
   say "     $m module libraries export exactly their lists, hooks stubbed"
+fi
+
+# 7. A host app's bridge as `lib.mkLogosCppHostBridge` writes it: started through the table that an app registers, over
+#    the unit suites' mock; and one whose names are C++ keywords or the class's own.
+if [ -n "${BRIDGE:-}" ]; then
+  if $CC $cflags -I"$BRIDGE/include" -c -o bridge_static.o "$BRIDGE/src/app_bridge_static.c" &&
+     $CXX $unitflags -I"$BRIDGE/include" -o host_bridge "$root"/tests/unit_main.cpp \
+       "$root"/tests/host_bridge/test_app_bridge.cpp "$BRIDGE"/src/*.cpp bridge_static.o; then
+    if CHECK_PROGRESS=1 $bound ./host_bridge > host_bridge.txt 2> host_bridge.err; then
+      say "ok   a rendered host bridge: $(tail -1 host_bridge.txt)"
+    else
+      cat host_bridge.txt; tail -1 host_bridge.err; bad "the rendered host bridge"
+    fi
+  else
+    bad "the rendered host bridge does not compile"
+  fi
+  if $CC $cflags -I"$BRIDGE_NAMES/include" -c -o names_static.o "$BRIDGE_NAMES/src/names_static.c" &&
+     $CXX $unitflags -I"$BRIDGE_NAMES/include" -o bridge_names "$root"/tests/host_bridge/names.cpp \
+       "$BRIDGE_NAMES"/src/*.cpp names_static.o && ./bridge_names; then
+    say "ok   a rendered host bridge with names of C++ and of its own class"
+  else
+    bad "the rendered host bridge with names of C++ and of its own class"
+  fi
 fi
 
 if [ $fail = 0 ]; then say "PASSED leg"; else say "FAILED leg"; fi

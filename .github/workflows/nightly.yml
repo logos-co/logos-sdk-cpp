@@ -49,8 +49,11 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - name: Build core C headers
-        run: nix build --no-update-lock-file -o headers .#packages.x86_64-linux.headers
+      - name: Build core C headers, and the host bridge that the tests start through its module's entry
+        run: |
+          for p in headers testBridge described; do
+            nix build --no-update-lock-file -o $p .#packages.x86_64-linux.$p
+          done
       - name: Run unit tests under ASan + UBSan (shared C++ runtime per §4.4 / §6.4)
         run: |
           . tests/unit-flags.sh
@@ -60,6 +63,13 @@ jobs:
             -Iinclude -Iheaders/include -Itests \
             -o unit_asan tests/unit_main.cpp tests/test_*.cpp
           ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 ./unit_asan
+          gcc -std=c11 -g -fsanitize=address,undefined -ItestBridge/include -c testBridge/src/app_bridge_static.c
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=address,undefined -fno-sanitize-recover=all \
+            $unitflags \
+            -Iinclude -ItestBridge/include -Idescribed/include -Itests \
+            -o bridge_asan tests/unit_main.cpp tests/host_bridge/test_app_bridge.cpp testBridge/src/*.cpp app_bridge_static.o
+          ASAN_OPTIONS=detect_leaks=1:strict_string_checks=1 ./bridge_asan
       - name: Run unit tests under TSan (shared C++ runtime per §4.4 / §6.4)
         run: |
           . tests/unit-flags.sh
@@ -69,6 +79,13 @@ jobs:
             -Iinclude -Iheaders/include -Itests \
             -o unit_tsan tests/unit_main.cpp tests/test_*.cpp
           ./unit_tsan
+          gcc -std=c11 -g -fsanitize=thread -ItestBridge/include -c testBridge/src/app_bridge_static.c
+          g++ -std=c++20 -O1 -g -fno-omit-frame-pointer \
+            -fsanitize=thread \
+            $unitflags \
+            -Iinclude -ItestBridge/include -Idescribed/include -Itests \
+            -o bridge_tsan tests/unit_main.cpp tests/host_bridge/test_app_bridge.cpp testBridge/src/*.cpp app_bridge_static.o
+          ./bridge_tsan
 
   windows-build:
     needs: new

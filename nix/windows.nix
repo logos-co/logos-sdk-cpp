@@ -17,6 +17,7 @@
   logosSdkCpp,
   mkLogosCppModule,
   templateGenerated,
+  testBridge,
 }:
 let
   inherit (pkgs) lib;
@@ -38,7 +39,7 @@ let
   ];
   moduleList = lib.concatMapStringsSep ";" (m: "${m.name}|${m.impl}|${m.dir}|${m.out or "shared"}") modules;
   # The steps of run-suite.ps1: one for each module but tuner_module, with exceptions and without, and the others.
-  steps = 21 + 2 * (lib.length modules - 1);
+  steps = 22 + 2 * (lib.length modules - 1);
   moduleIncludes = lib.concatStringsSep ";" [
     "${headers}/include"
     "${c2.described}/include"
@@ -117,6 +118,11 @@ let
         cxx $strict $c2inc -static -o suite/bin/marked_call.exe tests/c2/marked_call.cpp tests/c2/marked_input.cpp \
           tests/test_secret_scan.cpp tests/goldens/ledger_module_module.cpp
         cxx $strict $inc -static -o suite/bin/windows_first.exe tests/windows/windows_first.cpp -lbcrypt
+        # The rendered host bridge, started through the table that an app registers.
+        cc -I${testBridge}/include -c -o work/bridge_static.o ${testBridge}/src/app_bridge_static.c
+        cxx -O2 $unitflags $inc -I${testBridge}/include -I${c2.described}/include -static -o suite/bin/host_bridge.exe \
+          tests/unit_main.cpp tests/host_bridge/test_app_bridge.cpp ${testBridge}/src/*.cpp work/bridge_static.o \
+          -lbcrypt -lwinmm
         cp $C2_CORPUS suite/data/schema-corpus.tsv
         cp $C2_VERDICTS suite/data/schema-verdicts.txt
 
