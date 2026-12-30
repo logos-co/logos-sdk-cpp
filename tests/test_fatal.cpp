@@ -3,11 +3,13 @@
 #include <logos/sdk/executor.hpp>
 #include <logos/sdk/expected.hpp>
 #include <logos/sdk/failure.hpp>
+#include <logos/sdk/host_bridge.hpp>
 #include <logos/sdk/owner.hpp>
 #include <logos/sdk/resume.hpp>
 #include <logos/sdk/runtime.hpp>
 
 #include "check.hpp"
+#include "lease_mock.hpp"
 
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
 
@@ -15,9 +17,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #include <run_self.h>
@@ -193,6 +198,26 @@ TEST(closing_an_executor_on_its_own_thread) {
         (void)ex.post(sdk::Closure([&ex] { ex.close(); }));
         for (;;) pause();
     }, "SerialExecutor::close() on its own thread"));
+}
+
+// It would wait for its own thread.
+TEST(destroying_a_bridge_inside_its_own_on_state) {
+    CHECK(dies([] {
+        std::shared_ptr<logos::host::detail::BridgeShared> bridge;
+        logos::host::BridgeCallbacks callbacks;
+        callbacks.on_state = [&](std::string_view, const logos::host::BindingState&) { bridge->end(); };
+        std::vector<logos::host::detail::BindingSpec> bindings(1);
+        bindings[0].request.schema_cbor = {0xa0};
+        bridge = std::make_shared<logos::host::detail::BridgeShared>(std::move(bindings), std::move(callbacks),
+                                                                     logos::host::BridgeOptions{});
+        lease_mock::MockRc rc;
+        rc.establish_code = LOGOS_ERR_NOT_READY;  // the first look tells `Failing`
+        logos_module_init_input_t in{};
+        in.runtime_control = &rc.binding;
+        const auto core = std::make_shared<sdk::detail::InstanceCore>(in, false);
+        (void)bridge->begin(sdk::Services(core.get()));
+        for (;;) pause();
+    }, "a bridge was destroyed, or its module stopped, inside its own on_state"));
 }
 
 #endif

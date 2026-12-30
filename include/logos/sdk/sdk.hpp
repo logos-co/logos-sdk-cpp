@@ -1,5 +1,6 @@
 // logos/sdk/sdk.hpp: the whole C++ SDK runtime (C1: the ABI types, the codec, failures, owners and
-// arenas, the wipe, the exception policy's catch, the executor and the posted resume).
+// arenas, the wipe, the exception policy's catch, the executor and the posted resume). `host_bridge.hpp` is apart: only
+// a program that contains the Runtime uses it.
 #ifndef LOGOS_SDK_SDK_HPP
 #define LOGOS_SDK_SDK_HPP
 
