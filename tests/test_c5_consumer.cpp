@@ -4954,6 +4954,23 @@ TEST(c5_s1_r1_confined_rc_sub_self_close_and_failed_unsub_no_uaf) {
 
 // --- connect_remote (RC v6) & renewal_session_outcome (INTERFACE §2.5, §5.2; RUNTIME §9.3) ---
 
+// [SPEC RUNTIME l.2818] `admission` is there for Open Admission only. The endpoint is the stand-in's, whole.
+TEST(c5_an_endpoint_says_whether_it_asks_for_open_admission) {
+    using namespace std::string_literals;
+    const auto asks = [](const std::string& s) {
+        return logos::sdk::detail::asks_admission({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()});
+    };
+    const std::string at =
+        "\xA4\x64host\x6Fstandin.invalid\x64port\x19\x1B\x58\x67profile\x74logos.remote.tls-tcp"
+        "\x69transport\x67tls-tcp"s;
+    const std::string address = "\x67" "address"s + at;
+    const std::string runtime = "\x73runtime_instance_id\x69runtime-b"s;
+    const std::string admission = "\x69" "admission\xA2\x68listener"s + at + "\x68provider\x67standin"s;
+    CHECK(asks("\xA3"s + address + admission + runtime));
+    CHECK(!asks("\xA2"s + address + runtime));
+    CHECK(!asks("\xA3"s + address + admission));  // cut short
+}
+
 TEST(c5_connect_remote_outputs_and_schema_root_verification) {
     struct RemoteMock {
         std::array<std::uint8_t, 32> expected_root{};

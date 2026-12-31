@@ -272,7 +272,7 @@ TEST(lease_remote_end_comes_after_a_running_end_handler) {
     }
 }
 
-// [SPEC RUNTIME l.2851, l.3009] Both refused, and the handle's end reported.
+// [SPEC RUNTIME l.2850, l.3009] Both refused, and the handle's end reported.
 TEST(lease_remote_ends_when_its_admission_is_refused) {
     for (const bool confined : {false, true}) {
         for (const bool admission : {true, false}) {

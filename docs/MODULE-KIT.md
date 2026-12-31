@@ -531,6 +531,8 @@ make a new lease, subscribe, and read your state again.
   ended. It ends with `NOT_READY` when the binding is released. Each carried subscription hears its `on_end` first.
   When all of those have returned, the lease hears its own, once. Every later use answers the same code and asks
   nothing of the Runtime.
+- It can end so while the admission lives: your own Runtime may not use the remote one for a while, and the route runs
+  out meanwhile. The lease cannot tell the two apart. Connect again: an admission that lives is shared.
 - **`conn.release()` does it all before it returns:** it closes each lease's route by name, calls the end callbacks,
   closes what else was made over the binding, waits for what still runs, and gives the binding back.
 - **On a confined module's thread, release with `conn.release_async(cb)`,** and also inside a callback and under a
