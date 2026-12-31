@@ -126,7 +126,7 @@ The repository keeps no spectrace ledger; it is checked by `lcn-conform` and by 
 | `provider.hpp` | ABI checks, `Services`, `Invocation`, `ModuleInit`, the entry helpers the generated exports call, shared and confined. |
 | `lease_term.hpp` | How long a lease's handle lives and when to renew it: plain values, no I/O. |
 | `consumer.hpp` | `RouteSet`, `RemoteRuntimeControl`, `Route`, `Subscription`, `PreparedCall`, `AsyncCall<T>`, `RouteLease`, `ClientRoute`. |
-| `host_bridge.hpp` | Namespace `logos::host`: the part of a host app's bridge that is the same for every app, over one `RouteLease` for each contract (MODULE-KIT §7.2). |
+| `host_bridge.hpp` | Namespace `logos::host`: the part of a host app's bridge that is the same for every app, over one `RouteLease` for each contract, and one more for each that its worker uses; the worker itself, and the subscriptions that make no thread wait (MODULE-KIT §7.2). |
 | `codec.hpp`, `schema.hpp` | `Box<T>`, coders, `decode<T>` / `encode<T>`, `wipe_typed`; schema tables and validator. |
 | `gen/` | Committed renders shipped with the SDK: the common schema, `lcn.storage_fetch`, Runtime Control. |
 | `cmake/LogosSdkConfig.cmake` | The hand-written CMake package config; `nix/c6.nix` writes its version file. |
@@ -219,7 +219,7 @@ For `bridge`, a host app's `.bridge` file as well (format `logos-host-bridge`, w
 - **For a module binding:** `<stem>.map` (GNU version script) and `<stem>.exp` (ld64 list), and `<stem>_module.cpp` with the `extern "C"` exports, dispatch by bare method name, the optional async dispatch and `logos_async_provider_api_t` table, and the typed `_CALL_` functions with their C-in, C-out converters.
 - **With `--client` or `client`:** `<stem>_client.hpp` with `logos::client::<Module>Client`, for the description's primary contract alone (G1416). The call of a method named by a C++ keyword, or `contract_root` or `schema_response`, has a trailing `_`; so has one that begins with `method_root_` or `event_root_`.
 
-- **For `bridge`:** `<module>_host.hpp` and `<module>_host.cpp` with `logos::host::<Module>`: a typed accessor for each binding over `logos::host::HostBridge`, the request lists of its routes, the named Runtime Control methods, and the factory of the bridge's own module.
+- **For `bridge`:** `<module>_host.hpp` and `<module>_host.cpp` with `logos::host::<Module>`: a typed accessor for each binding over `logos::host::HostBridge`, `events()` with a subscribe for each event, the request lists of its routes, the named Runtime Control methods, and the factory of the bridge's own module.
 
 The exported symbol set comes from the description's binding, not from the renderer, and an unknown symbol kind is an error. Contract roots, document roots and declaration roots are copied from the description. The only bytes the renderer computes are the `logos.schema_response`, and the `schemaResponses` check holds them to `logos-sdk-common`. There is no regeneration script: committed renders are compared byte for byte with fresh ones by the `goldens` check.
 
