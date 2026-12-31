@@ -5626,6 +5626,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
 
     std::optional<Failure> renewal_failure() {
         std::lock_guard<std::mutex> lock(mu);
+        if (auto refused = refusal_locked()) return refused;
         return last.failure;
     }
 
@@ -6335,9 +6336,10 @@ public:
         hold_->lease->renew_now_async(std::move(on_done));
     }
 
-    // [ROUTE-LEASE R6] The failure of the last renewal or open, until one succeeds; none before the first. In the pause
-    // after a failed renewal `renew_if_due` answers success, since the handle still fits, and another thread's use may
-    // have run the renewal: whoever tells of the lease's state asks this as well. It asks the Runtime nothing.
+    // [IMPL] The failure of the last renewal or open, one on demand included, until one succeeds; none before the first.
+    // Of a lease that has ended or is closed: what each use of it answers. In the pause after a failed renewal
+    // `renew_if_due` answers success, since the handle still fits, and another thread's use may have run the renewal:
+    // whoever tells of the lease's state asks this as well. It asks the Runtime nothing.
     std::optional<Failure> renewal_failure() const {
         return hold_ ? hold_->lease->renewal_failure() : std::optional<Failure>();
     }

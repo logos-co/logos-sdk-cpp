@@ -473,6 +473,7 @@ The C++ choices:
     success when the Runtime renewed the route and the lease has a handle, also when no end moved.
   - `renewal_failure()` answers the failure of the last renewal or open until one succeeds. In the pause after a failed
     one `renew_if_due()` answers success, and another thread's use may have run it, so ask this when you show the state.
+    Of a lease that has ended or is closed it answers what each use does.
   - `left_ms()` answers what the handle still has, as far as the lease knows, or that there is no live one. After a
     failed renewal it tells whether events can still arrive.
 - **Replaced handles** stay valid for whoever holds one until their own end. The lease releases one once its end was

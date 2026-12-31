@@ -325,6 +325,9 @@ TEST(lease_remote_release_closes_tells_and_gives_back) {
         CHECK_EQ(r.far.binding_releases.load(), 1);
         auto after = r.use();
         CHECK(!after.has_value() && after.error().code == ErrorCode::NotReady);
+        // No renewal failed, but whoever asks for the lease's state hears that it is over.
+        const auto told = r.lease->renewal_failure();
+        CHECK(told.has_value() && told->code == ErrorCode::NotReady);
         CHECK_EQ(r.asked(), asked);
         CHECK(!r.remote->route_set().lease(request()).has_value());
         r.lease->close();

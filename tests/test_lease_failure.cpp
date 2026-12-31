@@ -1,5 +1,4 @@
-// tests/test_lease_failure.cpp: `RouteLease::renewal_failure` (logos-sdk-common docs/ROUTE-LEASE.md R6), over the mocks
-// of `lease_mock.hpp`. Whoever tells of a lease's state cannot take it from `renew_if_due` alone: that answers success in
+// tests/test_lease_failure.cpp: `RouteLease::renewal_failure` [IMPL], over the mocks of `lease_mock.hpp`. Whoever tells of a lease's state cannot take it from `renew_if_due` alone: that answers success in
 // the pause after a failed renewal, and to the use that did not run the renewal.
 #include "lease_mock.hpp"
 
@@ -58,6 +57,17 @@ TEST(lease_tells_a_failed_open) {
     CHECK(lease.route().has_value());
     CHECK(!lease.renewal_failure().has_value());
     CHECK(!RouteLease{}.renewal_failure().has_value());
+}
+
+// A closed lease tells what each use of it answers, not that all is well.
+TEST(lease_tells_that_it_is_closed) {
+    Fixture f;
+    RouteLease lease = f.lease();
+    CHECK(lease.route().has_value());
+    lease.close();
+    const auto use = lease.route();
+    CHECK(!use.has_value() && code_of(lease) == use.error().code);
+    CHECK_EQ(f.rc.renews.load(), 0);
 }
 
 }  // namespace
