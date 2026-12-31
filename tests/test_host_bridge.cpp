@@ -1380,6 +1380,43 @@ TEST(host_bridge_stop_drops_the_jobs_that_wait_and_waits_for_none) {
     CHECK(worker_of(app) == worker);
 }
 
+// A route is released only once the call on it has returned, so the stop lasts as long as a blocking call does that is
+// under way: one of the worker's, and one of any other thread of the app. The Runtime cancels such a call at the stop,
+// and the stand-in here is a provider that does not react. A job that is not in a call holds nothing up.
+TEST(host_bridge_stop_waits_for_a_blocking_call) {
+    for (const bool on_the_worker : {true, false}) {
+        Gate gate;
+        Holding holding(gate, "call");
+        std::atomic<int> answered{0};
+        std::atomic<bool> stopped{false};
+        App app;
+        CHECK(app.start().has_value());
+        CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+        if (on_the_worker) (void)worker_of(app);
+        holding.on = true;
+        const auto job = [&] { answered = app.bridge->client().read().has_value() ? 1 : 100; };
+        std::thread other;
+        if (on_the_worker) {
+            CHECK(app.bridge->on_worker(job).has_value());
+        } else {
+            other = std::thread(job);
+        }
+        gate.wait_reached();
+        std::thread stopping([&] {
+            app.stop();
+            stopped = true;
+        });
+        App::some_looks();
+        CHECK(!stopped.load());
+        gate.open();
+        CHECK(eventually([&] { return stopped.load(); }));
+        CHECK(eventually([&] { return answered.load() != 0; }));
+        CHECK_EQ(answered.load(), 1);  // the call that ran keeps its answer
+        stopping.join();
+        if (other.joinable()) other.join();
+    }
+}
+
 // An `events()` object holds the bridge's shared part, also past the bridge.
 TEST(host_bridge_keeps_nothing_that_is_given_after_its_end) {
     auto of_the_app = std::make_shared<int>(0);

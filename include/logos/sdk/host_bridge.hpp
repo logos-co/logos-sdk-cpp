@@ -523,7 +523,9 @@ public:
     // At the module's stop, or when the app's object goes first. When it returns no thread of the run is left, and
     // `on_state` runs no more for it. A second one waits for the first.
     // The worker's jobs that wait are dropped. The one that runs is not waited for, so it may itself wait for the
-    // Runtime's shutdown; its calls and those after them answer `NOT_READY`.
+    // Runtime's shutdown. But a blocking call that it has under way is, as is one of any other thread: a route is
+    // released only once the call on it has returned. The Runtime cancels that call at the stop, and has no way to end
+    // it when the provider does not react. Every later call answers `NOT_READY`.
     void finish(const std::shared_ptr<Run>& run) noexcept {
         if (!run) return;
         LOGOS_SDK_REQUIRE(g_own_run != run.get(),
@@ -846,6 +848,11 @@ private:
 
 // What the app holds. The generated class adds the clients. Every function may be called on any thread, also inside
 // `on_state`, unless it says otherwise.
+//
+// Its destructor waits for the job that the worker runs, so it does not belong on the window's thread. And it does not
+// belong after a shutdown that did not answer `LOGOS_OK`: then a call may still be held by a provider in this process
+// that nobody can end, and the destructor would wait for it for ever. The app then ends its process without it
+// (docs/MODULE-KIT.md 7.2, "The end").
 class HostBridge {
 public:
     HostBridge(const HostBridge&) = delete;
@@ -868,7 +875,8 @@ public:
     // the worker's own route can cost that one: `events_may_be_missing` tells.
     //
     // `NOT_READY` while the bridge's module does not run and when 1,024 jobs wait. The module's stop drops the jobs
-    // that wait, and does not wait for the one that runs: from then on every client answers it with `NOT_READY`.
+    // that wait. For the one that runs it waits only while that has a blocking call under way; from then on every
+    // client answers it with `NOT_READY`. A call that can last belongs in `calls()`, whose end waits for no provider.
     // Whether it ran, was refused or was dropped, a job is destroyed on the worker, so that what it holds makes no
     // other thread wait. Two are not: one that there was no memory for, which ends here, and one that is refused since
     // no thread could be begun for the worker, which ends on a later worker or with the bridge. A job may give another

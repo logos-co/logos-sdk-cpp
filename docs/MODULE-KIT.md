@@ -702,14 +702,26 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
 
 1. Let go of every client, every `logos::sdk::Subscription` and every `logos::sdk::PreparedCall` that came from the
    bridge. A `logos::host::Subscription` or `Call` may stay: it does nothing once the bridge is gone.
-2. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`.
-3. Destroy the bridge, and not inside `on_state`: that ends the process with a message. This waits for the job that the
-   worker runs.
+2. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`. This and the next step may wait, so they
+   belong on a thread of the app's that is not the window's.
+3. If that answered `LOGOS_OK`, destroy the bridge, and not inside `on_state` or a job: that ends the process with a
+   message. This waits for the job that the worker runs.
+4. **If it answered anything else, destroy neither the bridge nor the Runtime.** Something in this process may still run
+   that nobody can end, and the bridge's destructor would wait for it for ever. Write what the app must keep, and end
+   the process with `std::_Exit`. A return from `main` would run that destructor if `main` or a static object holds the
+   bridge, and `std::exit` if a static object does.
 
 A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
 that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way ends
-without its handler. The stop drops the jobs that wait, and the worker destroys them. It does not wait for the job that
-runs: from then on every client answers that job with `NOT_READY`.
+without its handler. The stop drops the jobs that wait, and the worker destroys them. The one that runs goes on, and
+from then on every client answers it with `NOT_READY`.
+
+**The stop waits for a blocking call that is under way,** in a job or on another thread. The Runtime cancels it. A
+provider that reacts ends it at once. If the provider does not react, the shutdown gives up after `shutdown_grace_ms`
+(10 s by default) and says so: `LOGOS_ERR_MODULE`. The Runtime ends its Module Hosts then, and with them a call to a
+provider in one. A provider in the app's own process cannot be ended, as on a phone, where every provider is one: such a
+call lasts as long as the method runs. So give a call that can last to `calls()`: its end waits for no provider
+`[SPEC INTERFACE l.2053]`.
 
 ## 8. Packaging & CMake / Nix Integration
 
