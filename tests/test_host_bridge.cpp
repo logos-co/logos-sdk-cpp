@@ -1417,6 +1417,31 @@ TEST(host_bridge_stop_waits_for_a_blocking_call) {
     }
 }
 
+// A thread of the app's stands still inside `calls()` while others stop the module and destroy the bridge.
+TEST(host_bridge_keeps_what_a_call_that_is_being_made_uses) {
+    Gate gate;
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    const std::weak_ptr<detail::InstanceCore> core = app.module->core;
+    std::atomic<bool> refused{false};
+    std::thread user([&, part = app.bridge->part()] {
+        const auto call = part->call<Client, Detail>(0, [](Result<Detail>) {}, [&](const auto& c, auto handler) {
+            gate.hold();
+            return c.prepare_read(5'000, std::move(handler));
+        });
+        refused = !call.has_value();
+    });
+    gate.wait_reached();
+    app.stop();
+    app.bridge.reset();
+    CHECK(!core.expired());
+    gate.open();
+    user.join();
+    CHECK(refused.load());
+    CHECK(core.expired());
+}
+
 // An `events()` object holds the bridge's shared part, also past the bridge.
 TEST(host_bridge_keeps_nothing_that_is_given_after_its_end) {
     auto of_the_app = std::make_shared<int>(0);

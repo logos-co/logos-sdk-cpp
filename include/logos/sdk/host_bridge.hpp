@@ -401,12 +401,14 @@ public:
     template <class Client, class Resp, class OnAnswer, class Prepare>
     ::logos::sdk::Result<Call> call(std::size_t i, OnAnswer&& on_answer, Prepare prepare) {
         using namespace ::logos::sdk;
+        std::shared_ptr<Run> run;  // until this returns: the module may stop meanwhile, and the bridge go
         RouteLease lease;
         {
             const std::lock_guard<std::mutex> lock(mu_);
             // The worker is there before the call is: it ends it.
             if (auto refused = refusal()) return unexpected(std::move(*refused));
-            lease = run_->looks[i].lease;
+            run = run_;
+            lease = run->looks[i].lease;
         }
         auto s = std::make_shared<AppPart>();
         auto handler = [over = s->over, fn = std::decay_t<OnAnswer>(std::forward<OnAnswer>(on_answer))](
