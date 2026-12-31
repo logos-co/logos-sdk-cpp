@@ -61,12 +61,43 @@ struct MockCall {
     std::atomic<bool> released{false};
     std::atomic<bool> completed{false};
     bool always_answered = false;  // `MockRc::answers`
+    // A call on a handle.
+    bool on_route = false;
+    std::atomic<bool> cancelled{false};
+    std::mutex mu;
+    std::condition_variable returned;
+    bool running = false;  // its completion
+
+    // Completes a call on a handle, on this thread, as the binding does: once, and never after its release. Whether it
+    // did.
+    bool answer(logos_error_code_t code, const std::vector<std::uint8_t>& bytes = {}) {
+        {
+            const std::lock_guard<std::mutex> lock(mu);
+            if (!submitted.load() || released.load() || completed.exchange(true)) return false;
+            running = true;
+        }
+        complete(user_data, logos_result_t{code, nullptr, nullptr, 0}, bytes.empty() ? nullptr : bytes.data(),
+                 bytes.size(), logos_response_owner_t{});
+        const std::lock_guard<std::mutex> lock(mu);
+        running = false;
+        returned.notify_all();
+        return true;
+    }
 };
 
 inline void call_submit(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->submitted.store(true); }
-inline void call_cancel(logos_async_call_t*) {}
+inline void call_cancel(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->cancelled.store(true); }
+inline void before_answer(std::string_view what);
 inline void call_release(logos_async_call_t* c) {
     auto& m = *static_cast<MockCall*>(c->state);
+    if (m.on_route) {
+        before_answer("release");
+        // It waits for a completion that runs [SPEC INTERFACE l.2039], and none begins after it.
+        std::unique_lock<std::mutex> lock(m.mu);
+        m.returned.wait(lock, [&] { return !m.running; });
+        m.released.store(true);
+        return;
+    }
     // As the Runtime's own, which returns once the completion has run.
     while (m.always_answered && m.submitted.load() && !m.completed.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -143,6 +174,11 @@ struct MockHandle {
         std::lock_guard<std::mutex> lock(mu);
         return subs.size();
     }
+    // The prepared call `i`, or none.
+    MockCall* prepared_call(std::size_t i) {
+        std::lock_guard<std::mutex> lock(mu);
+        return i < prepared.size() ? &prepared[i] : nullptr;
+    }
     // An event to each subscription, as the binding delivers one.
     void deliver(const std::vector<std::uint8_t>& bytes) {
         std::vector<std::pair<logos_event_handler_t, void*>> to;
@@ -160,7 +196,8 @@ inline std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `sub
 inline std::atomic<int> g_subscribes{0};             // how often one was asked
 inline std::atomic<std::thread::id> g_subscribed_on{};  // the thread of the last one
 inline std::atomic<void (*)()> g_on_unsubscribe{nullptr};  // runs in the next `unsubscribe`, which is then refused
-// Runs before a handle answers a "call", a "subscribe" or an "unsubscribe": it can hold the answer.
+// Runs before a handle answers a "call", a "subscribe", an "unsubscribe" or the "release" of a prepared call: it can
+// hold the answer.
 inline std::atomic<const std::function<void(std::string_view)>*> g_before_answer{nullptr};
 inline void before_answer(std::string_view what) {
     if (const auto* const f = g_before_answer.load()) (*f)(what);
@@ -264,6 +301,7 @@ inline logos_result_t route_prepare(logos_route_handle_t* r, const char* m, cons
     c.complete = cbs->complete;
     c.user_data = cbs->user_data;
     c.method = m;
+    c.on_route = true;
     *out = logos_async_call_t{&kCallVtable, &c};
     return answer_ok();
 }

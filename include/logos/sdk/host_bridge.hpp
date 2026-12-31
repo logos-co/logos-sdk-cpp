@@ -6,7 +6,8 @@
 //
 // - `HostBridge`: what the app holds. It is made before the Runtime starts and destroyed after the Runtime's shutdown.
 // - `BindingState`, `BridgeCallbacks::on_state`: what the app is told of each of its bindings.
-// - `WindowThread`, `HostBridge::on_worker`, `Subscription`: how an app's window uses the bridge and never waits.
+// - `WindowThread`, `Call`, `Subscription`, `HostBridge::on_worker`: how an app's window uses the bridge and never
+//   waits.
 // - `detail::BridgeShared`: what the app's object and the module share: the threads, the states, the counts.
 // - `detail::BridgeModule`: the module that the Runtime starts, and may stop and start again meanwhile.
 //
@@ -92,21 +93,25 @@ struct BridgeOptions {
 // `NOT_READY` while the route is renewed: try it again, or ask the client's lease with `route_async`.
 //
 // Not covered by the mark: a `subscribe_…` of a client and the end of what it gives, and the end of a `PreparedCall`
-// that is under way. They may wait, so they belong in `HostBridge::on_worker`.
+// that is under way. They may wait, so they belong in `HostBridge::on_worker`; `events()` and `calls()` of the
+// generated class are for the window.
 using WindowThread = ::logos::sdk::NonBlockingThreadGuard;
 
 namespace detail {
 
 class BridgeShared;
 
-// A subscription that the app may end without waiting.
-struct AppSubscription {
-    // No handler and no end callback begins any more: the app ended it, or its end was told. The callbacks hold it too.
+// A subscription or a call that the app may end without waiting.
+struct AppPart {
+    // No callback of the app's begins any more: the app ended it, or was told its end or its answer. The callbacks hold
+    // it too.
     const std::shared_ptr<std::atomic<bool>> over = std::make_shared<std::atomic<bool>>(false);
-    // The SDK's, whose end may wait: used by the bridge's worker alone, and by the bridge's end after that.
-    ::logos::sdk::Subscription part;
+    // One of the SDK's, whose end may wait. The subscription is used by the bridge's worker alone, and by the bridge's
+    // end after that. The call is the app's until the worker gets it to end it.
+    ::logos::sdk::Subscription subscription;
+    ::logos::sdk::PreparedCall call;
     // The next of those that the worker is to end; under the bridge's lock.
-    std::shared_ptr<AppSubscription> next;
+    std::shared_ptr<AppPart> next;
 };
 
 }  // namespace detail
@@ -145,11 +150,51 @@ public:
 
 private:
     friend class detail::BridgeShared;
-    Subscription(std::weak_ptr<detail::BridgeShared> shared, std::shared_ptr<detail::AppSubscription> sub) noexcept
+    Subscription(std::weak_ptr<detail::BridgeShared> shared, std::shared_ptr<detail::AppPart> sub) noexcept
         : shared_(std::move(shared)), sub_(std::move(sub)) {}
 
     std::weak_ptr<detail::BridgeShared> shared_;
-    std::shared_ptr<detail::AppSubscription> sub_;
+    std::shared_ptr<detail::AppPart> sub_;
+};
+
+// A call made by the bridge (the generated class's `calls()`). Nothing here waits, on any thread. Keep the object until
+// the answer is there: its end gives the call up.
+//
+// - The handler gets the answer or the failure, on another thread and once at most, perhaps before the object is there.
+// - `end()` or the destructor cancels a call that is under way, and then no handler begins. One that runs on another
+//   thread at that moment may still finish. So a handler uses nothing that the app frees with this object: it hands the
+//   answer to the window's thread, and holds what it uses there weakly.
+// - A call that was given up may have reached the provider all the same.
+// - When the bridge's module stops, the calls under way end without their handlers: `on_state` has a new count after
+//   the next start.
+//
+// One thread at a time uses one object, as with any other. It may outlive the bridge, and then does nothing.
+class Call {
+public:
+    Call() noexcept = default;
+    Call(Call&&) noexcept = default;
+    Call& operator=(Call&& o) noexcept {
+        if (this != &o) {
+            end();
+            shared_ = std::move(o.shared_);
+            call_ = std::move(o.call_);
+        }
+        return *this;
+    }
+    ~Call() { end(); }
+
+    void end() noexcept;
+
+    // Whether the handler may still be called: false once it has begun, and after `end()`.
+    explicit operator bool() const noexcept { return call_ && !call_->over->load(std::memory_order_acquire); }
+
+private:
+    friend class detail::BridgeShared;
+    Call(std::weak_ptr<detail::BridgeShared> shared, std::shared_ptr<detail::AppPart> call) noexcept
+        : shared_(std::move(shared)), call_(std::move(call)) {}
+
+    std::weak_ptr<detail::BridgeShared> shared_;
+    std::shared_ptr<detail::AppPart> call_;
 };
 
 namespace detail {
@@ -158,8 +203,8 @@ namespace detail {
 inline constexpr std::chrono::milliseconds kFirstTryPause{100};
 // The longest wait that `wait_ready` takes as a figure. A clock's own largest value would overflow it.
 inline constexpr std::chrono::hours kLongestWait{24 * 365};
-// The jobs that may wait for the worker, the subscribes among them. Ends of subscriptions are not counted: they are
-// never refused.
+// The jobs that may wait for the worker, the subscribes among them. Ends of subscriptions and calls are not counted:
+// they are never refused.
 inline constexpr std::size_t kMostJobs = 1024;
 
 // One contract that the app uses, as the `.bridge` file has it.
@@ -305,15 +350,7 @@ public:
         std::optional<Failure> refused;
         {
             const std::lock_guard<std::mutex> lock(mu_);
-            if (closed_) {
-                refused = closed_failure();
-            } else if (!worker_.joinable() && !::logos::sdk::catch_all([&] {
-                           worker_ = std::thread([this] { work(); });
-                       })) {
-                refused = Failure(ErrorCode::Module, "no thread for the bridge's worker");
-            } else if (!run_) {
-                refused = Failure(ErrorCode::NotReady, "the bridge's module is not running");
-            } else if (jobs_.size() >= kMostJobs) {
+            if (refused = refusal(); !refused.has_value() && jobs_.size() >= kMostJobs) {
                 refused = Failure(ErrorCode::NotReady, "too many jobs wait for the bridge's worker");
             }
             std::list<Closure>& to = refused.has_value() ? dropped_ : jobs_;
@@ -329,7 +366,7 @@ public:
     ::logos::sdk::Result<Subscription> subscribe(std::size_t i, OnEvent&& on_event, ::logos::sdk::EndCallback on_end,
                                                  Make make) {
         using namespace ::logos::sdk;
-        auto s = std::make_shared<AppSubscription>();
+        auto s = std::make_shared<AppPart>();
         auto handler = [over = s->over, fn = std::decay_t<OnEvent>(std::forward<OnEvent>(on_event))](auto& ev) mutable {
             if (!over->load(std::memory_order_acquire)) fn(ev);
         };
@@ -344,7 +381,7 @@ public:
                     live_.push_back(s);
                     auto part = make(Client(lease(i)), std::move(handler), end);
                     why = part ? ErrorCode::Ok : part.error().code;
-                    if (part) s->part = std::move(*part);
+                    if (part) s->subscription = std::move(*part);
                 });
                 if (why == ErrorCode::Ok) return;
                 std::erase(live_, s);
@@ -354,11 +391,41 @@ public:
         return Subscription(this->weak_from_this(), std::move(s));
     }
 
-    // The app's end of a subscription, whose callbacks begin no more: the rest is the worker's.
-    void leave(std::shared_ptr<AppSubscription> s) noexcept {
+    // Any thread, and none waits. `prepare(client, handler)` prepares the call on the window's route, which no blocking
+    // call of the worker holds.
+    template <class Client, class Resp, class OnAnswer, class Prepare>
+    ::logos::sdk::Result<Call> call(std::size_t i, OnAnswer&& on_answer, Prepare prepare) {
+        using namespace ::logos::sdk;
+        RouteLease lease;
         {
             const std::lock_guard<std::mutex> lock(mu_);
-            if (worker_over_) return;  // the bridge's end has ended it, or does so now
+            // The worker is there before the call is: it ends it.
+            if (auto refused = refusal()) return unexpected(std::move(*refused));
+            lease = run_->looks[i].lease;
+        }
+        auto s = std::make_shared<AppPart>();
+        auto handler = [over = s->over, fn = std::decay_t<OnAnswer>(std::forward<OnAnswer>(on_answer))](
+                           Result<Resp>&& answer) mutable {
+            if (!over->exchange(true, std::memory_order_acq_rel)) fn(std::move(answer));
+        };
+        // Also on a thread that is not marked: the lease may not wait for a renewal here.
+        const NonBlockingThreadGuard mark;
+        auto prepared = prepare(Client(std::move(lease)), std::move(handler));
+        if (!prepared) return unexpected(std::move(prepared).error());
+        s->call = std::move(*prepared);
+        if (auto sent = s->call.submit(); !sent) {
+            s->over->store(true, std::memory_order_release);
+            leave(std::move(s));
+            return unexpected(std::move(sent).error());
+        }
+        return Call(this->weak_from_this(), std::move(s));
+    }
+
+    // The app's end of a subscription or a call, whose callbacks begin no more: the rest is the worker's.
+    void leave(std::shared_ptr<AppPart> s) noexcept {
+        {
+            const std::lock_guard<std::mutex> lock(mu_);
+            if (worker_over_) return;  // the bridge's end has ended it, or it ends here: no Runtime is left to wait for
             s->next = std::move(leaving_);
             leaving_ = std::move(s);
         }
@@ -393,7 +460,7 @@ public:
         work_cv_.notify_all();
         finish(run);
         if (worker_.joinable()) worker_.join();  // none begins any more: `closed_`
-        std::shared_ptr<AppSubscription> leaving;
+        std::shared_ptr<AppPart> leaving;
         std::list<::logos::sdk::Closure> dropped;
         {
             const std::lock_guard<std::mutex> lock(mu_);
@@ -404,7 +471,7 @@ public:
         // What came after the worker's last look, and what the app still holds.
         end_all(std::move(leaving));
         dropped.clear();
-        for (auto& s : live_) s->part = {};
+        for (auto& s : live_) s->subscription = {};
         live_.clear();
         const std::lock_guard<std::mutex> lock(mu_);
         runs_.clear();
@@ -482,6 +549,17 @@ private:
         return ::logos::sdk::Failure(::logos::sdk::ErrorCode::NotReady, "the app has destroyed its bridge");
     }
 
+    // Why the bridge does nothing for the app now, if so. It begins the worker, whatever the answer. Under the lock.
+    std::optional<::logos::sdk::Failure> refusal() {
+        using namespace ::logos::sdk;
+        if (closed_) return closed_failure();
+        if (!worker_.joinable() && !::logos::sdk::catch_all([&] { worker_ = std::thread([this] { work(); }); })) {
+            return Failure(ErrorCode::Module, "no thread for the bridge's worker");
+        }
+        if (!run_) return Failure(ErrorCode::NotReady, "the bridge's module is not running");
+        return std::nullopt;
+    }
+
     ::logos::sdk::Result<::logos::sdk::RouteLease> make_lease(const std::shared_ptr<Run>& run, std::size_t i) {
         using namespace ::logos::sdk;
         LeaseOptions o;
@@ -496,9 +574,10 @@ private:
     }
 
     // Ends each of the list, on this thread.
-    static void end_all(std::shared_ptr<AppSubscription> s) noexcept {
+    static void end_all(std::shared_ptr<AppPart> s) noexcept {
         while (s) {
-            s->part = {};
+            s->subscription = {};
+            s->call = {};
             s = std::exchange(s->next, nullptr);
         }
     }
@@ -510,9 +589,9 @@ private:
         std::unique_lock<std::mutex> lock(mu_);
         for (;;) {
             work_cv_.wait(lock, [&] { return closed_ || leaving_ || !dropped_.empty() || !jobs_.empty(); });
-            if (std::shared_ptr<AppSubscription> leaving = std::move(leaving_)) {
+            if (std::shared_ptr<AppPart> leaving = std::move(leaving_)) {
                 lock.unlock();
-                for (const AppSubscription* s = leaving.get(); s != nullptr; s = s->next.get()) {
+                for (const AppPart* s = leaving.get(); s != nullptr; s = s->next.get()) {
                     std::erase_if(live_, [&](const auto& l) { return l.get() == s; });
                 }
                 end_all(std::move(leaving));
@@ -672,13 +751,23 @@ private:
     std::condition_variable work_cv_;  // for the worker: something of the next four has changed, or `closed_`
     std::list<::logos::sdk::Closure> jobs_;
     std::list<::logos::sdk::Closure> dropped_;  // refused, or left at a stop: only to be destroyed
-    std::shared_ptr<AppSubscription> leaving_;  // to be ended: a list by `next`, the last asked first
+    std::shared_ptr<AppPart> leaving_;          // to be ended: a list by `next`, the last asked first
     bool worker_over_ = false;                  // the bridge's end does the rest
     std::thread worker_;                        // from the first job on, begun under the lock and joined by `end`
-    std::vector<std::shared_ptr<AppSubscription>> live_;  // those with a `part`: the worker's, then `end`'s
+    std::vector<std::shared_ptr<AppPart>> live_;  // those with a `subscription`: the worker's, then `end`'s
 };
 
 }  // namespace detail
+
+inline void Call::end() noexcept {
+    if (!call_) return;
+    call_->over->store(true, std::memory_order_release);
+    // Now, not when the worker comes to it: nobody waits for the answer any more. This waits for nothing.
+    call_->call.cancel();
+    if (const auto shared = shared_.lock()) shared->leave(std::move(call_));
+    call_.reset();
+    shared_.reset();
+}
 
 inline void Subscription::end() noexcept {
     if (!sub_) return;
@@ -767,15 +856,16 @@ public:
     void wake() noexcept { shared_->wake(); }
 
     // Runs `job` on the bridge's worker, one job after the other, and returns at once: the place for blocking calls, and
-    // for the end of what may wait when it ends, as a `PreparedCall` that is under way (`on_worker([c = std::move(call)]
-    // {})`). Ask for the client inside the job: the worker's clients have a route of their own, so that no call from the
-    // window waits for one of the worker. The worker renews nothing, so a long job costs no route, but the jobs and the
-    // subscriptions after it wait.
+    // for the end of what may wait when it ends. Ask for the client inside the job: the worker's clients have a route
+    // of their own, so that no call from the window waits for one of the worker. The first job that uses a binding
+    // makes that route, which takes time and can be refused: the call says so. The worker renews nothing, so a long job
+    // costs no route, but the jobs and the subscriptions after it wait.
     //
-    // `NOT_READY` while the bridge's module does not run and when 1,024 jobs wait. The jobs that wait when the module
-    // stops are dropped. Whether it ran, was refused or was dropped, a job is destroyed on the worker, so that what it
-    // holds makes no other thread wait; only one that there was no memory for is not. A job may give another one, and
-    // may wait for the Runtime's shutdown. It may not destroy the bridge.
+    // `NOT_READY` while the bridge's module does not run and when 1,024 jobs wait. The module's stop drops the jobs
+    // that wait, and does not wait for the one that runs: from then on every client answers it with `NOT_READY`.
+    // Whether it ran, was refused or was dropped, a job is destroyed on the worker, so that what it holds makes no
+    // other thread wait; only one that there was no memory for is not. A job may give another one, and may wait for the
+    // Runtime's shutdown. It may not destroy the bridge.
     ::logos::sdk::Result<void> on_worker(::logos::sdk::Closure job) { return shared_->on_worker(std::move(job)); }
 
 protected:

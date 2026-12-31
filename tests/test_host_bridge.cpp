@@ -7,7 +7,7 @@
 // - the states: failing once and not again in the lease's pause, ready with or without lost events, a new count for a
 //   new start of the module.
 // - the window: an app's thread that is marked never waits, whatever the worker or the Runtime waits for; what the
-//   bridge's worker runs, drops and ends, and where; subscriptions that are made and ended without waiting.
+//   bridge's worker runs, drops and ends, and where; subscriptions and calls that are made and ended without waiting.
 // - the ends: the module's stop, the app's object first, a client that is used late, all of it at once.
 #include "lease_mock.hpp"
 
@@ -81,6 +81,13 @@ public:
                                           [delivery_bound](const auto& c, auto handler, EndCallback end) {
                                               return c.subscribe_e(std::move(handler), std::move(end), delivery_bound);
                                           });
+    }
+    template <class OnAnswer>
+    Result<host::Call> call(OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = 5'000) const {
+        return shared_->call<Client, Detail>(0, std::forward<OnAnswer>(on_answer),
+                                             [timeout_ms](const auto& c, auto handler) {
+                                                 return c.prepare_read(timeout_ms, std::move(handler));
+                                             });
     }
 
 private:
@@ -905,6 +912,228 @@ TEST(host_bridge_window_goes_while_its_handler_runs_and_the_runtime_stands_still
     CHECK_EQ(begun.load(), 1);  // the second event was for nobody
 }
 
+// The prepared call `i` on the window's handle; the test that asks has made it.
+MockCall& window_call(App& app, std::size_t i) {
+    MockCall* const c = app.rc.handle(0).prepared_call(i);
+    CHECK(c != nullptr);
+    static MockCall none;
+    return c != nullptr ? *c : none;
+}
+
+const std::vector<std::uint8_t>& an_answer() {
+    static const std::vector<std::uint8_t> bytes = encode_unchecked(Detail{});
+    return bytes;
+}
+
+TEST(host_bridge_calls_for_the_window) {
+    Gate gate;
+    Holding holding(gate, "call");
+    std::atomic<int> answers{0}, failures{0}, why{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    holding.on = true;
+    CHECK(app.bridge->on_worker([&] { (void)app.bridge->client().read(); }).has_value());
+    gate.wait_reached();
+    host::Call first, second;
+    const auto on_answer = [&](Result<Detail> r) {
+        if (!r) why = static_cast<int>(r.error().code);
+        (r ? answers : failures).fetch_add(1);
+    };
+    CHECK(window_does(gate, [&] {
+        for (host::Call* const to : {&first, &second}) {
+            auto made = app.bridge->call(on_answer);
+            CHECK(made.has_value());
+            if (made) *to = std::move(*made);
+        }
+    }));
+    CHECK(first && second);
+    CHECK(window_call(app, 0).submitted.load() && window_call(app, 1).submitted.load());
+    CHECK(window_call(app, 0).answer(LOGOS_OK, an_answer()));
+    CHECK_EQ(answers.load(), 1);
+    CHECK(!first && second);
+    CHECK(window_call(app, 1).answer(LOGOS_ERR_TIMEOUT));
+    CHECK_EQ(failures.load(), 1);
+    CHECK_EQ(why.load(), static_cast<int>(LOGOS_ERR_TIMEOUT));
+    CHECK(!second);
+    // The end of a call that is over waits for nothing either, and one that takes another's place ends that one.
+    CHECK(window_does(gate, [&] {
+        first.end();
+        auto third = app.bridge->call(on_answer);
+        CHECK(third.has_value());
+        if (third) second = std::move(*third);
+        second = {};
+    }));
+    CHECK(window_call(app, 2).cancelled.load());
+    gate.open();
+    for (std::size_t i = 0; i < 3; ++i) CHECK(eventually([&] { return window_call(app, i).released.load(); }));
+    CHECK_EQ(answers.load() + failures.load(), 2);
+    // Made in a job it goes on the window's route too, so it waits for nothing there either.
+    CHECK(app.bridge->on_worker([&] { CHECK(app.bridge->call(on_answer).has_value()); }).has_value());
+    (void)worker_of(app);
+    CHECK(app.rc.handle(0).prepared_call(3) != nullptr);
+}
+
+TEST(host_bridge_window_gives_up_a_call_while_the_runtime_stands_still) {
+    Gate gate;
+    Holding holding(gate, "release");
+    std::atomic<int> answers{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    auto call = app.bridge->call([&](Result<Detail>) { answers.fetch_add(1); });
+    CHECK(call.has_value() && *call);
+    holding.on = true;
+    CHECK(window_does(gate, [&] {
+        *call = {};
+        CHECK(window_call(app, 0).cancelled.load());  // at once: nobody waits for the answer any more
+    }));
+    gate.wait_reached();
+    // The binding has it still: an answer that comes now is for nobody.
+    CHECK(window_call(app, 0).answer(LOGOS_OK, an_answer()));
+    CHECK_EQ(answers.load(), 0);
+    gate.open();
+    (void)worker_of(app);
+    CHECK(window_call(app, 0).released.load());
+    CHECK_EQ(answers.load(), 0);
+}
+
+TEST(host_bridge_call_that_was_given_up_is_silent_before_the_worker_comes_to_it) {
+    Gate gate;
+    std::atomic<int> answers{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    // More than the jobs that may wait: an end is never refused.
+    CHECK(app.bridge->on_worker([&] { gate.hold(); }).has_value());
+    gate.wait_reached();
+    for (std::size_t i = 0; i < host::detail::kMostJobs; ++i) CHECK(app.bridge->on_worker([] {}).has_value());
+    CHECK(code(app.bridge->on_worker([] {})) == ErrorCode::NotReady);
+    auto call = app.bridge->call([&](Result<Detail>) { answers.fetch_add(1); });
+    CHECK(call.has_value() && *call);
+    CHECK(window_does(gate, [&] { call->end(); }));
+    CHECK(!*call);
+    CHECK(window_call(app, 0).cancelled.load());
+    CHECK(!window_call(app, 0).released.load());
+    CHECK(window_call(app, 0).answer(LOGOS_ERR_CANCELLED));
+    CHECK_EQ(answers.load(), 0);
+    gate.open();
+    CHECK(eventually([&] { return window_call(app, 0).released.load(); }));
+}
+
+TEST(host_bridge_window_goes_while_its_answer_is_handled) {
+    struct Screen {
+        std::vector<int> shown = std::vector<int>(1, 0);
+        host::Call call;
+    };
+    Gate in_handler;
+    std::atomic<int> finished{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    auto screen = std::make_shared<Screen>();
+    auto made = app.bridge->call([&, weak = std::weak_ptr<Screen>(screen)](Result<Detail>) {
+        in_handler.hold();
+        if (const auto s = weak.lock()) s->shown.at(0) = 1;
+        finished.fetch_add(1);
+    });
+    CHECK(made.has_value());
+    if (made) screen->call = std::move(*made);
+    std::thread provider([&] { CHECK(window_call(app, 0).answer(LOGOS_OK, an_answer())); });
+    in_handler.wait_reached();
+    CHECK(window_does(in_handler, [&] { screen.reset(); }));
+    CHECK_EQ(finished.load(), 0);
+    App::some_looks();
+    CHECK(!window_call(app, 0).released.load());  // the worker waits for the handler
+    in_handler.open();
+    provider.join();
+    CHECK(eventually([&] { return window_call(app, 0).released.load(); }));
+    CHECK_EQ(finished.load(), 1);
+}
+
+TEST(host_bridge_call_may_go_inside_its_own_handler) {
+    std::optional<host::Call> call;
+    std::atomic<int> answers{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    auto made = app.bridge->call([&](Result<Detail>) {
+        call.reset();
+        answers.fetch_add(1);
+    });
+    CHECK(made.has_value());
+    if (made) call = std::move(*made);
+    CHECK(window_call(app, 0).answer(LOGOS_OK, an_answer()));
+    CHECK_EQ(answers.load(), 1);
+    CHECK(eventually([&] { return window_call(app, 0).released.load(); }));
+}
+
+TEST(host_bridge_call_waits_on_no_thread) {
+    Gate gate;
+    std::atomic<int> answers{0};
+    App app({"a"}, milliseconds(60'000));  // no look of the bridge comes between
+    const auto why = [&](std::uint64_t timeout_ms) {
+        const auto made = app.bridge->call([&](Result<Detail>) { answers.fetch_add(1); }, timeout_ms);
+        return made ? ErrorCode::Ok : made.error().code;
+    };
+    CHECK(why(5'000) == ErrorCode::NotReady);  // the module does not run
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    app.now += kValidity - 8'000;  // less than the call may take, and this thread is not marked
+    CHECK(why(10'000) == ErrorCode::NotReady);
+    CHECK_EQ(app.rc.renews.load(), 0);
+    CHECK(eventually([&] { return app.rc.prepared_of("renew_route") == 1; }));
+    app.rc.complete(0);
+    CHECK(eventually([&] { return why(10'000) == ErrorCode::Ok; }));
+    app.stop();
+    CHECK(why(5'000) == ErrorCode::NotReady);
+    CHECK_EQ(answers.load(), 0);
+}
+
+TEST(host_bridge_ends_a_call_wherever_its_object_goes) {
+    Gate gate;
+    std::atomic<int> answers{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    const auto made = [&] {
+        auto c = app.bridge->call([&](Result<Detail>) { answers.fetch_add(1); });
+        CHECK(c.has_value());
+        return c ? std::move(*c) : host::Call();
+    };
+    // In a job that has run.
+    CHECK(app.bridge->on_worker([c = made()] {}).has_value());
+    CHECK(eventually([&] { return window_call(app, 0).released.load(); }));
+    // In one that is dropped at the stop, and in one that is refused after it.
+    CHECK(app.bridge->on_worker([&] { gate.hold(); }).has_value());
+    gate.wait_reached();
+    CHECK(app.bridge->on_worker([c = made()] {}).has_value());
+    host::Call kept = made(), late = made();
+    app.stop();
+    CHECK(code(app.bridge->on_worker([c = std::move(kept)] {})) == ErrorCode::NotReady);
+    gate.open();
+    for (std::size_t i = 1; i < 4; ++i) CHECK(eventually([&] { return window_call(app, i).released.load(); }));
+    // After the bridge.
+    app.bridge.reset();
+    late.end();
+    CHECK(!late);
+    CHECK_EQ(answers.load(), 0);
+}
+
+TEST(host_bridge_answers_no_call_after_its_own_end) {
+    std::atomic<int> answers{0};
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    auto call = app.bridge->call([&](Result<Detail>) { answers.fetch_add(1); });
+    CHECK(call.has_value());
+    app.bridge.reset();  // the module still runs
+    (void)window_call(app, 0).answer(LOGOS_OK, an_answer());
+    CHECK_EQ(answers.load(), 0);
+    if (call) call->end();
+    CHECK(window_call(app, 0).released.load());
+}
+
 TEST(host_bridge_destroys_a_refused_job_on_the_worker) {
     Gate gate;
     App app;
@@ -1220,7 +1449,7 @@ TEST(host_bridge_end_waits_for_the_job_that_runs) {
 // Every way into the module's binding, from threads of the app, while the Runtime stops and starts the module.
 TEST(host_bridge_is_used_by_many_threads_while_its_module_stops) {
     std::atomic<bool> enough{false};
-    std::atomic<int> read{0}, prepared{0}, subscribed{0}, worked{0};
+    std::atomic<int> read{0}, prepared{0}, subscribed{0}, worked{0}, called{0};
     App app;
     // The window's use asks for a route in the background, and every other use then waits for that answer. The Runtime
     // gives one always, and so does the stand-in here.
@@ -1258,6 +1487,8 @@ TEST(host_bridge_is_used_by_many_threads_while_its_module_stops) {
         auto s = app.bridge->subscribe([](const Detail&) {});
         app.bridge->wake();
         (void)app.bridge->client().prepare_read(5'000, [](Result<Detail>) {});
+        const auto call = app.bridge->call([](Result<Detail>) {});
+        called.fetch_add(call.has_value() ? 1 : 0);
     });
     again([&] {
         (void)app.bridge->on_worker([&] { worked.fetch_add(app.bridge->client().read().has_value() ? 1 : 0); });
@@ -1267,7 +1498,7 @@ TEST(host_bridge_is_used_by_many_threads_while_its_module_stops) {
         app.stop();
         CHECK(app.start().has_value());
     }
-    CHECK(eventually([&] { return read > 0 && prepared > 0 && subscribed > 0 && worked > 0; }));
+    CHECK(eventually([&] { return read > 0 && prepared > 0 && subscribed > 0 && worked > 0 && called > 0; }));
     enough = true;
     for (std::thread& t : threads) t.join();
     app.stop();
