@@ -1,7 +1,7 @@
 // tests/lease_mock.hpp: what the route lease's tests share: a Runtime Control mock on a clock that the test moves, its
 // route handles, and a route set over it, shared (`Fixture`) or a confined instance's (`Confined`).
 //
-// A route ends at its `expires_at`, after which a renewal is refused with NOT_AUTHORISED (RUNTIME l.3094). Each
+// A route ends at its `expires_at`, after which a renewal is refused with NOT_AUTHORISED (RUNTIME l.3104). Each
 // `materialize_route` makes a handle of its own. A prepared Runtime Control call is answered when the test completes it.
 #ifndef LOGOS_TESTS_LEASE_MOCK_HPP
 #define LOGOS_TESTS_LEASE_MOCK_HPP
@@ -344,9 +344,7 @@ struct MockRc {
     std::atomic<int> materialize_code{LOGOS_OK};
     std::atomic<int> materializing{0};
 
-    // `connect_remote`: another mock's binding, with an admission until then (Unix ms, 0: none).
-    MockRc* remote = nullptr;
-    std::uint64_t admission_until = 0;
+    MockRc* remote = nullptr;  // whose binding `connect_remote` gives
     std::atomic<int> connects{0};
     std::atomic<int> binding_releases{0};
 
@@ -419,7 +417,7 @@ struct MockRc {
             renews.fetch_add(1);
             const std::string id = text_field(params, "route");
             if (renew_code.load() != LOGOS_OK) return {static_cast<logos_error_code_t>(renew_code.load()), {}};
-            // [SPEC RUNTIME l.3094, l.3343] A closed, revoked or expired route is not renewed, refused by cause
+            // [SPEC RUNTIME l.3104, l.3353] A closed, revoked or expired route is not renewed, refused by cause
             // (l.1261-1262): closure is a readiness failure, revocation and expiry are authorization failures.
             const auto e = expiry.find(id);
             if (revoked[id] || (e != expiry.end() && now() >= e->second)) return {LOGOS_ERR_NOT_AUTHORISED, {}};
@@ -549,12 +547,11 @@ struct MockRc {
                 return answer_ok();
             },
             [](const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t* out, std::uint64_t* admission) {
+               logos_runtime_control_binding_t* out) {
                 auto* self = static_cast<MockRc*>(b->state);
                 self->connects.fetch_add(1);
                 if (self->remote == nullptr) return answer_code(LOGOS_ERR_NOT_READY);
                 *out = self->remote->binding;
-                *admission = self->admission_until;
                 return answer_ok();
             },
             [](logos_runtime_control_binding_t* b) {

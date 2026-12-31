@@ -3262,7 +3262,7 @@ private:
 }  // namespace detail
 
 // [ROUTE-LEASE R3] The wall clock that a lease compares `expires_at` with at each use, as whole milliseconds since
-// 1970-01-01T00:00:00Z [SPEC RUNTIME l.3155]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
+// 1970-01-01T00:00:00Z [SPEC RUNTIME l.3165]. Empty: `system_wall_clock_ms`. A test gives its stand-in's.
 using WallClock = detail::SharedCallback<std::uint64_t()>;
 
 // [ROUTE-LEASE R3; G1401] Milliseconds of a clock that nobody sets, since any fixed moment. Empty: `system_monotonic_ms`,
@@ -3284,7 +3284,7 @@ inline std::uint64_t system_wall_clock_ms() noexcept {
 }
 
 // [ROUTE-LEASE R6] What the replacement hook is given: the handle replaced, which stays valid until its own end
-// [SPEC RUNTIME l.744, l.3590], and the new one.
+// [SPEC RUNTIME l.744, l.3600], and the new one.
 struct LeaseReplacement {
     Route old_route;
     Route new_route;
@@ -3373,9 +3373,6 @@ public:
     // `RemoteBindingUse` and return `NOT_READY` once `release()` has begun.
     inline const RouteSet& route_set() const noexcept;
 
-    // Verified target admission expiry (Unix ms, > 0) for Open Admission, or 0 for Mutual Runtime Enrollment
-    // (or once empty/released).
-    inline std::uint64_t admission_valid_until() const noexcept;
     inline explicit operator bool() const noexcept;
 
 private:
@@ -3680,8 +3677,8 @@ public:
     }
 
     // [SPEC INTERFACE §2.5, §5.2; IFC-0503/0504/0506/0507] Acquires a remote Runtime Control binding via the
-    // 6-argument `connect_remote` vtable operation. `endpoint_cbor` encodes
-    // `logos.capability_authority.remote_binding_input`. Zero-initializes outputs before the call, verifies
+    // `connect_remote` vtable operation. `endpoint_cbor` encodes `logos.capability_authority.remote_binding_input`.
+    // Zero-initializes the output before the call, verifies
     // `out_binding.vtable->schema_root == expected_contract_root` before returning, never invokes `release` on a
     // rejected vtable, and registers the acquired binding in `ReleaseSet` at `kReleasePhaseRemoteRc`.
     Result<RemoteRuntimeControl> connect_remote(std::span<const std::uint8_t> endpoint_cbor,
@@ -4421,7 +4418,7 @@ struct RemoteRcShared : std::enable_shared_from_this<RemoteRcShared> {
     const std::uint64_t id = ReleaseSet::alloc_id();
     // Stable heap address for the binding's full lifetime: moving `RemoteRuntimeControl` never moves `binding`.
     logos_runtime_control_binding_t binding{nullptr, nullptr};
-    std::uint64_t admission_valid_until = 0u;
+    bool open_admission = false;  // its endpoint asked for Open Admission, and not for Mutual Runtime Enrollment
     std::shared_ptr<ReleaseSet> release_set;
     std::uint64_t release_entry_id = 0;
     Executor* handoff_exec = nullptr;
@@ -4634,13 +4631,18 @@ inline const RouteSet& RemoteRuntimeControl::route_set() const noexcept {
     return shared_ ? shared_->child_routes : kEmpty;
 }
 
-inline std::uint64_t RemoteRuntimeControl::admission_valid_until() const noexcept {
-    return (shared_ != nullptr && shared_->is_live()) ? shared_->admission_valid_until : 0u;
-}
-
 inline RemoteRuntimeControl::operator bool() const noexcept {
     return shared_ != nullptr && shared_->is_live();
 }
+
+namespace detail {
+// [IMPL] Whether the endpoint asks for Open Admission: its `admission` is absent for Mutual Runtime Enrollment
+// [SPEC RUNTIME l.2818]. Bytes that do not decode ask for nothing; the Runtime refuses them.
+inline bool asks_admission(std::span<const std::uint8_t> endpoint_cbor) {
+    const auto v = cbor::decode(endpoint_cbor);
+    return v.has_value() && v->find("admission") != nullptr;
+}
+}  // namespace detail
 
 inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
     std::span<const std::uint8_t> endpoint_cbor, const std::array<std::uint8_t, 32>& expected_contract_root) const {
@@ -4662,13 +4664,11 @@ inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
     if (!ruse) return unexpected(ruse.refusal());
     if (auto chk = abi_check::check_runtime_control(state->rc); !chk) return unexpected(std::move(chk).error());
     logos_runtime_control_binding_t out_binding{nullptr, nullptr};
-    std::uint64_t admission_valid_until = 0u;
     const logos_result_t r = state->rc->vtable->connect_remote(
-        state->rc, endpoint_cbor.data(), endpoint_cbor.size(), expected_contract_root.data(), &out_binding,
-        &admission_valid_until);
+        state->rc, endpoint_cbor.data(), endpoint_cbor.size(), expected_contract_root.data(), &out_binding);
     auto st = abi_check::read_status(r);
     if (!st) {
-        if (out_binding.vtable != nullptr || out_binding.state != nullptr || admission_valid_until != 0u) {
+        if (out_binding.vtable != nullptr || out_binding.state != nullptr) {
             return unexpected(module_error("connect_remote failure wrote outputs"));
         }
         return unexpected(std::move(st).error());
@@ -4685,7 +4685,7 @@ inline Result<RemoteRuntimeControl> RouteSet::connect_remote(
     });
     auto remote = std::make_shared<detail::RemoteRcShared>();
     remote->binding = out_binding;
-    remote->admission_valid_until = admission_valid_until;
+    remote->open_admission = detail::asks_admission(endpoint_cbor);
     remote->release_set = state->release_set;
     remote->handoff_exec = state->effective_handoff_exec();
     if (remote->handoff_exec == nullptr) {
@@ -4865,7 +4865,7 @@ inline LeasePlan read_renewal(const RouteRecordSummary& rec, const RenewalContex
     plan.renewed = true;
     if (rec.expires_at.has_value()) plan.end = LeaseLimit::at_wall(*rec.expires_at, at.now);
     if (!rec.session.has_value()) {
-        // [SPEC RUNTIME l.3588, l.3622] The same Runtime: applied to the live handles, "without replacing either".
+        // [SPEC RUNTIME l.3598, l.3633] The same Runtime: applied to the live handles, "without replacing either".
         plan.what = at.gone ? LeasePlan::Do::Make : LeasePlan::Do::Keep;
         plan.moves = true;
         plan.revision.reset();
@@ -4875,7 +4875,7 @@ inline LeasePlan read_renewal(const RouteRecordSummary& rec, const RenewalContex
     const RenewalSession& session = *rec.session;
     switch (session.outcome) {
         case RenewalSessionOutcome::Continued: {
-            // [SPEC RUNTIME l.3614-3616, l.3640-3643]
+            // [SPEC RUNTIME l.3624-3626, l.3651-3654]
             if (at.revision.has_value() && session.revision <= *at.revision) {
                 return failed("a renewed session's revision is not newer");
             }
@@ -4892,7 +4892,7 @@ inline LeasePlan read_renewal(const RouteRecordSummary& rec, const RenewalContex
         }
         case RenewalSessionOutcome::NotContinued:
             if (!rec.has_invocation) return failed("the remote session was not continued");
-            // [SPEC RUNTIME l.3602-3604] The Runtime answers this as long as an earlier exchange is pending: one new
+            // [SPEC RUNTIME l.3612-3614] The Runtime answers this as long as an earlier exchange is pending: one new
             // handle after the first such answer, not one after each.
             if (!at.gone && at.after_descriptor) return failed("the remote session was not continued again");
             plan.what = LeasePlan::Do::Make;
@@ -4990,8 +4990,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     Route current;
     bool stale = false;             // `current` is of the route before: the new one's handle could not be made
     bool after_descriptor = false;  // R2: `current` was made after a `not-continued` with a descriptor
-    std::optional<std::uint64_t> session_revision;  // of the last `continued` [SPEC RUNTIME l.3642-3643]
+    std::optional<std::uint64_t> session_revision;  // of the last `continued` [SPEC RUNTIME l.3653-3654]
     LeaseTerm term;
+    bool open_admission = false;  // over a binding under Open Admission (R11)
 
     bool renewing = false;  // one renewal or open at a time [G348]
     std::weak_ptr<Job> running;
@@ -5114,10 +5115,8 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         return has_handle_locked(refused) && term.left(t) > 0;
     }
 
-    // What every use of the lease answers once it is over or closed; none while it is neither. It finds the end that an
-    // admission's deadline makes (R11).
-    std::optional<Failure> refusal_locked(const LeaseTime& t) {
-        if (!over.has_value() && !closed_locked() && term.over(t)) end_locked(ErrorCode::NotAuthorised);
+    // What every use of the lease answers once it is over or closed; none while it is neither.
+    std::optional<Failure> refusal_locked() {
         if (over.has_value()) return over_failure(*over);
         const std::shared_ptr<State> s = closed ? nullptr : live_set();
         if (!s) return closed_failure();
@@ -5150,7 +5149,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
     // --- One replacement ----------------------------------------------------------------------------
 
     // [ROUTE-LEASE R4; G339] The first open has the request's key (a fresh one when it has none), every later open and
-    // every renewal a fresh one [SPEC RUNTIME l.3310-3320].
+    // every renewal a fresh one [SPEC RUNTIME l.3320-3330].
     void aim_locked(Job& job, bool reopen) {
         job.reopen = reopen;
         job.key = reopen && !first_key_used && !request.request_key.empty() ? request.request_key
@@ -5210,7 +5209,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             } else {
                 plan.failure = std::move(rec).error();
                 const ErrorCode code = plan.failure->code;
-                // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2840] A refusal alone does not say that the route ended, and
+                // [ROUTE-LEASE R4; G1408; SPEC RUNTIME l.2850] A refusal alone does not say that the route ended, and
                 // one of this SDK's own says nothing of the route.
                 const bool refused = asked && (code == ErrorCode::NotAuthorised || code == ErrorCode::NotReady);
                 // [ROUTE-LEASE R7] Nor does a call that this SDK refused in a handler of the route: that handle lives.
@@ -5419,13 +5418,9 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         } else if (!job.on_demand) {
             term.pause(t, plan.failure.has_value());
         }
-        if (term.over(t)) {
-            end_locked(ErrorCode::NotAuthorised);
-            return;
-        }
-        // [ROUTE-LEASE R11; SPEC RUNTIME l.2840, l.2999] Both refused, and the handle's end reported: an admission that
+        // [ROUTE-LEASE R11; SPEC RUNTIME l.2850, l.3009] Both refused, and the handle's end reported: an admission that
         // ends closes its sessions. The two refusals alone prove nothing.
-        if (term.cap.has_value() && job.reopen && !plan.renewed && plan.failure.has_value() &&
+        if (open_admission && job.reopen && !plan.renewed && plan.failure.has_value() &&
             plan.failure->code == ErrorCode::NotAuthorised && route_refusal == ErrorCode::NotAuthorised && current &&
             current.end_reason().has_value()) {
             end_locked(ErrorCode::NotAuthorised);
@@ -5502,7 +5497,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
             std::optional<Result<Route>> out;
             {
                 std::unique_lock<std::mutex> lock(mu);
-                if (auto refusal = refusal_locked(t)) {
+                if (auto refusal = refusal_locked()) {
                     out.emplace(unexpected(std::move(*refusal)));
                 } else if (waited_for != 0 && settled >= waited_for) {
                     // One that waited for another's renewal may still have only the handle that refused its call.
@@ -5549,7 +5544,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
         Result<Route> out = unexpected(Failure(ErrorCode::NotReady, "the lease is renewing its route"));
         {
             std::lock_guard<std::mutex> lock(mu);
-            if (auto refusal = refusal_locked(t)) {
+            if (auto refusal = refusal_locked()) {
                 out = unexpected(std::move(*refusal));
             } else {
                 const bool lives = lives_locked(need.refused, t);
@@ -6004,7 +5999,7 @@ struct LeaseShared : std::enable_shared_from_this<LeaseShared> {
 
     // --- The close (R4, R8, R11, R12) -----------------------------------------------------------------
 
-    // [ROUTE-LEASE R11] Closes a route by its name: until then it keeps an admission alive [SPEC RUNTIME l.2988]. On a
+    // [ROUTE-LEASE R11] Closes a route by its name: until then it keeps an admission alive [SPEC RUNTIME l.2997]. On a
     // thread that may not block it is a prepared call that nobody waits for.
     void close_by_name(const std::shared_ptr<State>& s, const std::string& rid, bool may_block) noexcept {
         if (!s || rid.empty()) return;
@@ -6394,7 +6389,7 @@ public:
     // The Runtime's identifier of the current route (`RouteRecordSummary::route_id`), empty before the first open.
     std::string runtime_route_id() const { return hold_ ? hold_->lease->runtime_route_id() : std::string(); }
     // The end that the lease counts to, Unix milliseconds: the route's `expires_at`, or the earlier end of a remote
-    // session or of an admission (R2). None when it knows none, or before the first open.
+    // session (R2). None when it knows none, or before the first open.
     std::optional<std::uint64_t> expires_at() const {
         return hold_ ? hold_->lease->current_expires_at() : std::optional<std::uint64_t>();
     }
@@ -6447,10 +6442,7 @@ inline Result<RouteLease> RouteSet::lease(const RouteRequest& request, LeaseOpti
         if (!remote || !remote->is_live()) {
             return unexpected(Failure(ErrorCode::NotReady, "the remote Runtime Control binding is released"));
         }
-        // [ROUTE-LEASE R11] None under Mutual Runtime Enrollment.
-        if (remote->admission_valid_until != 0u) {
-            shared->term.cap = detail::LeaseLimit::at_wall(remote->admission_valid_until, shared->now());
-        }
+        shared->open_admission = remote->open_admission;
     }
     {
         std::lock_guard<std::mutex> lock(state->mu);

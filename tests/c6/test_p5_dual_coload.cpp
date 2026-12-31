@@ -61,7 +61,7 @@ logos_result_t stub_rc_materialize(const logos_runtime_control_binding_t*, const
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 logos_result_t stub_rc_connect(const logos_runtime_control_binding_t*, const uint8_t*, size_t, const uint8_t[32],
-                               logos_runtime_control_binding_t*, uint64_t*) {
+                               logos_runtime_control_binding_t*) {
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 void stub_rc_release(logos_runtime_control_binding_t*) {}

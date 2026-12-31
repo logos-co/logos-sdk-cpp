@@ -321,7 +321,7 @@ let
     [ $fail = 0 ] || exit 1
   '';
 
-  # [SPEC RUNTIME l.3136-3140] The declaration root of each method and event a route to a description's
+  # [SPEC RUNTIME l.3146-3150] The declaration root of each method and event a route to a description's
   # primary contract exposes, as logos-sdk-common's `declarationRoot` makes it over the documents accepted
   # again from the sources the description carries: the reference for the `method_root_*` and
   # `event_root_*` constants `<stem>_client.hpp` carries (`tests/nim/c5_declaration_roots.nim`, compiled

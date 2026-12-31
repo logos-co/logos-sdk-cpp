@@ -1764,7 +1764,7 @@ struct MockRc {
                 return ok_result();
             },
             [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*, std::uint64_t*) {
+               logos_runtime_control_binding_t*) {
                 return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
             },
             [](logos_runtime_control_binding_t*) {},
@@ -4337,7 +4337,7 @@ struct S1MockRc {
                 return ok_result();
             },
             [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-               logos_runtime_control_binding_t*, std::uint64_t*) {
+               logos_runtime_control_binding_t*) {
                 return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
             },
             [](logos_runtime_control_binding_t*) {},
@@ -4952,9 +4952,9 @@ TEST(c5_s1_r1_confined_rc_sub_self_close_and_failed_unsub_no_uaf) {
     }
 }
 
-// --- RC v5 6-arg connect_remote & renewal_session_outcome (INTERFACE §2.5, §5.2; RUNTIME §9.3) ---
+// --- connect_remote (RC v6) & renewal_session_outcome (INTERFACE §2.5, §5.2; RUNTIME §9.3) ---
 
-TEST(c5_connect_remote_6arg_and_schema_root_verification) {
+TEST(c5_connect_remote_outputs_and_schema_root_verification) {
     struct RemoteMock {
         std::array<std::uint8_t, 32> expected_root{};
         logos_runtime_control_vtable_t remote_vt{};
@@ -4962,8 +4962,7 @@ TEST(c5_connect_remote_6arg_and_schema_root_verification) {
         std::atomic<int> remote_calls{0};
         const logos_runtime_control_binding_t* seen_call_ptr = nullptr;
         const logos_runtime_control_binding_t* seen_release_ptr = nullptr;
-        bool saw_zero_valid_until = false;
-        std::uint64_t return_valid_until = 0;
+        bool saw_null_outputs = false;
         logos_error_code_t return_code = LOGOS_OK;
         bool corrupt_failure_output = false;
 
@@ -4996,31 +4995,28 @@ TEST(c5_connect_remote_6arg_and_schema_root_verification) {
     RemoteMock rm;
     logos_runtime_control_vtable_t local_vt = *MockRc::vtable();
     local_vt.connect_remote = [](const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
-                                 const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
-                                 std::uint64_t* out_valid_until) -> logos_result_t {
+                                 const std::uint8_t[32],
+                                 logos_runtime_control_binding_t* out_binding) -> logos_result_t {
         auto* self = static_cast<RemoteMock*>(b->state);
-        self->saw_zero_valid_until =
-            (out_binding->vtable == nullptr && out_binding->state == nullptr && *out_valid_until == 0u);
+        self->saw_null_outputs = out_binding->vtable == nullptr && out_binding->state == nullptr;
         if (self->return_code != LOGOS_OK) {
-            if (self->corrupt_failure_output) *out_valid_until = 999u;
+            if (self->corrupt_failure_output) out_binding->state = self;
             return logos_result_t{self->return_code, nullptr, nullptr, 0};
         }
         out_binding->vtable = &self->remote_vt;
         out_binding->state = self;
-        *out_valid_until = self->return_valid_until;
         return ok_result();
     };
     const logos_runtime_control_binding_t local_rc{&local_vt, &rm};
     const RouteSet set = RouteSet::from_raw(&local_rc);
     const std::uint8_t ep[] = {0xa0};
 
-    // 1. Mutual Runtime Enrollment: out_admission_valid_until == 0, move preserves stable binding address,
-    //    post-release ops return NOT_READY without touching the released vtable.
+    // 1. A move preserves the stable binding address, and post-release ops return NOT_READY without touching the
+    //    released vtable.
     {
         auto conn = set.connect_remote(ep, rm.expected_root);
         CHECK(conn.has_value());
-        CHECK(rm.saw_zero_valid_until);
-        CHECK_EQ(conn->admission_valid_until(), 0u);
+        CHECK(rm.saw_null_outputs);
         CHECK(static_cast<bool>(*conn));
         CHECK(static_cast<bool>(conn->route_set()));
         auto r1 = conn->route_set().call_rc_raw("ping", ep);
@@ -5043,7 +5039,6 @@ TEST(c5_connect_remote_6arg_and_schema_root_verification) {
         moved.release();
         CHECK(!static_cast<bool>(moved));
         CHECK(!static_cast<bool>(rs));
-        CHECK_EQ(moved.admission_valid_until(), 0u);
         CHECK_EQ(rm.remote_releases.load(), 1);
         CHECK(rm.seen_release_ptr == ptr_before_move);
         auto after_rel = rs.call_rc_raw("ping", ep);
@@ -5052,13 +5047,10 @@ TEST(c5_connect_remote_6arg_and_schema_root_verification) {
     }
     CHECK_EQ(rm.remote_releases.load(), 1);  // destructor after release() is a safe no-op
 
-    // 2. Open Admission: out_admission_valid_until > 0 surfaced to caller; RAII release runs on destruction.
-    rm.return_valid_until = 1799999999000ULL;
+    // 2. RAII release runs on destruction.
     {
         auto conn = set.connect_remote(ep, rm.expected_root);
         CHECK(conn.has_value());
-        CHECK(rm.saw_zero_valid_until);
-        CHECK_EQ(conn->admission_valid_until(), 1799999999000ULL);
     }
     CHECK_EQ(rm.remote_releases.load(), 2);
 
@@ -5071,7 +5063,7 @@ TEST(c5_connect_remote_6arg_and_schema_root_verification) {
     }
     rm.remote_vt.schema_root[0] ^= 0xff;
 
-    // 4. Failure writing out_admission_valid_until -> MODULE_ERROR.
+    // 4. A failure that wrote half a binding -> MODULE_ERROR.
     rm.return_code = LOGOS_ERR_NOT_AUTHORISED;
     rm.corrupt_failure_output = true;
     {
@@ -5173,12 +5165,11 @@ TEST(c5_remote_rc_callback_deferral_and_child_teardown) {
             };
             local_vt = *MockRc::vtable();
             local_vt.connect_remote = [](const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
-                                         const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
-                                         std::uint64_t* out_valid_until) -> logos_result_t {
+                                         const std::uint8_t[32],
+                                         logos_runtime_control_binding_t* out_binding) -> logos_result_t {
                 auto* self = static_cast<RemoteCbMock*>(b->state);
                 out_binding->vtable = &self->remote_vt;
                 out_binding->state = self;
-                *out_valid_until = 0u;
                 return ok_result();
             };
             local_rc = logos_runtime_control_binding_t{&local_vt, this};

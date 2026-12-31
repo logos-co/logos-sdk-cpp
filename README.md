@@ -1,7 +1,7 @@
 # logos-sdk-cpp
 
 > [!WARNING]
-> **Provisional Spec Overlay (`D32` — `shared-module-host`):** `master` builds on `logos-sdk-common` with published specs at `513c8faa` (C ABI mapping revision 7, Runtime Control vtable v5, Invocation Context v2) plus rebased `spec/overlay/shared-module-host.patch` (proposed amendment `logos-lips` `98328ef0`, awaiting spec-owner acceptance). Builds from `master` do **not** conform to the un-overlaid `513c8faa` contracts until the amendment is accepted. Conformant `6cac8335` releases live on `release/v0.1.x`.
+> **Provisional Spec Overlay (`D32` — `shared-module-host`):** `master` builds on `logos-sdk-common` with published specs at `91b1e4cd` (C ABI mapping revision 8, Runtime Control vtable v6, Invocation Context v2) plus rebased `spec/overlay/shared-module-host.patch` (proposed amendment `logos-lips` `98328ef0`, awaiting spec-owner acceptance). Builds from `master` do **not** conform to the un-overlaid `91b1e4cd` contracts until the amendment is accepted. Conformant `6cac8335` releases live on `release/v0.1.x`.
 
 The C++ module SDK for Logos Core: header-only C++20 over the C ABI of the Logos Core module specs
 (logos-lips, `docs/logos-core/raw/spec-module-interface.md`). A module written with it exports the

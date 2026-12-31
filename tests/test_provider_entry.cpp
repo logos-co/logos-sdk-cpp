@@ -1611,7 +1611,7 @@ TEST(entry_frame_destroyed_while_it_waits_for_its_cancel) {
     }
 }
 
-// --- RC v5 schema_root verification in _MODULE_init (INTERFACE §2.5, §5.2) -----------------------
+// --- RC v6 schema_root verification in _MODULE_init (INTERFACE §2.5, §5.2) -----------------------
 
 TEST(entry_init_verifies_rc_schema_root_before_any_rc_call) {
     std::array<std::uint8_t, 32> expected{};
@@ -1895,11 +1895,10 @@ TEST(entry_forgotten_remote_rc_swept_in_phase_order_on_destroy_and_failed_init) 
     auto wire_connect = [](Host& host, RemoteTeardownMock& rm) {
         g_cur_remote = &rm;
         host.rc_vtable.connect_remote = [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t,
-                                           const std::uint8_t[32], logos_runtime_control_binding_t* out_binding,
-                                           std::uint64_t* out_valid_until) -> logos_result_t {
+                                           const std::uint8_t[32],
+                                           logos_runtime_control_binding_t* out_binding) -> logos_result_t {
             out_binding->vtable = &g_cur_remote->remote_vt;
             out_binding->state = g_cur_remote;
-            *out_valid_until = 0u;
             return ok_result();
         };
     };

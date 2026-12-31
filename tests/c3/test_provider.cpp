@@ -109,7 +109,7 @@ logos_result_t rc_materialize(const logos_runtime_control_binding_t* b, const ch
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }
 logos_result_t rc_connect_remote(const logos_runtime_control_binding_t* b, const std::uint8_t*, std::size_t,
-                                 const std::uint8_t[32], logos_runtime_control_binding_t*, std::uint64_t*) {
+                                 const std::uint8_t[32], logos_runtime_control_binding_t*) {
     ++static_cast<FakeRc*>(b->state)->any_op_calls;
     return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
 }

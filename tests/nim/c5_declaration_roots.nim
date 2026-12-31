@@ -7,7 +7,7 @@
 ## accepts them (`recheckDescription`), never read from its declarations or subtree roots; the primary
 ## root must be the description's. Then one line per method and event a route that selects the primary
 ## contract exposes, which are that contract's own and none of its interfaces' (RUNTIME l.878-880,
-## l.3136-3140; DECISIONS G1425): `method <bare name> <hex>` or `event <identifier> <hex>`, the hex of
+## l.3146-3150; DECISIONS G1425): `method <bare name> <hex>` or `event <identifier> <hex>`, the hex of
 ## `declarationRoot` under the contract's model, the lines sorted. `-` for a description with no
 ## contract a route selects (the common schema, a supporting schema, or a binding with only interfaces). `nix/c2.nix`'s
 ## `accessRoots` compares the lines with the constants of the rendered client.

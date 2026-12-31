@@ -1296,7 +1296,7 @@ private:
         return method_cpp_name(ev.id.substr(ev.id.rfind('.') + 1));
     }
 
-    // [SPEC RUNTIME l.3136-3140] The declaration root of each method and event a route selecting the primary
+    // [SPEC RUNTIME l.3146-3150] The declaration root of each method and event a route selecting the primary
     // contract exposes, which are that contract's own (core's `selectContract`): the schema subtree root the
     // description carries for the declaration, which a route's `access` names. Each follows a comment naming
     // its method or event, and `access` builds one list from them.

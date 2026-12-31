@@ -229,10 +229,11 @@ artifacts, and `logos-module-check` does not run on them.
   (`INTERFACE l.1474–1484`). For `RouteSet::from_raw`, at most one `RouteSet::from_raw` (and no
   competing manual observer) may subscribe on a given `rc` binding.
 - **Remote Runtime Control bindings (`RouteSet::connect_remote`):** `RouteSet::connect_remote(endpoint_cbor, expected_contract_root)`
-  acquires a remote Runtime Control binding (`INTERFACE §2.5, §5.2`, RC v5 6-arg `connect_remote`), verifies
+  acquires a remote Runtime Control binding (`INTERFACE §2.5, §5.2`, RC v6 `connect_remote`), verifies
   `out_binding.vtable->schema_root == expected_contract_root`, and returns a move-only `RemoteRuntimeControl`
-  wrapper. Use `conn.route_set()` for all remote RC calls, subscriptions, route opens, and leases, and
-  `conn.admission_valid_until()` to inspect Open Admission expiry (`0` for Mutual Runtime Enrollment).
+  wrapper. Use `conn.route_set()` for all remote RC calls, subscriptions, route opens, and leases. The Runtimes keep
+  an Open Admission alive by themselves (`INTERFACE l.3947`): there is no deadline to ask for, and a lease or a
+  subscription over the binding says when the admission has ended.
   Never call `vtable->release` manually: `RemoteRuntimeControl` keeps the binding at a stable heap address across
   moves, registers in `ReleaseSet` at `kReleasePhaseRemoteRc` (swept after calls, subscriptions, and routes on
   `_MODULE_destroy()` and failed `_MODULE_init()`), drains child handles and in-flight operations on `conn.release()`
@@ -436,7 +437,7 @@ The C++ choices:
 - **A renewal keeps the handle,** and its subscriptions, wherever the Runtime applied the renewal to them. The lease
   makes a new handle after the old one's end, after a call it refused, and once after `not-continued` with a
   descriptor. `lease.expires_at()` is the end it counts to: the route's, or the earlier end of a remote session
-  (`RenewalSession`) or of an admission.
+  (`RenewalSession`).
 - **The pause.** After a renewal that failed or moved no end, the lease waits a quarter of what is left, at least
   `kLeasePauseFloorMs`, before the next one. A use that the handle fits gets the handle meanwhile.
 - Renewals and opens run one at a time. A second thread waits for the running one rather than take a handle that may
@@ -526,10 +527,10 @@ The C++ choices:
 A lease over `conn.route_set()` ends with the binding (R11), and never gets a new admission by itself: connect again,
 make a new lease, subscribe, and read your state again.
 
-- It ends with `NOT_AUTHORISED` when the admission's deadline is reached, or when a renewal and an open were both
-  refused and the handle has ended, and with `NOT_READY` when the binding is released. Each carried subscription hears
-  its `on_end` first. When all of those have returned, the lease hears its own, once. Every later use answers the same
-  code and asks nothing of the Runtime.
+- Under Open Admission it ends with `NOT_AUTHORISED` when a renewal and an open were both refused and the handle has
+  ended. It ends with `NOT_READY` when the binding is released. Each carried subscription hears its `on_end` first.
+  When all of those have returned, the lease hears its own, once. Every later use answers the same code and asks
+  nothing of the Runtime.
 - **`conn.release()` does it all before it returns:** it closes each lease's route by name, calls the end callbacks,
   closes what else was made over the binding, waits for what still runs, and gives the binding back.
 - **On a confined module's thread, release with `conn.release_async(cb)`,** and also inside a callback and under a
@@ -545,7 +546,7 @@ make a new lease, subscribe, and read your state again.
   admission that the release is about to give up. Inside a callback, a lease's too, it does not wait: release with
   `release_async(cb)` there and, in a plain module, connect in `cb`. In a confined module `cb` runs on the module's
   thread, where `connect_remote` is refused: once `cb` has run, connect from a thread of your own.
-- Under Mutual Runtime Enrollment there is no deadline, and such a lease does not end by itself: once the connection
+- Under Mutual Runtime Enrollment there is no admission, and such a lease does not end by itself: once the connection
   is lost, each use fails with `TRANSPORT_ERROR`.
 
 ## 8. Packaging & CMake / Nix Integration

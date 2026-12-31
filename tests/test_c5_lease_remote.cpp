@@ -1,8 +1,8 @@
 // tests/test_c5_lease_remote.cpp: a route lease over a binding that `connect_remote` gave (`RouteLease`,
 // `RemoteRuntimeControl`; logos-sdk-common docs/ROUTE-LEASE.md R11, R12), over the mocks of `lease_mock.hpp`, in a
 // shared and in a confined instance. Proves:
-// - the lease ends with its admission: at the deadline, on either clock, or before it when the renewal and the open are
-//   both refused and the handle ended; never on two refusals alone, nor without an admission;
+// - the lease ends with its admission: when the renewal and the open are both refused and the handle ended; never on a
+//   clock, on two refusals alone, nor without an admission;
 // - its consumer hears each carried subscription's end, then the lease's own, once, and every later use answers that code
 //   and asks nothing of the Runtime;
 // - `release` closes each lease's route by its name over the binding, tells, and only then gives the binding back;
@@ -29,13 +29,15 @@ namespace {
 
 using namespace lease_mock;
 
-constexpr std::uint64_t kAdmission = 150'000u;  // how long an admission lasts
 constexpr std::array<std::uint8_t, 32> kNoRoot{};
-const std::uint8_t kEndpoint[1] = {0xa0};
+// Endpoints of which a lease reads one thing: `admission` is there for Open Admission only. The mock reads none.
+const std::vector<std::uint8_t> kEnrolled = {0xa0};
+const std::vector<std::uint8_t> kAdmitted = {0xa1, 0x69, 'a', 'd', 'm', 'i', 's', 's', 'i', 'o', 'n', 0xa0};
 
 // A consumer connected to `far`, with what it was told, in order.
 struct Remote {
     const bool confined;
+    const bool admission;
     std::atomic<std::uint64_t> now{kT0};
     std::atomic<std::uint64_t> mono{1};
     MockRc far;
@@ -49,12 +51,9 @@ struct Remote {
     std::optional<RouteLease> lease;
     std::optional<Subscription> sub;
 
-    explicit Remote(bool in_confined, bool admission = true) : confined(in_confined) {
+    explicit Remote(bool in_confined, bool admitted = true) : confined(in_confined), admission(admitted) {
         far.clock = &now;
-        for (MockRc* rc : {&c.rc, &f.rc}) {
-            rc->remote = &far;
-            rc->admission_until = admission ? kT0 + kAdmission : 0u;
-        }
+        for (MockRc* rc : {&c.rc, &f.rc}) rc->remote = &far;
         far.before_blocking = [this](std::string_view m) {
             if (m == "close_route") note("close_route");
         };
@@ -72,10 +71,18 @@ struct Remote {
     }
     RouteSet& routes() { return confined ? *c.routes : f.routes; }
     void connect() {
-        auto r = routes().connect_remote(kEndpoint, kNoRoot);
+        auto r = routes().connect_remote(admission ? kAdmitted : kEnrolled, kNoRoot);
         CHECK(r.has_value());
         if (r) remote.emplace(std::move(*r));
     }
+    // [ROUTE-LEASE R11] The Runtime ends the admission: the route is revoked, its handle ends, and a renewal and an open
+    // are refused. The next use asks for both (`use(kBoth)`) and finds the end.
+    void end_admission() {
+        far.revoke("route-1");
+        far.establish_code = LOGOS_ERR_NOT_AUTHORISED;
+        far.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);
+    }
+    static constexpr int kBoth = 2;
     // Opens the lease, on this thread, which may block, and has it carry a subscription.
     void open(LeaseOptions o = {}) {
         o.clock = [this] { return now.load(); };
@@ -117,14 +124,29 @@ struct Remote {
                 done = true;
             });
         });
+        answer(first, answers);
+        CHECK(eventually([&] { return done.load(); }));
+        settle();
+        return out;
+    }
+    void answer(std::size_t first, int answers) {
         for (int i = 0; i < answers; ++i) {
             const std::size_t at = first + static_cast<std::size_t>(i);
             if (!eventually([&] { return far.prepared_count() > at; })) break;
             std::thread([&] { far.complete(at); }).join();
         }
-        CHECK(eventually([&] { return done.load(); }));
+    }
+    // The use that finds the admission's end, of a lease that an end callback closes: from then on it calls back no
+    // more [ROUTE-LEASE R8], so a confined one is not answered.
+    void find_the_end() {
+        if (!confined) {
+            CHECK(!lease->route().has_value());
+            return;
+        }
+        const std::size_t first = far.prepared_count();
+        run([&] { lease->route_async(std::nullopt, [](const Result<Route>& r) { CHECK(!r.has_value()); }); });
+        answer(first, kBoth);
         settle();
-        return out;
     }
     void settle() {  // what is queued on the module's thread has run
         run([] {});
@@ -183,47 +205,50 @@ private:
 
 // --- The admission's end ----------------------------------------------------------------------------------
 
-TEST(lease_remote_ends_at_the_admission_deadline) {
+// The Runtimes refresh their decisions by themselves [SPEC INTERFACE l.3947]: no clock ends the lease.
+TEST(lease_remote_goes_on_while_its_route_is_renewed) {
     for (const bool confined : {false, true}) {
-        for (const bool by_wall : {true, false}) {
-            Remote r(confined);
-            r.open();
-            // The renewal reaches the deadline, and from then on nothing is due.
-            r.now = kT0 + kValidity - 1000;
+        Remote r(confined);
+        r.open();
+        for (std::uint64_t n = 1; n <= 20; ++n) {
+            r.now = kT0 + n * (kValidity - 1000);
             CHECK(r.use(1).has_value());
-            r.now = kT0 + 2 * kValidity - 2000;
-            CHECK(r.use(1).has_value());
-            CHECK(r.lease->expires_at() == std::optional<std::uint64_t>(kT0 + kAdmission));
-            r.now = kT0 + kAdmission - 1;
-            const int asked = r.asked();
-            CHECK(r.use().has_value());
-            CHECK(r.told().empty());
-            if (by_wall) {
-                r.now = kT0 + kAdmission;
-            } else {
-                r.mono = 2;
-            }
-            for (int i = 0; i < 3; ++i) {
-                auto over = r.use();
-                CHECK(!over.has_value() && over.error().code == ErrorCode::NotAuthorised);
-            }
-            CHECK((r.told() == Log{kSubDenied, kLeaseDenied}));
-            CHECK_EQ(r.off_thread.load(), 0);
-            r.run([&] {
-                auto renew = r.lease->renew_if_due();
-                CHECK(!renew.has_value() && renew.error().code == ErrorCode::NotAuthorised);
-                renew = r.lease->renew_now();
-                CHECK(!renew.has_value() && renew.error().code == ErrorCode::NotAuthorised);
-                CHECK(!r.lease->left_ms().has_value());
-                auto s = ClientRoute(*r.lease).subscribe<Detail>("e", [](const Detail&) {});
-                CHECK(!s.has_value() && s.error().code == ErrorCode::NotAuthorised);
-            });
-            CHECK_EQ(r.asked(), asked);
-            // Its route is still the Runtime's until the lease closes, or the binding is released.
-            r.lease->close();
-            CHECK_EQ(r.far.closes.load(), 1);
-            CHECK((r.told() == Log{kSubDenied, kLeaseDenied, "close_route"}));
+            CHECK(r.lease->expires_at() == std::optional<std::uint64_t>(kT0 + n * (kValidity - 1000) + kValidity));
         }
+        CHECK_EQ(r.far.establishes.load(), 1);
+        CHECK_EQ(r.far.handles.size(), 1u);
+        CHECK(r.told().empty());
+    }
+}
+
+TEST(lease_remote_end_is_told_once_and_asks_nothing_more) {
+    for (const bool confined : {false, true}) {
+        Remote r(confined);
+        r.open();
+        r.end_admission();
+        auto over = r.use(Remote::kBoth);
+        CHECK(!over.has_value() && over.error().code == ErrorCode::NotAuthorised);
+        const int asked = r.asked();
+        for (int i = 0; i < 3; ++i) {
+            over = r.use();
+            CHECK(!over.has_value() && over.error().code == ErrorCode::NotAuthorised);
+        }
+        CHECK((r.told() == Log{kSubDenied, kLeaseDenied}));
+        CHECK_EQ(r.off_thread.load(), 0);
+        r.run([&] {
+            auto renew = r.lease->renew_if_due();
+            CHECK(!renew.has_value() && renew.error().code == ErrorCode::NotAuthorised);
+            renew = r.lease->renew_now();
+            CHECK(!renew.has_value() && renew.error().code == ErrorCode::NotAuthorised);
+            CHECK(!r.lease->left_ms().has_value());
+            auto s = ClientRoute(*r.lease).subscribe<Detail>("e", [](const Detail&) {});
+            CHECK(!s.has_value() && s.error().code == ErrorCode::NotAuthorised);
+        });
+        CHECK_EQ(r.asked(), asked);
+        // Its route is still the Runtime's until the lease closes, or the binding is released.
+        r.lease->close();
+        CHECK_EQ(r.far.closes.load(), 1);
+        CHECK((r.told() == Log{kSubDenied, kLeaseDenied, "close_route"}));
     }
 }
 
@@ -239,15 +264,15 @@ TEST(lease_remote_end_comes_after_a_running_end_handler) {
         r.open();
         std::thread own([&] { r.far.handles.front().end_subscriptions(LOGOS_ERR_TIMEOUT); });
         CHECK(eventually([&] { return begun.load(); }));
-        r.now = kT0 + kAdmission;
-        CHECK(r.use().error().code == ErrorCode::NotAuthorised);
+        r.end_admission();
+        CHECK(r.use(Remote::kBoth).error().code == ErrorCode::NotAuthorised);
         CHECK(eventually([&] { return r.told().size() >= 2u; }));
         own.join();
         CHECK(r.told() == (Log{with("subscription ", ErrorCode::Timeout), kLeaseDenied}));
     }
 }
 
-// [SPEC RUNTIME l.2840, l.2999] Before the deadline: both refused, and the handle's end reported.
+// [SPEC RUNTIME l.2851, l.3009] Both refused, and the handle's end reported.
 TEST(lease_remote_ends_when_its_admission_is_refused) {
     for (const bool confined : {false, true}) {
         for (const bool admission : {true, false}) {
@@ -434,10 +459,10 @@ TEST(lease_remote_end_callbacks_may_close_and_release) {
                 if (by_release) {
                     r.remote->release();
                 } else {
-                    r.now = kT0 + kAdmission;
-                    CHECK(!r.use().has_value());
+                    r.end_admission();
+                    r.find_the_end();
                     // The release waits for the answer to the lease's own `close_route`, a prepared call here.
-                    if (confined) std::thread([&] { r.far.complete(0); }).join();
+                    if (confined) std::thread([&] { r.far.complete(Remote::kBoth); }).join();
                 }
                 CHECK(eventually([&] { return done.load() == 1; }));
                 CHECK_EQ(r.far.binding_releases.load(), 1);
@@ -471,7 +496,7 @@ TEST(lease_remote_release_waits_for_an_end_callback) {
             };
             r.open(std::move(o));
             if (in_subscription) r.in_sub_end = callback;
-            r.now = kT0 + kAdmission;
+            r.end_admission();
             std::thread uses([&] { CHECK(!r.use().has_value()); });
             CHECK(eventually([&] { return inside.load(); }));
             std::thread releases([&] {
@@ -512,14 +537,13 @@ TEST(lease_remote_close_in_an_end_stops_the_rest) {
             if (a) first.emplace(std::move(*a));
             if (b) other.emplace(std::move(*b));
         });
-        r.now = kT0 + kAdmission;
-        CHECK(!r.use().has_value());
-        r.settle();
+        r.end_admission();
+        r.find_the_end();
         CHECK_EQ(second.load(), 0);
         const Log log = r.told();
         CHECK(!log.empty() && log.front() == with("first ", ErrorCode::NotAuthorised));
         CHECK_EQ(std::count_if(log.begin(), log.end(), [](const std::string& l) { return l.rfind("lease ", 0) == 0; }), 0);
-        if (confined) std::thread([&] { r.far.complete(0); }).join();  // the lease's own `close_route`
+        if (confined) std::thread([&] { r.far.complete(Remote::kBoth); }).join();  // the lease's own `close_route`
         r.run([&] {
             first.reset();
             other.reset();
@@ -808,7 +832,7 @@ TEST(lease_remote_connect_waits_for_a_release) {
     std::atomic<bool> connected{false};
     std::optional<RemoteRuntimeControl> again;
     std::thread connects([&] {
-        auto next = r.routes().connect_remote(kEndpoint, kNoRoot);
+        auto next = r.routes().connect_remote(kAdmitted, kNoRoot);
         CHECK(next.has_value());
         CHECK_EQ(r.far.binding_releases.load(), 1);
         connected = true;
@@ -835,7 +859,7 @@ TEST(lease_remote_connects_when_released) {
             r.remote->release_async([&] {
                 CHECK_EQ(r.far.binding_releases.load(), 1);
                 const auto began = std::chrono::steady_clock::now();
-                auto next = r.routes().connect_remote(kEndpoint, kNoRoot);
+                auto next = r.routes().connect_remote(kAdmitted, kNoRoot);
                 CHECK(std::chrono::steady_clock::now() - began < kRemoteReleaseWait);
                 CHECK_EQ(next.has_value(), !confined);
                 if (next) {

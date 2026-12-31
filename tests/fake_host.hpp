@@ -120,7 +120,7 @@ inline const logos_runtime_control_vtable_t kRcVtable = {
         return ok_result();
     },
     [](const logos_runtime_control_binding_t*, const std::uint8_t*, std::size_t, const std::uint8_t[32],
-       logos_runtime_control_binding_t*, std::uint64_t*) {
+       logos_runtime_control_binding_t*) {
         return logos_result_t{LOGOS_ERR_NOT_READY, nullptr, nullptr, 0};
     },
     [](logos_runtime_control_binding_t*) {},

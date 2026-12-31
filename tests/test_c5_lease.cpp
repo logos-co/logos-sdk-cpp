@@ -112,7 +112,7 @@ TEST(lease_renews_ahead_of_expiry_and_keeps_the_handle) {
     f.now = kT0 + kValidity - kValidity / 10 + 1;
     const std::uint64_t due = f.now.load();
     auto h2 = lease.route();
-    // [SPEC RUNTIME l.3622] The renewal is the live handle's and its subscriptions'.
+    // [SPEC RUNTIME l.3633] The renewal is the live handle's and its subscriptions'.
     CHECK(h2.has_value() && h2->route_id() == h1->route_id());
     CHECK_EQ(f.rc.renews.load(), 1);
     CHECK_EQ(f.rc.establishes.load(), 1);
@@ -464,7 +464,7 @@ TEST(lease_keeps_a_replaced_handle_until_its_end) {
     CHECK_EQ(f.rc.handle_count(), 2u);
     CHECK_EQ(f.replacements(), 1u);
     CHECK(f.replacements() == 1u && f.replaced[0].old_route.route_id() == h1->route_id() && !f.replaced[0].reopened);
-    // [SPEC RUNTIME l.3338] The old handle stays: its session ends at its own expiry.
+    // [SPEC RUNTIME l.3348] The old handle stays: its session ends at its own expiry.
     CHECK_EQ(f.rc.handle(0).released.load(), 0);
     CHECK(h1->call_raw("m", kEmptyMap).has_value());
     f.rc.handle(0).end(LOGOS_ERR_NOT_AUTHORISED);  // its session's end
@@ -1779,7 +1779,7 @@ TEST(lease_renewal_session_not_continued_and_unconfirmed) {
     CHECK_EQ(f.rc.handle_count(), 2u);
     CHECK_EQ(f.replacements(), 1u);
     CHECK(lease.expires_at() == pred_exp);
-    // The same answer again, as long as an earlier exchange is pending [SPEC RUNTIME l.3602-3604]: kept, and failed.
+    // The same answer again, as long as an earlier exchange is pending [SPEC RUNTIME l.3612-3614]: kept, and failed.
     f.now = t2 + 1'000u;
     auto r_again = lease.renew_if_due();
     CHECK(!r_again && r_again.error().code == ErrorCode::NotReady);

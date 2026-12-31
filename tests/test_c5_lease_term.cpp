@@ -98,28 +98,6 @@ TEST(lease_term_takes_an_end) {
     CHECK_EQ(t.validity, 10'000);
 }
 
-// [ROUTE-LEASE R11; G1403]
-TEST(lease_term_is_capped_by_an_admission) {
-    LeaseTerm t;
-    t.cap = LeaseLimit::at_wall(kWall + 100'000u, at(0));
-    CHECK(t.take(LeaseLimit::at_wall(kWall + 60'000u, at(0)), at(0), true));
-    CHECK(!t.at_cap() && t.due(at(56'000), std::nullopt));
-    CHECK(t.take(LeaseLimit::at_wall(kWall + 116'000u, at(56'000)), at(56'000), false));
-    CHECK_EQ(t.left(at(56'000)), 44'000);
-    // At the cap nothing is due any more, whatever the deadline: no renewal can gain.
-    CHECK(t.at_cap() && !t.due(at(99'000), std::nullopt) && !t.due(at(99'000), 60'000u));
-    CHECK(t.next(at(99'000), std::nullopt) == LeaseStep::Handle);
-    CHECK(t.next(at(99'000), 60'000u) == LeaseStep::Short);
-    CHECK(!t.over(at(99'999)) && t.over(at(100'000)));
-    CHECK(t.over({kWall + 100'000u, 1000u}) && t.over({kWall, 101'000u}));  // on either clock
-    // A route without an end ends with the admission.
-    LeaseTerm u;
-    u.cap = LeaseLimit::at_wall(kWall + 100'000u, at(0));
-    CHECK(u.take(std::nullopt, at(0), true));
-    CHECK_EQ(u.left(at(0)), 100'000);
-    CHECK(u.at_cap());
-}
-
 // [ROUTE-LEASE R2; G1402]
 TEST(lease_term_pauses_after_a_renewal_without_a_gain) {
     LeaseTerm t = term_of(60'000);

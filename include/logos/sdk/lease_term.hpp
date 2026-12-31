@@ -4,8 +4,7 @@
 //
 // - `LeaseTime`: one reading of the wall clock and of a monotonic one, in milliseconds.
 // - `LeaseLimit`: one moment on both clocks. What is left to it is the smaller of the two [G1401].
-// - `LeaseTerm`: the end the lease counts to, an admission's deadline that caps it [G1403], and the pause after a
-//   renewal that gained nothing [G1402].
+// - `LeaseTerm`: the end the lease counts to, and the pause after a renewal that gained nothing [G1402].
 #ifndef LOGOS_SDK_LEASE_TERM_HPP
 #define LOGOS_SDK_LEASE_TERM_HPP
 
@@ -78,7 +77,6 @@ enum class LeaseStep : std::uint8_t {
 
 struct LeaseTerm {
     std::optional<LeaseLimit> end;  // none: the handle has no known end
-    std::optional<LeaseLimit> cap;  // an admission's deadline, which no renewal passes [SPEC RUNTIME l.2994]
     std::int64_t validity = 0;      // what was left when `end` was learned
     bool known = false;             // an end, or that there is none, was learned
     bool paused = false;
@@ -87,15 +85,9 @@ struct LeaseTerm {
 
     std::int64_t left(const LeaseTime& t) const noexcept { return end.has_value() ? end->left(t) : kNoLeaseEnd; }
 
-    // [ROUTE-LEASE R11] The admission's deadline has passed on one of the clocks.
-    bool over(const LeaseTime& t) const noexcept { return cap.has_value() && cap->left(t) <= 0; }
-    // The end has reached that deadline: no renewal can gain anything.
-    bool at_cap() const noexcept { return cap.has_value() && end.has_value() && end->wall >= cap->wall; }
-
-    // [ROUTE-LEASE R2; G348] Never without an end [SPEC RUNTIME l.3102] or at the cap; always with a validity of zero
-    // or less.
+    // [ROUTE-LEASE R2; G348] Never without an end [SPEC RUNTIME l.3112]; always with a validity of zero or less.
     bool due(const LeaseTime& t, std::optional<std::uint64_t> deadline) const noexcept {
-        if (!end.has_value() || at_cap()) return false;
+        if (!end.has_value()) return false;
         if (validity <= 0) return true;
         const std::int64_t l = left(t);
         return l < std::max(validity / 10, kLeaseRenewFloorMs) || !covers(l, deadline);
@@ -117,11 +109,10 @@ struct LeaseTerm {
         return LeaseStep::Renew;
     }
 
-    // Takes the end that an answer gave, not past the cap. `fresh`: of a new handle that is not beside a live one.
-    // True when it gained something: another end, with more left than before. The same end again moves nothing, so its
-    // validity stays what it was.
+    // Takes the end that an answer gave. `fresh`: of a new handle that is not beside a live one. True when it gained
+    // something: another end, with more left than before. The same end again moves nothing, so its validity stays what
+    // it was.
     bool take(std::optional<LeaseLimit> to, const LeaseTime& t, bool fresh) noexcept {
-        if (cap.has_value()) to = to.has_value() ? LeaseLimit::earliest(*to, *cap) : *cap;
         const bool first = !known;
         known = true;
         const std::int64_t before = left(t);
