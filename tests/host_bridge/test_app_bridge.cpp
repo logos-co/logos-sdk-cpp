@@ -313,6 +313,52 @@ TEST(app_bridge_makes_a_typed_call_and_hears_an_event) {
     CHECK(eventually([&] { return heard.load() == 7; }));
 }
 
+TEST(app_bridge_calls_without_waiting) {
+    App app;
+    CHECK(app.create());
+    CHECK_EQ(static_cast<int>(app.start()), static_cast<int>(LOGOS_OK));
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    MockHandle* const h = app.handle(Meter::contract_root);
+    CHECK(h != nullptr);
+    if (h == nullptr) return;
+    std::atomic<std::uint64_t> value{0};
+    std::atomic<int> failed{0};
+    const auto on_answer = [&](Result<::meter::Read_response> r) {
+        if (r) value = r->reading.value;
+        failed.fetch_add(r ? 0 : 1);
+    };
+    host::Call call, other;
+    {
+        const host::WindowThread window;
+        auto made = app.bridge->calls().meter().read({.channel = 3}, on_answer);
+        CHECK(made.has_value());
+        if (made) call = std::move(*made);
+        made = app.bridge->calls().meter().read({}, on_answer, 2'000);
+        CHECK(made.has_value());
+        if (made) other = std::move(*made);
+    }
+    MockCall* const first = h->prepared_call(0);
+    MockCall* const second = h->prepared_call(1);
+    CHECK(first != nullptr && second != nullptr);
+    if (first == nullptr || second == nullptr) return;
+    CHECK_EQ(first->method, "read");
+    CHECK(first->answer(LOGOS_OK, encode_unchecked(::meter::Read_response{"volt", {std::nullopt, 42}})));
+    CHECK_EQ(value.load(), 42u);
+    CHECK(!call && other);
+    other.end();
+    CHECK(second->cancelled.load());
+    CHECK(eventually([&] { return second->released.load(); }));
+    CHECK_EQ(failed.load(), 0);
+    // Exactly the file's methods.
+    using Calls = decltype(app.bridge->calls());
+    const auto ignore = [](const auto&) {};
+    static_assert(requires(const Calls& c) { c.ledger().post({}, ignore); });
+    static_assert(requires(const Calls& c) { c.probe().counts({}, nullptr); });
+    static_assert(![]<class C>(const C*) {
+        return requires(const C& c) { c.probe().capabilities({}, nullptr); };
+    }(static_cast<Calls*>(nullptr)));
+}
+
 TEST(app_bridge_subscribes_without_waiting) {
     App app;
     CHECK(app.create());

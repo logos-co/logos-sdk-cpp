@@ -12,7 +12,9 @@
 #include <logos/sdk/host_bridge.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace logos {
@@ -46,6 +48,108 @@ public:
 
     // `sensor`, in this Runtime. Methods: `configure`. Events: none.
     ::logos::client::SensorModuleClient sensor() const { return ::logos::client::SensorModuleClient(shared_->lease(3)); }
+
+    // Calls that make no thread wait: each returns at once, and what it gives is the call, which ends with it
+    // (`logos::host::Call`). `on_answer` gets the answer or the failure on another thread. `NOT_READY` at once while
+    // the route is renewed, also when it ends sooner than the call may take.
+    class Calls {
+    public:
+        explicit Calls(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+
+        class MeterCalls {
+        public:
+            explicit MeterCalls(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> read(const ::meter::Read_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::MeterModuleClient, ::meter::Read_response>(
+                    0, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_read(req, timeout_ms, std::move(handler));
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        MeterCalls meter() const { return MeterCalls(shared_); }
+
+        class ProbeCalls {
+        public:
+            explicit ProbeCalls(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> counts(const ::conform_probe::Counts_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::ConformProbeClient, ::conform_probe::Counts_response>(
+                    1, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_counts(req, timeout_ms, std::move(handler));
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        ProbeCalls probe() const { return ProbeCalls(shared_); }
+
+        class LedgerCalls {
+        public:
+            explicit LedgerCalls(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> post(const ::ledger::Post_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::LedgerModuleClient, ::ledger::Post_response>(
+                    2, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_post(req, timeout_ms, std::move(handler));
+                    });
+            }
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> probe(const ::ledger::Probe_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::LedgerModuleClient, ::ledger::Probe_response>(
+                    2, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_probe(req, timeout_ms, std::move(handler));
+                    });
+            }
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> wait(const ::ledger::Wait_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::LedgerModuleClient, ::ledger::Wait_response>(
+                    2, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_wait(req, timeout_ms, std::move(handler));
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        LedgerCalls ledger() const { return LedgerCalls(shared_); }
+
+        class SensorCalls {
+        public:
+            explicit SensorCalls(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnAnswer>
+            ::logos::sdk::Result<::logos::host::Call> configure(const ::sensor::control::Configure_request& req,
+                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {
+                return shared_->call<::logos::client::SensorModuleClient, ::sensor::control::Configure_response>(
+                    3, std::forward<OnAnswer>(on_answer),
+                    [&req, timeout_ms](const auto& client, auto handler) {
+                        return client.prepare_configure(req, timeout_ms, std::move(handler));
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        SensorCalls sensor() const { return SensorCalls(shared_); }
+
+    private:
+        std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+    };
+    Calls calls() const { return Calls(shared_); }
 
     // Subscriptions that make no thread wait: each returns at once, and what it gives ends at once
     // (`logos::host::Subscription`). `on_event` and `on_end` run on other threads. The clients' own `subscribe_…`

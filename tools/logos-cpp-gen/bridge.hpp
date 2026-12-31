@@ -105,7 +105,7 @@ struct Written {
 
 // [IMPL] The accessors' names that the class has for itself: such an alias takes a trailing `_`, as a C++ keyword does.
 inline std::string accessor(const std::string& alias) {
-    static const std::set<std::string> own = {"binding", "create", "events", "on_worker", "runtime_control",
+    static const std::set<std::string> own = {"binding", "calls", "create", "events", "on_worker", "runtime_control",
                                               "wait_ready", "wake"};
     return own.contains(alias) ? alias + "_" : Renderer::plain_name(alias);
 }
@@ -142,8 +142,9 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
 
     // [IMPL] The names that `logos/sdk/host_bridge.hpp` has in the namespace of the module's class, and the classes in it.
     const std::string cls = Renderer::class_name(b.module);
-    static const std::set<std::string> own = {"BindingState",   "BridgeCallbacks", "BridgeOptions", "Events", "HostBridge",
-                                              "RuntimeControl", "State",           "Subscription",  "WindowThread"};
+    static const std::set<std::string> own = {
+        "BindingState", "BridgeCallbacks", "BridgeOptions", "Call",         "Calls",       "Events",
+        "HostBridge",   "RuntimeControl",  "State",         "Subscription", "WindowThread"};
     if (own.contains(cls)) refuse("the module cannot be called " + b.module + ": the SDK has a class " + cls + " of its own");
 
     struct Bound {
@@ -220,7 +221,8 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
     h += "#include \"" + b.module + "_static.h\"\n";
     for (const Bound& x : bound) h += "#include \"" + x.facts.header + "\"\n";
     if (!calls.empty()) h += "#include <logos/sdk/gen/logos_runtime_control.hpp>\n";
-    h += "#include <logos/sdk/host_bridge.hpp>\n\n#include <cstddef>\n#include <memory>\n#include <utility>\n\n";
+    h += "#include <logos/sdk/host_bridge.hpp>\n\n#include <cstddef>\n#include <cstdint>\n#include <memory>\n"
+         "#include <optional>\n#include <utility>\n\n";
     h += "namespace logos {\nnamespace host LOGOS_SDK_HIDDEN {\n\n";
     h += "class " + cls + " final : public HostBridge {\npublic:\n";
     h += "    // Before the Runtime starts, and once in a process: `NOT_READY` while it has one. Destroy it after\n"
@@ -255,9 +257,37 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
         h += "    " + client + " " + accessor(x.binding->alias) + "() const { return " + client + "(shared_->lease(" +
              std::to_string(i) + ")); }\n";
     }
-    const bool has_events = std::ranges::any_of(bound, [](const Bound& x) { return !x.events.empty(); });
-    if (has_events) {
-        const std::string shared = "std::shared_ptr<::logos::host::detail::BridgeShared>";
+    const std::string shared = "std::shared_ptr<::logos::host::detail::BridgeShared>";
+    if (std::ranges::any_of(bound, [](const Bound& x) { return !x.methods.empty(); })) {
+        const auto of = [](const Bound& x) { return Renderer::class_name(x.binding->alias) + "Calls"; };
+        h += "\n    // Calls that make no thread wait: each returns at once, and what it gives is the call, which ends with it\n"
+             "    // (`logos::host::Call`). `on_answer` gets the answer or the failure on another thread. `NOT_READY` at once while\n"
+             "    // the route is renewed, also when it ends sooner than the call may take.\n";
+        h += "    class Calls {\n    public:\n"
+             "        explicit Calls(" + shared + " shared) noexcept : shared_(std::move(shared)) {}\n";
+        for (std::size_t i = 0; i < bound.size(); ++i) {
+            const Bound& x = bound[i];
+            if (x.methods.empty()) continue;
+            h += "\n        class " + of(x) + " {\n        public:\n"
+                 "            explicit " + of(x) + "(" + shared + " shared) noexcept : shared_(std::move(shared)) {}\n";
+            for (const auto* d : x.methods) {
+                h += "            template <class OnAnswer>\n"
+                     "            ::logos::sdk::Result<::logos::host::Call> " + d->call + "(const " + d->request + "& req,\n"
+                     "                OnAnswer&& on_answer, std::optional<std::uint64_t> timeout_ms = std::nullopt) const {\n"
+                     "                return shared_->call<::logos::client::" + x.facts.cls + ", " + d->response + ">(\n"
+                     "                    " + std::to_string(i) + ", std::forward<OnAnswer>(on_answer),\n"
+                     "                    [&req, timeout_ms](const auto& client, auto handler) {\n"
+                     "                        return client." + d->prepare + "(req, timeout_ms, std::move(handler));\n"
+                     "                    });\n            }\n";
+            }
+            h += "\n        private:\n            " + shared + " shared_;\n        };\n"
+                 "        " + of(x) + " " + Renderer::plain_name(x.binding->alias) + "() const { return " + of(x) +
+                 "(shared_); }\n";
+        }
+        h += "\n    private:\n        " + shared + " shared_;\n    };\n"
+             "    Calls calls() const { return Calls(shared_); }\n";
+    }
+    if (std::ranges::any_of(bound, [](const Bound& x) { return !x.events.empty(); })) {
         const auto of = [](const Bound& x) { return Renderer::class_name(x.binding->alias) + "Events"; };
         h += "\n    // Subscriptions that make no thread wait: each returns at once, and what it gives ends at once\n"
              "    // (`logos::host::Subscription`). `on_event` and `on_end` run on other threads. The clients' own `subscribe_…`\n"

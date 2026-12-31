@@ -194,6 +194,8 @@ public:
             std::string constant;  // `method_root_<name>`, `event_root_<name>`
             Bytes root;
             bool marked = false;  // one of a method's payloads is
+            // A method's: the client's blocking function, its prepared one, and the types of the payloads.
+            std::string call, prepare, request, response;
         };
         std::string cls, header;
         Bytes contract;
@@ -208,10 +210,12 @@ public:
         for (const SurfaceCall* m : of_primary(d_.surface_methods))
             f.methods.push_back({m->bare, "method_root_" + method_cpp_name(m->bare),
                                  declared_root(m->doc, m->name, "method"),
-                                 m->sensitive_request || m->sensitive_response});
+                                 m->sensitive_request || m->sensitive_response, client_call_name(m->bare),
+                                 "prepare_" + method_cpp_name(m->bare), payload_type(m->doc, m->request),
+                                 payload_type(m->doc, m->response)});
         for (const SurfaceEmit* ev : of_primary(d_.surface_events))
             f.events.push_back(
-                {ev->id, "event_root_" + event_cpp_suffix(*ev), declared_root(ev->doc, ev->id, "event"), false});
+                {ev->id, "event_root_" + event_cpp_suffix(*ev), declared_root(ev->doc, ev->id, "event"), false, {}, {}, {}, {}});
         return f;
     }
 

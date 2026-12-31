@@ -222,8 +222,8 @@ int main(int argc, char** argv) {
              });
     rendered("a Runtime Control method that there is not", "Runtime Control has no method \"list_everything\"",
              [](Bridge& b, auto&) { b.runtime_control = {"list_everything"}; });
-    for (const char* name : {"host_bridge", "state", "bridge_options", "bridge_callbacks", "binding_state", "events",
-                             "runtime_control", "subscription", "window_thread"})
+    for (const char* name : {"host_bridge", "state", "bridge_options", "bridge_callbacks", "binding_state", "call",
+                             "calls", "events", "runtime_control", "subscription", "window_thread"})
         rendered(std::string("the module name ") + name, std::string("the module cannot be called ") + name,
                  [&](Bridge& b, auto&) { b.module = name; });
     rendered("a module called as one of its contracts", "the binding meter: meter_module.lcnbd has the name of the bridge's own",

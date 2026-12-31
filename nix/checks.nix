@@ -180,6 +180,7 @@ let
       on_worker.description = "${c2.descriptions}/conform_probe.lcnbd";
       end.description = "${c2.descriptions}/beacon_module.lcnbd";
       events.description = "${c2.descriptions}/metrics_provider.lcnbd";
+      calls.description = "${c2.descriptions}/lcn_NS_storage_fetch.lcnbd";
       shared.description = "${c2.descriptions}/fetch_fake_module.lcnbd";
     };
   };

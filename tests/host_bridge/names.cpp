@@ -22,11 +22,16 @@ int main() {
     static_assert(std::is_same_v<decltype(b.end()), client::BeaconModuleClient>);
     static_assert(std::is_same_v<decltype(b.shared()), client::FetchFakeModuleClient>);
     static_assert(std::is_same_v<decltype(b.events_()), client::MetricsProviderClient>);
+    static_assert(std::is_same_v<decltype(b.calls_()), client::LcnNSStorageFetchClient>);
     // The class's own members stay reachable under those names.
     static_assert(std::is_same_v<decltype(b.binding()), const logos_runtime_native_binding_t&>);
     b.wake();
     static_assert(std::is_same_v<decltype(b.events()), host::Names::Events>);
-    // In the class of the events only a keyword is taken.
+    static_assert(std::is_same_v<decltype(b.calls()), host::Names::Calls>);
+    // In the classes of the events and the calls only a keyword is taken. `class` has no method, and no calls.
+    static_assert(std::is_same_v<decltype(b.calls().calls()), host::Names::Calls::CallsCalls>);
+    static_assert(![]<class C>(const C*) { return requires(const C& c) { c.class_(); }; }(
+        static_cast<const host::Names::Calls*>(nullptr)));
     static_assert(std::is_same_v<decltype(b.events().class_()), host::Names::Events::ClassEvents>);
     static_assert(std::is_same_v<decltype(b.events().wake()), host::Names::Events::WakeEvents>);
     // No Runtime Control method was named, so there is no access to any.
