@@ -678,9 +678,10 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
 | `events()…subscribe_…` | As `on_worker`. What the Runtime refuses comes through `on_end`, with the code | Shows it. Not again at once: a refusal may last |
 
 - **The worker** runs one job after the other. A long job costs the window no route, but the jobs and the subscriptions
-  after it wait. A call in it that lasts longer than the worker's own route can cost that one, and
-  `events_may_be_missing` tells. A job may give another job, and may wait for the Runtime's shutdown. It may not destroy
-  the bridge: that ends the process with a message.
+  after it wait. So does what the app gives up meanwhile, a call, a subscription or a refused job: it is kept until the
+  worker comes to it, with no bound on how much. A call in a job that lasts longer than the worker's own route can cost
+  that one, and `events_may_be_missing` tells. A job may give another job, and may wait for the Runtime's shutdown. It
+  may not destroy the bridge: that ends the process with a message.
 - **The worker has a route of its own** for each binding that it uses. The operations on one route's handle run one at a
   time `[SPEC INTERFACE l.1946]`, so without it the window's call would wait for a blocking call of the worker. The
   first job that uses a binding makes that route: its call takes as long as a new route does, and can be refused as one.
@@ -700,16 +701,19 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
 
 **The end.** Keep this order:
 
-1. Let go of every client, every `logos::sdk::Subscription` and every `logos::sdk::PreparedCall` that came from the
-   bridge. A `logos::host::Subscription` or `Call` may stay: it does nothing once the bridge is gone.
-2. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`. This and the next step may wait, so they
-   belong on a thread of the app's that is not the window's.
-3. If that answered `LOGOS_OK`, destroy the bridge, and not inside `on_state` or a job: that ends the process with a
-   message. This waits for the job that the worker runs.
-4. **If it answered anything else, destroy neither the bridge nor the Runtime.** Something in this process may still run
-   that nobody can end, and the bridge's destructor would wait for it for ever. Write what the app must keep, and end
-   the process with `std::_Exit`. A return from `main` would run that destructor if `main` or a static object holds the
-   bridge, and `std::exit` if a static object does.
+1. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`. This and step 3 may wait, so they belong on
+   a thread of the app's that is not the window's.
+2. If that answered `LOGOS_OK`, let go of every client, every `logos::sdk::Subscription` and every
+   `logos::sdk::PreparedCall` that came from the bridge. The stop has ended them, so this waits for nothing. Not before
+   the shutdown: such an end waits for a blocking call that is under way on the same route, and only the shutdown
+   cancels that one. A `logos::host::Subscription` or `Call` may stay: it does nothing once the bridge is gone.
+3. Then destroy the bridge, and not inside `on_state` or a job: that ends the process with a message. This waits for the
+   job that the worker runs.
+4. **If the shutdown answered anything else, let go of nothing, and destroy neither the bridge nor the Runtime.**
+   Something in this process may still run that nobody can end, and the bridge's destructor would wait for it for ever.
+   Write and flush what the app must keep, since `std::_Exit` need not flush a stream, and end the process with that. A
+   return from `main` would run that destructor if `main` or a static object holds the bridge, and `std::exit` if a
+   static object does.
 
 A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
 that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way ends

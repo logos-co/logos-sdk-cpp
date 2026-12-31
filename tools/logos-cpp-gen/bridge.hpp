@@ -226,9 +226,9 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
     h += "namespace logos {\nnamespace host LOGOS_SDK_HIDDEN {\n\n";
     h += "class " + cls + " final : public HostBridge {\npublic:\n";
     h += "    // Before the Runtime starts, and once in a process: `NOT_READY` while it has one. Destroy it after\n"
-         "    // `logos_runtime_wait_for_shutdown` has answered `LOGOS_OK`, and before that every client and subscription that\n"
-         "    // came from it. After any other answer leave it alone, and end the process with `std::_Exit`: the destructor may\n"
-         "    // wait for ever then.\n";
+         "    // `logos_runtime_wait_for_shutdown` has answered `LOGOS_OK`, and between the two let go of every client,\n"
+         "    // subscription and prepared call that came from it. After any other answer leave all of it alone, and end the\n"
+         "    // process with `std::_Exit`: the destructor may wait for ever then.\n";
     h += "    static ::logos::sdk::Result<std::unique_ptr<" + cls + ">> create(BridgeCallbacks callbacks = {},\n"
          "        BridgeOptions options = {});\n\n";
     h += "    // For `logos_runtime_register_binding`. A phone's app registers the table that `lcn-common static-table` makes.\n"

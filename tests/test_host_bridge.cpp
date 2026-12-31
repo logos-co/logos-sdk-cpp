@@ -1417,6 +1417,50 @@ TEST(host_bridge_stop_waits_for_a_blocking_call) {
     }
 }
 
+// What the clients themselves gave the app. Its end is an operation on the route's handle, so it waits for a blocking
+// call there, which only the stop cancels. After the stop it asks the Runtime for nothing and waits for nothing.
+TEST(host_bridge_what_the_clients_gave_goes_after_the_stop) {
+    Gate gate, still;
+    std::optional<Holding> holding(std::in_place, gate, "call");
+    App app;
+    CHECK(app.start().has_value());
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    const std::weak_ptr<detail::InstanceCore> core = app.module->core;
+    std::optional<Client> client(app.bridge->client());
+    const auto on = [&] {
+        auto s = client->subscribe_e([](const Detail&) {}, {}, 8);
+        CHECK(s.has_value());
+        return s ? std::move(*s) : Subscription();
+    };
+    Subscription early = on(), late = on();
+    auto call = client->prepare_read(5'000, [](Result<Detail>) {});
+    CHECK(call.has_value() && call->submit().has_value());
+    holding->on = true;
+    std::thread user([&] { (void)app.bridge->client().read(); });
+    gate.wait_reached();
+    std::atomic<bool> ended{false};
+    std::thread before([&] {
+        early = {};
+        ended = true;
+    });
+    App::some_looks();
+    CHECK(!ended.load());
+    gate.open();
+    before.join();
+    user.join();
+    app.stop();
+    holding.emplace(still);  // from now on whatever comes to the Runtime stands still
+    holding->on = true;
+    CHECK(window_does(still, [&] {
+        late = {};
+        call = PreparedCall();
+        client.reset();
+    }));
+    CHECK(!core.expired());
+    app.bridge.reset();
+    CHECK(core.expired());
+}
+
 // A thread of the app's stands still inside `calls()` while others stop the module and destroy the bridge.
 TEST(host_bridge_keeps_what_a_call_that_is_being_made_uses) {
     Gate gate;

@@ -23,9 +23,9 @@ namespace host LOGOS_SDK_HIDDEN {
 class AppBridge final : public HostBridge {
 public:
     // Before the Runtime starts, and once in a process: `NOT_READY` while it has one. Destroy it after
-    // `logos_runtime_wait_for_shutdown` has answered `LOGOS_OK`, and before that every client and subscription that
-    // came from it. After any other answer leave it alone, and end the process with `std::_Exit`: the destructor may
-    // wait for ever then.
+    // `logos_runtime_wait_for_shutdown` has answered `LOGOS_OK`, and between the two let go of every client,
+    // subscription and prepared call that came from it. After any other answer leave all of it alone, and end the
+    // process with `std::_Exit`: the destructor may wait for ever then.
     static ::logos::sdk::Result<std::unique_ptr<AppBridge>> create(BridgeCallbacks callbacks = {},
         BridgeOptions options = {});
 

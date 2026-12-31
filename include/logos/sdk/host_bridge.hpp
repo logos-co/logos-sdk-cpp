@@ -874,7 +874,8 @@ public:
     // of their own, so that no call from the window waits for one of the worker. The first job that uses a binding
     // makes that route, which takes time and can be refused: the call says so. The worker renews nothing, so a long job
     // costs the window no route, but the jobs and the subscriptions after it wait. A call in it that lasts longer than
-    // the worker's own route can cost that one: `events_may_be_missing` tells.
+    // the worker's own route can cost that one: `events_may_be_missing` tells. The worker also ends what the app gave
+    // up, a call, a subscription or a refused job. While a job holds it, that is kept, with no bound on how much.
     //
     // `NOT_READY` while the bridge's module does not run and when 1,024 jobs wait. The module's stop drops the jobs
     // that wait. For the one that runs it waits only while that has a blocking call under way; from then on every
