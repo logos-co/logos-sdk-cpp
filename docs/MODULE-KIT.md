@@ -617,12 +617,16 @@ auto answer = bridge->meter().read({.channel = 3});
 - **`wake()`** looks at every binding now. Call it when the app comes to the front or the network has changed.
 - **`events()`** has a class for each binding with events, by the same alias, and one function there for each event:
   `bridge->events().meter().subscribe_changed_event(handler, on_end)`. See "Threads" below.
-- **`on_worker(job)`** runs a job on the bridge's own worker thread. See "Threads" below too.
+- **`calls()`** has one for each binding with methods, and one function there for each method:
+  `bridge->calls().meter().read(request, on_answer)`. See "Threads" below too.
+- **`on_worker(job)`** runs a job on the bridge's own worker thread. See there as well.
 - **`runtime_control()`** has one method for each name in `runtimeControl`, and no other.
 
 **What `on_state` tells.** One thread for each binding asks its lease every second, also when the app makes no call, so
 an app that only listens keeps its events. A binding that the worker uses has a second one, for the worker's route (see
-"Threads"). `on_state` is called on the binding's first thread, when something has changed on either route:
+"Threads"). `on_state` is called on the binding's first thread. It speaks of the window's route, and
+`events_may_be_missing` of both, so that the app has one place to look. A failure of the worker's route comes through
+the call of the job that meets it.
 
 | What it says | What it means | What the app does |
 |---|---|---|
@@ -641,6 +645,8 @@ an app that only listens keeps its events. A binding that the worker uses has a 
     lost, although `Ready` came before. A refusal that stays ends the subscription, and `on_end` tells.
   - When a connection to another Runtime dies without a sign, its handle is silent until the Runtime notices. If the
     route is renewed in that time, the old handle has not ended yet, and `Ready` comes without `events_may_be_missing`.
+- What a handler of an event or of an answer throws fails the bridge's module, as in every module (§5). What `on_state`
+  and a job throw is noted, and the bridge goes on.
 
 **Threads.** The thread that draws the app's window must never wait for the Runtime. Keep a
 `logos::host::WindowThread` on it for as long as it uses the bridge. The SDK then refuses a blocking call there at once
@@ -649,8 +655,11 @@ with `NOT_READY`. The window has four ways that never wait:
 ```cpp
 const logos::host::WindowThread window;                       // on the window's thread, once
 
-// 1. The prepared form. Its completion comes on another thread; the call itself goes on another one too, see below.
-auto call = bridge->meter().prepare_read({.channel = 3}, std::nullopt, [&app](auto answer) { app.post(/* ... */); });
+// 1. A call of the bridge's: made at once, given up at once. The answer comes on another thread.
+auto call = bridge->calls().meter().read({.channel = 3}, [&app, screen = std::weak_ptr(screen)](auto answer) {
+    app.post(/* ... */);
+});
+if (call) screen->reading = std::move(*call);                 // a logos::host::Call, which is given up with the screen
 
 // 2. The bridge's worker, for whatever may wait. Ask for the client inside the job.
 bridge->on_worker([&] { auto answer = bridge->meter().read({.channel = 3}); app.post(/* ... */); });
@@ -664,38 +673,42 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
 
 | What the window does | What it can answer | What the app does then |
 |---|---|---|
-| `prepare_…` | `NOT_READY` while the lease renews the route, which it also does when the route ends sooner than the call may take | Tries again a little later, or gives the call to the worker |
+| `calls()…` | `NOT_READY` while the bridge's module does not run, and while the lease renews the route, which it also does when the route ends sooner than the call may take | Tries again a little later, or gives the call to the worker |
 | `on_worker` | `NOT_READY` while the bridge's module does not run, and when 1,024 jobs wait | Shows that the app is not ready |
-| `events()…subscribe_…` | The same two. What the Runtime refuses comes through `on_end`, with the code | Shows it. Not again at once: a refusal may last |
+| `events()…subscribe_…` | As `on_worker`. What the Runtime refuses comes through `on_end`, with the code | Shows it. Not again at once: a refusal may last |
 
 - **The worker** runs one job after the other. A long job costs no route, but the jobs and the subscriptions after it
   wait. A job may give another job, and may wait for the Runtime's shutdown. It may not destroy the bridge: that ends the
   process with a message.
 - **The worker has a route of its own** for each binding that it uses. The operations on one route's handle run one at a
-  time `[SPEC INTERFACE l.1946]`, so without it the window's prepared call would wait for a blocking call of the worker.
-  Blocking calls on *other* threads of the app use the window's route. Give them to the worker, or the window can wait.
-  In Runtime Control and in the diagnostics the app therefore shows up with two routes to such a module.
-- **The end of a subscription** is `end()` or its destructor. After it no handler and no `on_end` begins. One that runs
-  on another thread at that moment may still finish, so it must not use what the app frees with the subscription. Hand the
-  event to the window's thread, and hold what you use there weakly, as above.
-- **A `PreparedCall` that is under way waits when it is destroyed,** until its completion has run. The window gives it
-  away: `bridge->on_worker([call = std::move(call)] {})`.
+  time `[SPEC INTERFACE l.1946]`, so without it the window's call would wait for a blocking call of the worker. The
+  first job that uses a binding makes that route: its call takes as long as a new route does, and can be refused as one.
+  - Blocking calls on *other* threads of the app use the window's route. Give them to the worker, or the window can
+    wait.
+  - In Runtime Control and in the diagnostics the app shows up with two routes to such a module.
+- **The end of a subscription or a call** is `end()` or its destructor, and never waits. A call that is under way is
+  cancelled at once; it may have reached the provider all the same. After it no handler and no `on_end` begins. One that
+  runs on another thread at that moment may still finish, so it must not use what the app frees with the object. Hand
+  the event or the answer to the window's thread, and hold what you use there weakly, as above.
 - **What a job holds** is always destroyed on the worker, whether the job ran, was refused, or was dropped because the
-  module stopped before its turn. So its end may wait too.
+  module stopped before its turn. So its end may wait. A `logos::host::Call` or `Subscription` in it ends as anywhere
+  else, and its handler does not begin any more.
 - **The clients' own `subscribe_…`** and the end of the `logos::sdk::Subscription` that they give wait, also on a thread
-  with the mark. They belong in a job, or on another thread of the app's.
+  with the mark. So does the end of a `logos::sdk::PreparedCall` that is under way, which the clients' `prepare_…` give:
+  it waits until the completion has run. They belong in a job, or on another thread of the app's.
 
 **The end.** Keep this order:
 
-1. Let go of every client and every `logos::sdk::Subscription` that came from the bridge. A `logos::host::Subscription`
-   may stay: it does nothing once the bridge is gone.
+1. Let go of every client, every `logos::sdk::Subscription` and every `logos::sdk::PreparedCall` that came from the
+   bridge. A `logos::host::Subscription` or `Call` may stay: it does nothing once the bridge is gone.
 2. `logos_runtime_request_shutdown`, then `logos_runtime_wait_for_shutdown`.
 3. Destroy the bridge, and not inside `on_state`: that ends the process with a message. This waits for the job that the
    worker runs.
 
 A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
-that call still uses until the bridge itself goes. That is why it goes last. The stop drops the jobs that wait, and does
-not wait for the one that runs.
+that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way ends
+without its handler. The stop drops the jobs that wait, and the worker destroys them. It does not wait for the job that
+runs: from then on every client answers that job with `NOT_READY`.
 
 ## 8. Packaging & CMake / Nix Integration
 
