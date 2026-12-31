@@ -1032,30 +1032,34 @@ TEST(host_bridge_window_keeps_its_route_while_the_worker_waits_in_the_runtime) {
     }
 }
 
-TEST(host_bridge_tells_of_a_failure_of_the_workers_route) {
-    App app({"a"}, milliseconds(60'000));  // it looks when it is woken
+TEST(host_bridge_tells_a_failure_of_the_workers_route_by_the_job_alone) {
+    App app;
     CHECK(app.start().has_value());
     CHECK(app.tells(1));
     CHECK(app.bridge->on_worker([&] { CHECK(app.bridge->client().read().has_value()); }).has_value());
     (void)worker_of(app);
-    App::some_looks();
     app.rc.establish_code = LOGOS_ERR_NOT_READY;
     app.rc.revoke("route-2");
     app.rc.handle(1).end(LOGOS_ERR_NOT_AUTHORISED);
-    app.bridge->wake();
-    CHECK(app.tells(2));
-    CHECK(app.last().s.state == host::State::Failing);
-    CHECK(app.last().s.failure.has_value() && app.last().s.failure->code == ErrorCode::NotReady);
-    CHECK_EQ(app.last().s.count, std::uint64_t{1});
-    CHECK(app.bridge->wait_ready(milliseconds(0)).has_value());  // the window's route is there
+    App::some_looks();
+    std::atomic<int> why{0};
+    CHECK(app.bridge->on_worker([&] {
+        const auto r = app.bridge->client().read();
+        why = r ? 0 : static_cast<int>(r.error().code);
+    }).has_value());
+    (void)worker_of(app);
+    CHECK_EQ(why.load(), static_cast<int>(LOGOS_ERR_NOT_READY));
+    // The window's route is in order, and `on_state` speaks of that one.
+    CHECK_EQ(app.count(), std::size_t{1});
     CHECK(app.bridge->client().read().has_value());
+    // The bridge's subscriptions are on the worker's route: what they may have missed is told in the same place.
     app.rc.establish_code = LOGOS_OK;
-    app.now += 60'000;  // past the lease's pause
-    app.bridge->wake();
-    CHECK(app.tells(3));
+    CHECK(app.passes(60'000, [&] { return app.count() >= 2; }).has_value());
     CHECK(app.last().s.state == host::State::Ready);
     CHECK(app.last().s.events_may_be_missing);
     CHECK_EQ(app.last().s.count, std::uint64_t{1});
+    CHECK_EQ(app.rc.handle_count(), std::size_t{3});  // the window has its first one
+    CHECK_EQ(app.rc.handle(0).released.load(), 0);
 }
 
 TEST(host_bridge_tells_what_happened_to_the_workers_route) {

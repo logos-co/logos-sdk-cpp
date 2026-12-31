@@ -178,7 +178,6 @@ struct Run {
         std::thread work_thread;  // begun under the lock, with `work`
         // Under the bridge's lock.
         ::logos::sdk::RouteLease work;  // the worker's own, from its first use on
-        std::optional<::logos::sdk::Failure> work_failure;
         bool work_woken = false;
         bool woken = false;          // look now
         bool lost = false;           // events may have been lost since the last `Ready`
@@ -594,38 +593,22 @@ private:
         }
     }
 
-    // The thread of the worker's lease for a binding. It tells the app nothing itself: the binding's thread does.
+    // The thread of the worker's lease for a binding. The call of the job that meets a failure there tells it, and
+    // `replaced` that events may be missing.
     void keep_work(Run& run, std::size_t i) noexcept {
         g_own_run = &run;
         const ::logos::sdk::detail::GuardedScope guarded;
         Run::Look& l = run.looks[i];
-        const auto code = [](const std::optional<::logos::sdk::Failure>& f) {
-            return f.has_value() ? f->code : ::logos::sdk::ErrorCode::Ok;
-        };
         std::unique_lock<std::mutex> lock(mu_);
         while (!run.stopping) {
             l.work_woken = false;
             lock.unlock();
-            std::optional<::logos::sdk::Failure> failure;
-            const bool asked = ::logos::sdk::catch_all([&] { failure = ask(l.work); });
-            if (!asked) ::logos::sdk::detail::note_caught("the bridge's look at its worker's route", "it looks again");
-            lock.lock();
-            if (run.stopping) return;
-            if (asked) {
-                if (code(failure) != code(l.work_failure)) {
-                    l.woken = true;
-                    cv_.notify_all();
-                }
-                l.work_failure = std::move(failure);
+            if (!::logos::sdk::catch_all([&] { (void)l.work.renew_if_due(); })) {
+                ::logos::sdk::detail::note_caught("the bridge's look at its worker's route", "it looks again");
             }
+            lock.lock();
             cv_.wait_for(lock, options_.period, [&] { return run.stopping || l.work_woken; });
         }
-    }
-
-    // In the pause after a failed renewal the lease answers success, and the app's own calls renew as well.
-    static std::optional<::logos::sdk::Failure> ask(const ::logos::sdk::RouteLease& lease) {
-        auto asked = lease.renew_if_due();
-        return asked ? lease.renewal_failure() : std::optional<::logos::sdk::Failure>(asked.error());
     }
 
     // Asks the lease once, and tells the app when the answer is another one than before.
@@ -639,14 +622,15 @@ private:
             l.woken = false;
             number = ++l.begun;
         }
-        std::optional<Failure> failure = ask(l.lease);
+        auto asked = l.lease.renew_if_due();
+        // In the pause after a failed renewal the lease answers success, and the app's own calls renew as well.
+        std::optional<Failure> failure = asked ? l.lease.renewal_failure() : std::optional<Failure>(asked.error());
         const bool usable = !failure.has_value() || l.lease.left_ms().has_value();
         BindingState s;
         bool tell = false;
         {
             const std::lock_guard<std::mutex> lock(mu_);
             if (run.stopping) return;  // the failure is the stop's
-            if (!failure.has_value()) failure = l.work_failure;
             l.answered = number;
             l.usable = usable;
             if (failure.has_value()) {
