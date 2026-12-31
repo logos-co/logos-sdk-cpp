@@ -711,9 +711,9 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
    job that the worker runs.
 4. **If the shutdown answered anything else, let go of nothing, and destroy neither the bridge nor the Runtime.**
    Something in this process may still run that nobody can end, and the bridge's destructor would wait for it for ever.
-   Write and flush what the app must keep, since `std::_Exit` need not flush a stream, and end the process with that. A
-   return from `main` would run that destructor if `main` or a static object holds the bridge, and `std::exit` if a
-   static object does.
+   A handler can even begin now, also while the app writes, so guard what both use. Write and flush what the app must
+   keep, since `std::_Exit` need not flush a stream, and end the process with that. A return from `main` would run that
+   destructor if `main` or a static object holds the bridge, and `std::exit` if a static object does.
 
 **What must live how long.** Until the shutdown has answered, `on_state` and every handler can still run, and the job
 that runs can until the bridge is destroyed. The shutdown waits for a handler that runs, and after `LOGOS_OK` none
