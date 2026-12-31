@@ -105,7 +105,8 @@ struct Written {
 
 // [IMPL] The accessors' names that the class has for itself: such an alias takes a trailing `_`, as a C++ keyword does.
 inline std::string accessor(const std::string& alias) {
-    static const std::set<std::string> own = {"binding", "create", "on_worker", "runtime_control", "wait_ready", "wake"};
+    static const std::set<std::string> own = {"binding", "create", "events", "on_worker", "runtime_control",
+                                              "wait_ready", "wake"};
     return own.contains(alias) ? alias + "_" : Renderer::plain_name(alias);
 }
 
@@ -139,9 +140,10 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
     if (!std::ranges::all_of(source, [](char c) { return names::word(c) || c == '.' || c == '+' || c == '-'; }))
         refuse("the bridge file's name is written into the rendered files' comments, so it holds only [A-Za-z0-9._+-]");
 
-    // [IMPL] The names that `logos/sdk/host_bridge.hpp` has in the namespace of the module's class.
+    // [IMPL] The names that `logos/sdk/host_bridge.hpp` has in the namespace of the module's class, and the classes in it.
     const std::string cls = Renderer::class_name(b.module);
-    static const std::set<std::string> own = {"BindingState", "BridgeCallbacks", "BridgeOptions", "HostBridge", "State"};
+    static const std::set<std::string> own = {"BindingState",   "BridgeCallbacks", "BridgeOptions", "Events", "HostBridge",
+                                              "RuntimeControl", "State",           "Subscription",  "WindowThread"};
     if (own.contains(cls)) refuse("the module cannot be called " + b.module + ": the SDK has a class " + cls + " of its own");
 
     struct Bound {
@@ -218,7 +220,7 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
     h += "#include \"" + b.module + "_static.h\"\n";
     for (const Bound& x : bound) h += "#include \"" + x.facts.header + "\"\n";
     if (!calls.empty()) h += "#include <logos/sdk/gen/logos_runtime_control.hpp>\n";
-    h += "#include <logos/sdk/host_bridge.hpp>\n\n#include <memory>\n#include <utility>\n\n";
+    h += "#include <logos/sdk/host_bridge.hpp>\n\n#include <cstddef>\n#include <memory>\n#include <utility>\n\n";
     h += "namespace logos {\nnamespace host LOGOS_SDK_HIDDEN {\n\n";
     h += "class " + cls + " final : public HostBridge {\npublic:\n";
     h += "    // Before the Runtime starts, and once in a process: `NOT_READY` while it has one. Destroy it after\n"
@@ -229,8 +231,8 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
          "    const logos_runtime_native_binding_t& binding() const noexcept { return lcn_" + b.module +
          "_static_binding; }\n\n";
     h += "    // The bindings. Each is the contract's typed client, over a lease that the bridge keeps renewed. Ask for it at\n"
-         "    // each use: one from before a restart of the bridge's module answers `NOT_READY`, and so does each call while the\n"
-         "    // module does not run.\n";
+         "    // each use, and in a job of the bridge's worker inside that job: one from before a restart of the bridge's module\n"
+         "    // answers `NOT_READY`, and so does each call while the module does not run.\n";
     for (std::size_t i = 0; i < bound.size(); ++i) {
         const Bound& x = bound[i];
         const auto named = [](const auto& xs) {
@@ -252,6 +254,40 @@ inline Written render(const Bridge& b, const std::string& source, const std::vec
         const std::string client = "::logos::client::" + x.facts.cls;
         h += "    " + client + " " + accessor(x.binding->alias) + "() const { return " + client + "(shared_->lease(" +
              std::to_string(i) + ")); }\n";
+    }
+    const bool has_events = std::ranges::any_of(bound, [](const Bound& x) { return !x.events.empty(); });
+    if (has_events) {
+        const std::string shared = "std::shared_ptr<::logos::host::detail::BridgeShared>";
+        const auto of = [](const Bound& x) { return Renderer::class_name(x.binding->alias) + "Events"; };
+        h += "\n    // Subscriptions that make no thread wait: each returns at once, and what it gives ends at once\n"
+             "    // (`logos::host::Subscription`). `on_event` and `on_end` run on other threads. The clients' own `subscribe_…`\n"
+             "    // wait, and belong in a job of the bridge's worker.\n";
+        h += "    class Events {\n    public:\n"
+             "        explicit Events(" + shared + " shared) noexcept : shared_(std::move(shared)) {}\n";
+        for (std::size_t i = 0; i < bound.size(); ++i) {
+            const Bound& x = bound[i];
+            if (x.events.empty()) continue;
+            h += "\n        class " + of(x) + " {\n        public:\n"
+                 "            explicit " + of(x) + "(" + shared + " shared) noexcept : shared_(std::move(shared)) {}\n";
+            for (const auto* d : x.events) {
+                // As the client's own function, whose name is made from the event's in the same way.
+                const std::string fn = "subscribe_" + d->constant.substr(std::string("event_root_").size());
+                h += "            template <class OnEvent>\n"
+                     "            ::logos::sdk::Result<::logos::host::Subscription> " + fn + "(OnEvent&& on_event,\n"
+                     "                ::logos::sdk::EndCallback on_end = {},\n"
+                     "                std::size_t delivery_bound = ::logos::sdk::kMaxSubscriptionDeliveries) const {\n"
+                     "                return shared_->subscribe<::logos::client::" + x.facts.cls + ">(\n"
+                     "                    " + std::to_string(i) + ", std::forward<OnEvent>(on_event), std::move(on_end),\n"
+                     "                    [delivery_bound](const auto& client, auto handler, ::logos::sdk::EndCallback end) {\n"
+                     "                        return client." + fn + "(std::move(handler), std::move(end), delivery_bound);\n"
+                     "                    });\n            }\n";
+            }
+            h += "\n        private:\n            " + shared + " shared_;\n        };\n"
+                 "        " + of(x) + " " + Renderer::plain_name(x.binding->alias) + "() const { return " + of(x) +
+                 "(shared_); }\n";
+        }
+        h += "\n    private:\n        " + shared + " shared_;\n    };\n"
+             "    Events events() const { return Events(shared_); }\n";
     }
     if (!calls.empty()) {
         h += "\n    // The Runtime Control methods that " + source + " names. Each call blocks.\n";

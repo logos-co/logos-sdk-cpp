@@ -21,9 +21,14 @@ int main() {
     static_assert(std::is_same_v<decltype(b.on_worker_()), client::ConformProbeClient>);
     static_assert(std::is_same_v<decltype(b.end()), client::BeaconModuleClient>);
     static_assert(std::is_same_v<decltype(b.shared()), client::FetchFakeModuleClient>);
+    static_assert(std::is_same_v<decltype(b.events_()), client::MetricsProviderClient>);
     // The class's own members stay reachable under those names.
     static_assert(std::is_same_v<decltype(b.binding()), const logos_runtime_native_binding_t&>);
     b.wake();
+    static_assert(std::is_same_v<decltype(b.events()), host::Names::Events>);
+    // In the class of the events only a keyword is taken.
+    static_assert(std::is_same_v<decltype(b.events().class_()), host::Names::Events::ClassEvents>);
+    static_assert(std::is_same_v<decltype(b.events().wake()), host::Names::Events::WakeEvents>);
     // No Runtime Control method was named, so there is no access to any.
     static_assert(![]<class B>(const B*) { return requires(const B& x) { x.runtime_control(); }; }(
         static_cast<const host::Names*>(nullptr)));

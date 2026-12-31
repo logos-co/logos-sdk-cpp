@@ -11,6 +11,7 @@
 #include <logos/sdk/gen/logos_runtime_control.hpp>
 #include <logos/sdk/host_bridge.hpp>
 
+#include <cstddef>
 #include <memory>
 #include <utility>
 
@@ -28,8 +29,8 @@ public:
     const logos_runtime_native_binding_t& binding() const noexcept { return lcn_app_bridge_static_binding; }
 
     // The bindings. Each is the contract's typed client, over a lease that the bridge keeps renewed. Ask for it at
-    // each use: one from before a restart of the bridge's module answers `NOT_READY`, and so does each call while the
-    // module does not run.
+    // each use, and in a job of the bridge's worker inside that job: one from before a restart of the bridge's module
+    // answers `NOT_READY`, and so does each call while the module does not run.
 
     // `meter`, in this Runtime. Methods: `read`. Events: `meter.changed_event`.
     ::logos::client::MeterModuleClient meter() const { return ::logos::client::MeterModuleClient(shared_->lease(0)); }
@@ -45,6 +46,56 @@ public:
 
     // `sensor`, in this Runtime. Methods: `configure`. Events: none.
     ::logos::client::SensorModuleClient sensor() const { return ::logos::client::SensorModuleClient(shared_->lease(3)); }
+
+    // Subscriptions that make no thread wait: each returns at once, and what it gives ends at once
+    // (`logos::host::Subscription`). `on_event` and `on_end` run on other threads. The clients' own `subscribe_…`
+    // wait, and belong in a job of the bridge's worker.
+    class Events {
+    public:
+        explicit Events(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+
+        class MeterEvents {
+        public:
+            explicit MeterEvents(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnEvent>
+            ::logos::sdk::Result<::logos::host::Subscription> subscribe_changed_event(OnEvent&& on_event,
+                ::logos::sdk::EndCallback on_end = {},
+                std::size_t delivery_bound = ::logos::sdk::kMaxSubscriptionDeliveries) const {
+                return shared_->subscribe<::logos::client::MeterModuleClient>(
+                    0, std::forward<OnEvent>(on_event), std::move(on_end),
+                    [delivery_bound](const auto& client, auto handler, ::logos::sdk::EndCallback end) {
+                        return client.subscribe_changed_event(std::move(handler), std::move(end), delivery_bound);
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        MeterEvents meter() const { return MeterEvents(shared_); }
+
+        class LedgerEvents {
+        public:
+            explicit LedgerEvents(std::shared_ptr<::logos::host::detail::BridgeShared> shared) noexcept : shared_(std::move(shared)) {}
+            template <class OnEvent>
+            ::logos::sdk::Result<::logos::host::Subscription> subscribe_posted_event(OnEvent&& on_event,
+                ::logos::sdk::EndCallback on_end = {},
+                std::size_t delivery_bound = ::logos::sdk::kMaxSubscriptionDeliveries) const {
+                return shared_->subscribe<::logos::client::LedgerModuleClient>(
+                    2, std::forward<OnEvent>(on_event), std::move(on_end),
+                    [delivery_bound](const auto& client, auto handler, ::logos::sdk::EndCallback end) {
+                        return client.subscribe_posted_event(std::move(handler), std::move(end), delivery_bound);
+                    });
+            }
+
+        private:
+            std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+        };
+        LedgerEvents ledger() const { return LedgerEvents(shared_); }
+
+    private:
+        std::shared_ptr<::logos::host::detail::BridgeShared> shared_;
+    };
+    Events events() const { return Events(shared_); }
 
     // The Runtime Control methods that app_bridge.bridge names. Each call blocks.
     class RuntimeControl {

@@ -313,6 +313,37 @@ TEST(app_bridge_makes_a_typed_call_and_hears_an_event) {
     CHECK(eventually([&] { return heard.load() == 7; }));
 }
 
+TEST(app_bridge_subscribes_without_waiting) {
+    App app;
+    CHECK(app.create());
+    CHECK_EQ(static_cast<int>(app.start()), static_cast<int>(LOGOS_OK));
+    CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+    std::atomic<std::uint64_t> heard{0};
+    host::Subscription sub;
+    {
+        const host::WindowThread window;
+        auto made = app.bridge->events().meter().subscribe_changed_event(
+            [&](const ::meter::Changed_event& e) { heard = e.value; }, [](ErrorCode) {}, 8);
+        CHECK(made.has_value());
+        if (made) sub = std::move(*made);
+    }
+    // The worker's own handle: the last one made for this contract.
+    const auto& root = client::MeterModuleClient::contract_root;
+    CHECK(eventually([&] {
+        MockHandle* const h = app.handle(root);
+        return h != nullptr && h->subscriptions() == 1;
+    }));
+    app.handle(root)->deliver(encode_unchecked(::meter::Changed_event{9}));
+    CHECK(eventually([&] { return heard.load() == 9; }));
+    // Exactly the file's bindings with events, and their named events.
+    using Events = decltype(app.bridge->events());
+    // GCC 13 does not read a generic lambda inside a requires-expression.
+    const auto ignore = [](const auto&) {};
+    static_assert(requires(const Events& e) { e.ledger().subscribe_posted_event(ignore); });
+    static_assert(![]<class E>(const E*) { return requires(const E& e) { e.probe(); }; }(static_cast<Events*>(nullptr)));
+    static_assert(![]<class E>(const E*) { return requires(const E& e) { e.sensor(); }; }(static_cast<Events*>(nullptr)));
+}
+
 TEST(app_bridge_calls_the_named_runtime_control_methods) {
     App app;
     CHECK(app.create());
