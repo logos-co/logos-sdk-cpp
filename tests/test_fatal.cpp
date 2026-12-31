@@ -220,4 +220,18 @@ TEST(destroying_a_bridge_inside_its_own_on_state) {
     }, "a bridge was destroyed, or its module stopped, inside its own on_state"));
 }
 
+TEST(destroying_a_bridge_inside_a_job_of_its_own_worker) {
+    CHECK(dies([] {
+        auto bridge = std::make_shared<logos::host::detail::BridgeShared>(
+            std::vector<logos::host::detail::BindingSpec>{}, logos::host::BridgeCallbacks{}, logos::host::BridgeOptions{});
+        lease_mock::MockRc rc;
+        logos_module_init_input_t in{};
+        in.runtime_control = &rc.binding;
+        const auto core = std::make_shared<sdk::detail::InstanceCore>(in, false);
+        (void)bridge->begin(sdk::Services(core.get()));
+        (void)bridge->on_worker([&] { bridge->end(); });
+        for (;;) pause();
+    }, "a bridge was destroyed inside a job of its own worker"));
+}
+
 #endif

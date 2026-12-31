@@ -59,11 +59,20 @@ struct MockCall {
     std::vector<std::uint8_t> params;
     std::atomic<bool> submitted{false};
     std::atomic<bool> released{false};
+    std::atomic<bool> completed{false};
+    bool always_answered = false;  // `MockRc::answers`
 };
 
 inline void call_submit(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->submitted.store(true); }
 inline void call_cancel(logos_async_call_t*) {}
-inline void call_release(logos_async_call_t* c) { static_cast<MockCall*>(c->state)->released.store(true); }
+inline void call_release(logos_async_call_t* c) {
+    auto& m = *static_cast<MockCall*>(c->state);
+    // As the Runtime's own, which returns once the completion has run.
+    while (m.always_answered && m.submitted.load() && !m.completed.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    m.released.store(true);
+}
 
 inline const logos_async_call_vtable_t kCallVtable = {
     kAsyncCallAbiVersion, sizeof(logos_async_call_vtable_t), &call_submit, &call_cancel, &call_release,
@@ -151,6 +160,11 @@ inline std::atomic<int> g_subscribe_code{LOGOS_OK};  // what every handle's `sub
 inline std::atomic<int> g_subscribes{0};             // how often one was asked
 inline std::atomic<std::thread::id> g_subscribed_on{};  // the thread of the last one
 inline std::atomic<void (*)()> g_on_unsubscribe{nullptr};  // runs in the next `unsubscribe`, which is then refused
+// Runs before a handle answers a "call", a "subscribe" or an "unsubscribe": it can hold the answer.
+inline std::atomic<const std::function<void(std::string_view)>*> g_before_answer{nullptr};
+inline void before_answer(std::string_view what) {
+    if (const auto* const f = g_before_answer.load()) (*f)(what);
+}
 
 #ifndef LOGOS_SDK_TEST_PAUSES
 #error "the unit suites are compiled with -DLOGOS_SDK_TEST_PAUSES (tests/unit-flags.sh)"
@@ -198,6 +212,7 @@ inline logos_result_t route_call(logos_route_handle_t* r, const char*, const std
                           std::size_t* n) {
     MockHandle& h = handle_of(r);
     h.calls.fetch_add(1);
+    before_answer("call");
     const int code = h.code.load();
     if (code != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(code));
     // A value of the typed client's response type (R9's test); the raw calls ignore it.
@@ -213,6 +228,7 @@ inline logos_result_t route_subscribe(logos_route_handle_t* r, const char*, logo
     MockHandle& m = handle_of(r);
     g_subscribed_on = std::this_thread::get_id();
     g_subscribes.fetch_add(1);
+    before_answer("subscribe");
     if (g_subscribe_code.load() != LOGOS_OK) return answer_code(static_cast<logos_error_code_t>(g_subscribe_code.load()));
     std::lock_guard<std::mutex> lock(m.mu);
     *out = m.next_sub++;
@@ -225,6 +241,7 @@ inline logos_result_t route_unsubscribe(logos_route_handle_t* r, logos_subscript
         at();
         return answer_code(LOGOS_ERR_TRANSPORT);
     }
+    before_answer("unsubscribe");
     std::lock_guard<std::mutex> lock(m.mu);
     m.subs.erase(id);
     return answer_ok();
@@ -381,6 +398,7 @@ struct MockRc {
     std::map<std::string, bool> revoked;           // revoked at the Runtime
     std::deque<MockHandle> handles;                // every materialization, in order
     std::deque<MockCall> prepared;                 // the prepared Runtime Control calls
+    bool answers = false;                          // a thread of the test answers them all: `answer_submitted`
     int next_route = 1;
     logos_runtime_control_binding_t binding{vtable(), this};
 
@@ -470,6 +488,17 @@ struct MockRc {
         auto [code, bytes] = answer(c->method, c->params);
         c->complete(c->user_data, logos_result_t{code, nullptr, nullptr, 0}, bytes.empty() ? nullptr : bytes.data(),
                     bytes.size(), logos_response_owner_t{});
+        c->completed.store(true);
+    }
+    // With `answers`, set before the first call: completes each prepared one that was submitted and has no answer yet.
+    void answer_submitted() {
+        for (std::size_t i = 0; i < prepared_count(); ++i) {
+            const bool waits = [&] {
+                std::lock_guard<std::mutex> lock(mu);
+                return prepared[i].submitted.load() && !prepared[i].completed.load();
+            }();
+            if (waits) complete(i);
+        }
     }
     // The method of the prepared call `i`, and how many there were of `method`.
     std::string prepared_method(std::size_t i) {
@@ -568,6 +597,7 @@ struct MockRc {
                 c.user_data = cbs->user_data;
                 c.method = m;
                 c.params.assign(p, p + n);
+                c.always_answered = self->answers;
                 *out = logos_async_call_t{&kCallVtable, &c};
                 return answer_ok();
             },
