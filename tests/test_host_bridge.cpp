@@ -1417,6 +1417,55 @@ TEST(host_bridge_stop_waits_for_a_blocking_call) {
     }
 }
 
+// So what these use has to live until the stop is over. After it none begins.
+TEST(host_bridge_stop_waits_for_the_handler_that_runs) {
+    for (const std::string_view of : {"on_state", "a client", "events()", "calls()"}) {
+        Gate gate;
+        std::atomic<int> begun{0}, over{0};
+        std::atomic<bool> stopped{false};
+        const auto held = [&] {
+            begun.fetch_add(1);
+            gate.hold();
+            over.fetch_add(1);
+        };
+        App app;
+        if (of == "on_state") app.also = [&](std::string_view, const host::BindingState&) { held(); };
+        CHECK(app.start().has_value());
+        if (of != "on_state") CHECK(app.bridge->wait_ready(milliseconds(5000)).has_value());
+        Result<Subscription> clients = Subscription();
+        Result<host::Subscription> bridges = host::Subscription();
+        Result<host::Call> call = host::Call();
+        std::thread binding;
+        if (of == "a client") {
+            clients = app.bridge->client().subscribe_e([&](const Detail&) { held(); }, {}, 8);
+            CHECK(clients.has_value());
+            for (std::uint64_t i = 1; i <= 2; ++i) app.rc.handle(0).deliver(numbered(i));
+        } else if (of == "events()") {
+            bridges = app.bridge->subscribe([&](const Detail&) { held(); });
+            CHECK(bridges.has_value());
+            (void)worker_of(app);
+            for (std::uint64_t i = 1; i <= 2; ++i) app.rc.handle(1).deliver(numbered(i));
+        } else if (of == "calls()") {
+            call = app.bridge->call([&](Result<Detail>) { held(); });
+            CHECK(call.has_value());
+            binding = std::thread([&] { (void)window_call(app, 0).answer(LOGOS_OK, an_answer()); });
+        }
+        gate.wait_reached();
+        std::thread stopping([&] {
+            app.stop();
+            stopped = true;
+        });
+        App::some_looks();
+        CHECK(!stopped.load());
+        gate.open();
+        stopping.join();
+        CHECK_EQ(over.load(), 1);
+        App::some_looks();
+        CHECK_EQ(begun.load(), 1);
+        if (binding.joinable()) binding.join();
+    }
+}
+
 // What the clients themselves gave the app. Its end is an operation on the route's handle, so it waits for a blocking
 // call there, which only the stop cancels. After the stop it asks the Runtime for nothing and waits for nothing.
 TEST(host_bridge_what_the_clients_gave_goes_after_the_stop) {

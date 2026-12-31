@@ -715,6 +715,16 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
    return from `main` would run that destructor if `main` or a static object holds the bridge, and `std::exit` if a
    static object does.
 
+**What must live how long.** Until the shutdown has answered, `on_state` and every handler can still run, and the job
+that runs can until the bridge is destroyed. The shutdown waits for a handler that runs, and after `LOGOS_OK` none
+begins. So:
+
+- What they use lives that long, or they hold it weakly, as in the example above. Then a screen may go at any time.
+- None of them waits for the thread that shuts the Runtime down, or for one that waits for it: post to the window's
+  thread, and do not wait there for the answer.
+- Nothing has to go before the shutdown. A screen that closes while the app runs gives up its
+  `logos::host::Subscription` and `Call`, whose end never waits, and lets go of a client's own objects in a job.
+
 A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
 that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way ends
 without its handler. The stop drops the jobs that wait, and the worker destroys them. The one that runs goes on, and
