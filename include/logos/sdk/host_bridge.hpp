@@ -353,8 +353,11 @@ public:
             if (refused = refusal(); !refused.has_value() && jobs_.size() >= kMostJobs) {
                 refused = Failure(ErrorCode::NotReady, "too many jobs wait for the bridge's worker");
             }
-            std::list<Closure>& to = refused.has_value() ? dropped_ : jobs_;
-            to.splice(to.end(), one);
+            // Once the worker is over, nobody comes to a list any more: then it ends here, where it waits for nothing.
+            if (!worker_over_) {
+                std::list<Closure>& to = refused.has_value() ? dropped_ : jobs_;
+                to.splice(to.end(), one);
+            }
         }
         work_cv_.notify_all();
         if (refused.has_value()) return unexpected(std::move(*refused));

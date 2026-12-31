@@ -89,6 +89,8 @@ public:
                                                  return c.prepare_read(timeout_ms, std::move(handler));
                                              });
     }
+    // What a generated `events()` object holds.
+    std::shared_ptr<host::detail::BridgeShared> part() const { return shared_; }
 
 private:
     using HostBridge::HostBridge;
@@ -1376,6 +1378,28 @@ TEST(host_bridge_stop_drops_the_jobs_that_wait_and_waits_for_none) {
     // The next start of the module has the same worker.
     CHECK(app.start().has_value());
     CHECK(worker_of(app) == worker);
+}
+
+// An `events()` object holds the bridge's shared part, also past the bridge.
+TEST(host_bridge_keeps_nothing_that_is_given_after_its_end) {
+    auto of_the_app = std::make_shared<int>(0);
+    const std::weak_ptr<int> held = of_the_app;
+    const auto dropped = no_thread();
+    App app;
+    CHECK(app.start().has_value());
+    (void)worker_of(app);
+    const auto part = app.bridge->part();
+    app.stop();
+    app.bridge.reset();
+    const auto sub = part->subscribe<Client>(0, [of_the_app](const Detail&) {}, {},
+                                             [](const auto& c, auto handler, EndCallback end) {
+                                                 return c.subscribe_e(std::move(handler), std::move(end), 8);
+                                             });
+    CHECK(!sub.has_value() && sub.error().code == ErrorCode::NotReady);
+    CHECK(code(part->on_worker([t = Traced(dropped)] {})) == ErrorCode::NotReady);
+    of_the_app.reset();
+    CHECK(held.expired());
+    CHECK(dropped->load() == std::this_thread::get_id());
 }
 
 TEST(host_bridge_job_may_wait_for_the_modules_stop) {
