@@ -677,9 +677,10 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
 | `on_worker` | `NOT_READY` while the bridge's module does not run, and when 1,024 jobs wait | Shows that the app is not ready |
 | `events()…subscribe_…` | As `on_worker`. What the Runtime refuses comes through `on_end`, with the code | Shows it. Not again at once: a refusal may last |
 
-- **The worker** runs one job after the other. A long job costs no route, but the jobs and the subscriptions after it
-  wait. A job may give another job, and may wait for the Runtime's shutdown. It may not destroy the bridge: that ends the
-  process with a message.
+- **The worker** runs one job after the other. A long job costs the window no route, but the jobs and the subscriptions
+  after it wait. A call in it that lasts longer than the worker's own route can cost that one, and
+  `events_may_be_missing` tells. A job may give another job, and may wait for the Runtime's shutdown. It may not destroy
+  the bridge: that ends the process with a message.
 - **The worker has a route of its own** for each binding that it uses. The operations on one route's handle run one at a
   time `[SPEC INTERFACE l.1946]`, so without it the window's call would wait for a blocking call of the worker. The
   first job that uses a binding makes that route: its call takes as long as a new route does, and can be refused as one.
@@ -687,10 +688,10 @@ if (sub) screen->readings = std::move(*sub);                  // a logos::host::
     wait.
   - In Runtime Control and in the diagnostics the app shows up with two routes to such a module.
 - **The end of a subscription or a call** is `end()` or its destructor, and never waits. A call that is under way is
-  cancelled at once; it may have reached the provider all the same. After it no handler and no `on_end` begins. One that
-  runs on another thread at that moment may still finish, so it must not use what the app frees with the object. Hand
-  the event or the answer to the window's thread, and hold what you use there weakly, as above.
-- **What a job holds** is always destroyed on the worker, whether the job ran, was refused, or was dropped because the
+  cancelled at once; it may have reached the provider all the same. After it no handler and no `on_end` begins,
+  but for one that another thread runs, or is about to run, at that moment. So it must not use what the app frees with
+  the object: hand the event or the answer to the window's thread, and hold what you use there weakly, as above.
+- **What a job holds** is destroyed on the worker, whether the job ran, was refused, or was dropped because the
   module stopped before its turn. So its end may wait. A `logos::host::Call` or `Subscription` in it ends as anywhere
   else, and its handler does not begin any more.
 - **The clients' own `subscribe_…`** and the end of the `logos::sdk::Subscription` that they give wait, also on a thread

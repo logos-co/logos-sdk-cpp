@@ -122,9 +122,9 @@ struct AppPart {
 // - The object is there before anybody was asked. When the subscribe is refused, `on_end` says so with the code, as it
 //   does for a subscription that ends later by itself. It is called once at most, and never after the app's own end.
 //   Do not subscribe again inside it at once: a refusal may last, and would come back as fast as it is asked for.
-// - After `end()` or the destructor, no handler and no `on_end` begins. One that runs on another thread at that moment
-//   may still finish. So a handler uses nothing that the app frees with this object: it hands the event to the window's
-//   thread, and holds what it uses there weakly.
+// - After `end()` or the destructor, no handler and no `on_end` begins, but for one that another thread runs, or is
+//   about to run, at that moment. So a handler uses nothing that the app frees with this object: it hands the event to
+//   the window's thread, and holds what it uses there weakly.
 // - When the bridge's module stops, no event comes any more, and a subscription that was made ends without `on_end`:
 //   `on_state` has a new count after the next start.
 //
@@ -161,9 +161,9 @@ private:
 // the answer is there: its end gives the call up.
 //
 // - The handler gets the answer or the failure, on another thread and once at most, perhaps before the object is there.
-// - `end()` or the destructor cancels a call that is under way, and then no handler begins. One that runs on another
-//   thread at that moment may still finish. So a handler uses nothing that the app frees with this object: it hands the
-//   answer to the window's thread, and holds what it uses there weakly.
+// - `end()` or the destructor cancels a call that is under way, and then no handler begins, but for one that another
+//   thread runs, or is about to run, at that moment. So a handler uses nothing that the app frees with this object: it
+//   hands the answer to the window's thread, and holds what it uses there weakly.
 // - A call that was given up may have reached the provider all the same.
 // - When the bridge's module stops, the calls under way end without their handlers: `on_state` has a new count after
 //   the next start.
@@ -250,7 +250,9 @@ inline thread_local const Run* g_own_run = nullptr;
 // The bridge whose worker this thread is, if it is one's.
 inline thread_local const BridgeShared* g_own_worker = nullptr;
 
-// Shared by the app's object and the module. The lock is never held while a lease, a route or the app is called.
+// Shared by the app's object and the module. The lock is never held while a lease, a route or the app is called. One
+// exception: `told` asks a lease for its route's id, which waits for nothing, and no lease calls this class under the
+// lock that this takes.
 class BridgeShared : public std::enable_shared_from_this<BridgeShared> {
 public:
     BridgeShared(std::vector<BindingSpec> specs, BridgeCallbacks callbacks, BridgeOptions options)
@@ -862,13 +864,15 @@ public:
     // for the end of what may wait when it ends. Ask for the client inside the job: the worker's clients have a route
     // of their own, so that no call from the window waits for one of the worker. The first job that uses a binding
     // makes that route, which takes time and can be refused: the call says so. The worker renews nothing, so a long job
-    // costs no route, but the jobs and the subscriptions after it wait.
+    // costs the window no route, but the jobs and the subscriptions after it wait. A call in it that lasts longer than
+    // the worker's own route can cost that one: `events_may_be_missing` tells.
     //
     // `NOT_READY` while the bridge's module does not run and when 1,024 jobs wait. The module's stop drops the jobs
     // that wait, and does not wait for the one that runs: from then on every client answers it with `NOT_READY`.
     // Whether it ran, was refused or was dropped, a job is destroyed on the worker, so that what it holds makes no
-    // other thread wait; only one that there was no memory for is not. A job may give another one, and may wait for the
-    // Runtime's shutdown. It may not destroy the bridge.
+    // other thread wait. Two are not: one that there was no memory for, which ends here, and one that is refused since
+    // no thread could be begun for the worker, which ends on a later worker or with the bridge. A job may give another
+    // one, and may wait for the Runtime's shutdown. It may not destroy the bridge.
     ::logos::sdk::Result<void> on_worker(::logos::sdk::Closure job) { return shared_->on_worker(std::move(job)); }
 
 protected:
