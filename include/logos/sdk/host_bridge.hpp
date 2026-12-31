@@ -165,8 +165,10 @@ private:
 //   thread runs, or is about to run, at that moment. So a handler uses nothing that the app frees with this object: it
 //   hands the answer to the window's thread, and holds what it uses there weakly.
 // - A call that was given up may have reached the provider all the same.
-// - When the bridge's module stops, the calls under way end without their handlers: `on_state` has a new count after
-//   the next start.
+// - When the bridge's module stops, a call that is under way is cancelled: its handler runs once, with `CANCELLED`,
+//   before the module's stop is over, and so before a shutdown answers `LOGOS_OK` [SPEC INTERFACE l.2052]. It is not
+//   the one sign of a shutdown: `NOT_READY` or `TRANSPORT_ERROR` can come a moment before. `on_state` has a new count
+//   after the next start.
 //
 // One thread at a time uses one object, as with any other. It may outlive the bridge, and then does nothing.
 class Call {

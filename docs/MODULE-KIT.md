@@ -726,9 +726,14 @@ begins. So:
   `logos::host::Subscription` and `Call`, whose end never waits, and lets go of a client's own objects in a job.
 
 A call that another thread of the app has under way when the module stops ends with an error, and the bridge keeps what
-that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way ends
-without its handler. The stop drops the jobs that wait, and the worker destroys them. The one that runs goes on, and
-from then on every client answers it with `NOT_READY`.
+that call still uses until the bridge itself goes. That is why it goes last. A `logos::host::Call` under way is
+cancelled, and its handler told so: it runs once, with `CANCELLED`, before the module's stop is over, and so before a
+shutdown answers `LOGOS_OK` `[SPEC INTERFACE l.2052]`. None begins after `LOGOS_OK`. A blocking call of another thread,
+on the same binding or on one that closes before it, can hold the handler back until that call has ended, also beyond a
+shutdown that gives up. Do not take `CANCELLED` as the one sign of your own shutdown: `NOT_READY` or `TRANSPORT_ERROR`
+can come a moment before. A `logos::host::Subscription` that was made ends without its `on_end`; one that the worker is
+making right then tells it `NOT_READY`. The stop drops the jobs that wait, and the worker destroys them. The one that
+runs goes on, and from then on every client answers it with `NOT_READY`.
 
 **The stop waits for a blocking call that is under way,** in a job or on another thread. The Runtime cancels it. A
 provider that reacts ends it at once. If the provider does not react, the shutdown gives up after `shutdown_grace_ms`
